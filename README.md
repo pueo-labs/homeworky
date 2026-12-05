@@ -103,4 +103,6 @@ cargo run --locked -- stages
 
 CI runs the same commands on the organization's self-hosted Linux runners. This repository is private, which is the only reason it can use them.
 
-There is no license file yet. See [docs/open-questions.md](docs/open-questions.md).
+## License
+
+Source code is licensed under [Apache-2.0](LICENSE).

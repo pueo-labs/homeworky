@@ -1,10 +1,10 @@
 # Open questions
 
-In priority order, each with a recommended answer. Nothing here is decided.
+In priority order, each with a recommended answer. The license is decided; the rest are not.
 
 ## 1. License
 
-There is no `LICENSE` file on purpose. Recommendation: Apache-2.0, matching retonr, and add it before the repository goes public. Private use needs none.
+Resolved 2026-12-05 (Pacific time): Apache-2.0. See [LICENSE](../LICENSE). `Cargo.toml` and the README record it.
 
 ## 2. AGENTS.md and invariants
 

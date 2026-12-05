@@ -3,6 +3,7 @@ name = "homeworky"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100.1"
+license = "Apache-2.0"
 description = "Local-first, quota-aware multi-route drafting pipeline that produces one reviewed draft to consider."
 publish = false
 
