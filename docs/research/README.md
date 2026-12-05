@@ -1,0 +1,28 @@
+# Research notes
+
+Read on 2026-12-05 (Pacific time). Each note says what is a measured or documented fact, what is an estimate, and what is unverified.
+
+## Evidence tags
+
+| Tag | Meaning |
+| --- | --- |
+| `[V]` | Verified: the primary page or repository was opened on 2026-12-05 and the figure or statement is quoted or paraphrased closely. |
+| `[V-paper]` | Verified in the paper's abstract. The number is the authors' own result on their own benchmarks. Treat it as self-reported. |
+| `[S]` | Secondary source (blog, third-party summary). Not confirmed against the vendor's own page or binary. |
+| `[E]` | Estimate. Our arithmetic or judgment, not a measurement. |
+| `[U]` | Unverified. Stated so the gap is visible. |
+
+## Notes
+
+| Note | Question |
+| --- | --- |
+| [retonr grounding](2026-12-05-retonr-grounding.md) | What does retonr do, what is its interface, and where does homeworky stop? Includes the devvy quota work. |
+| [Prior art](2026-12-05-prior-art.md) | Multi-model drafting, best-of-n, judge and consolidate, QA. |
+| [Platforms and quota](2026-12-05-platforms-and-quota.md) | Detecting and driving the user's AI platforms locally, telemetry, and quota-aware scheduling. |
+| [Rubrics](2026-12-05-rubrics.md) | Rubric-based grading toward A+ work, and how far to trust it. |
+| [Skill packaging](2026-12-05-skill-packaging.md) | The SKILL.md format and how the plan fits it. |
+| [Name check](2026-12-05-name-check.md) | Is "homeworky" free? |
+
+## What is not covered
+
+No model was called and no vendor CLI was run for these notes. Every CLI flag below comes from vendor documentation, not from an installed binary on this machine. Wave 2 in the [roadmap](../../ROADMAP.md) turns each one into a conformance test against the real binary.

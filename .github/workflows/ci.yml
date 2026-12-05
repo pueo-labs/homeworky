@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+# The token only reads the repository.
+permissions:
+  contents: read
+
+# No concurrency block on purpose. Runs are never cancelled, and a newer push
+# queues behind the runs already waiting.
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    # Private repository: the organization's self-hosted Linux runners only.
+    # Do not copy this label set into a public repository.
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        # The runner service starts without ~/.cargo/bin on PATH. The shared rustup lives
+        # there and jobs install the pinned toolchain through it. Nothing goes into _work/_tool.
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        # rust-toolchain.toml names the version and components.
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+          cargo --version
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Run the binary
+        run: cargo run --locked --quiet -- stages

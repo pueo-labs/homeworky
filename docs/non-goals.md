@@ -1,0 +1,31 @@
+# Non-goals and boundaries
+
+These are decisions, not gaps. Changing one needs the owner's say.
+
+## Privacy
+
+- No telemetry, analytics, crash reporting, update pings, or phone-home of any kind in homeworky itself.
+- No hosted service, account system, or server component. It is a local program.
+- Assignment text, drafts, rubrics, and scores stay on disk under the user's control. They leave the machine only to a route the user enabled, for the call that needs them.
+- When homeworky starts another tool, it passes that tool's documented telemetry opt-out in the child environment where one exists. It never edits the user's own tool configuration to do so. See [research note](research/2026-12-05-platforms-and-quota.md).
+
+## Credentials
+
+- It never reads, copies, stores, proxies, or forwards a subscription login token or session cookie. It runs the official, unmodified command-line tools and lets them use their own sign-in. The vendor policy that drives this is quoted in the [research note](research/2026-12-05-platforms-and-quota.md).
+- API keys are used only from the environment or from a key the user names, only when the user enabled that route, and never written to a run directory or a receipt.
+
+## Money
+
+- No silent paid fallback. A metered route needs an explicit cap, per run and per week, set by the user. Unknown pricing blocks the route.
+- No promise of an absolute cap that a provider cannot enforce.
+
+## Scope
+
+- Not a detector evader. homeworky does not run AI detectors, does not optimize against them, and does not claim a detection result.
+- Not a mark remover. Anything about hidden marks in text belongs to retonr, which states its own position. homeworky adds no marks of its own.
+- Not a voice engine. Style profiles and wording passes belong to retonr.
+- Not a grader of record. A rubric score is a proxy used to choose between drafts. It is not a predicted grade.
+- Not a citation or fact oracle. It flags claims and sources a person must verify.
+- Not a replacement for the person. The output is a draft to consider.
+- No legal advice, and no claim that any use is allowed anywhere. Users follow their institution's rules.
+- Not a general agent framework or coding orchestrator. For that kind of work see the sibling project devvy.

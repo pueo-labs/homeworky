@@ -1,0 +1,23 @@
+[package]
+name = "homeworky"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Local-first, quota-aware multi-route drafting pipeline that produces one reviewed draft to consider."
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
