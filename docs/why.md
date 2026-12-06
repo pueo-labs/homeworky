@@ -16,7 +16,7 @@ The people who learn to use the tool well will get more done, at a higher standa
 
 You should still understand the concepts. A draft that you cannot talk about is a weak draft.
 
-homeworky is built so the work teaches as well as it delivers. Every job comes with a first-class study guide: two or three headline lessons at the top, then the full guide, and a self-check. The point is that you learn more efficiently than you would grinding alone, and you can talk about the topic if someone asks.
+homeworky is built so the work teaches as well as it delivers. Every job comes with a first-class study guide. It opens with Quick lessons, a focused brain dump of the key concept in a 2-minute or 15-minute size, then the full guide and a self-check. It is skippable, and it never adds homework. The point is that you can learn more efficiently than you would grinding alone, if you want to, and talk about the topic if someone asks.
 
 ## Saying no doesn't stop anyone
 

@@ -28,6 +28,7 @@ The [agent-plugin note](2026-12-06-agent-plugins.md) also uses `[P]` (primary do
 | [Sources and transcripts](2026-12-06-sources-and-transcripts.md) | Nemalo's real interface, and Khan Academy and YouTube transcript terms. |
 | [Agent plugins, local routes, refusals, and GUI toolkit](2026-12-06-agent-plugins.md) | Agent Plugins 1.0, MCP 2026-07-28, local loopback path, vendor policy quotes, and a Slint-vs-iced comparison. |
 | [Provider rules and refusals](2026-12-06-provider-rules.md) | Hosted usage-policy pointers, and a short factual note on EU AI Act Article 50(2) as a provider-side marking duty. |
+| [Tutoring and Quick lessons](2026-12-06-tutoring-quick-lessons.md) | How expert tutors use a short session, and what that means for a focused key-concept dump. |
 
 
 ## What is not covered
