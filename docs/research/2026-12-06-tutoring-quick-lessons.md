@@ -6,7 +6,7 @@ Tags: [P] primary page or PDF opened this session. [S] secondary (news, summary,
 
 ## What this note is for
 
-Quick lessons is a short, skippable part of the study guide. It is not a high-dosage tutoring program, not a live Socratic dialogue, and not a required quiz. The research below is used to shape that short artifact: a focused dump of the key concept, done the way a good tutor would frame a brief session.
+Quick lessons is a short, skippable part of the study guide. It is included by default and easy to ignore. It is not the core product (the core is the deliverable), not a high-dosage tutoring program, not a live Socratic dialogue, and not a required quiz. The research below is used to shape that short artifact: a focused dump of the key concept, done the way a good tutor would frame a brief session. Later design decisions, including optional Quiz me and the fun layer, are in [docs/design/quick-lessons.md](../design/quick-lessons.md).
 
 ## 1. Expert-tutor studies
 
@@ -141,10 +141,11 @@ These are design choices, grounded in the sources above. They are not experiment
 1. **Keep Quick lessons a small, default part of the study guide**, not a tutoring program or a new wave. High-dosage effect sizes do not apply. Never claim two-sigma results.
 2. **Treat it as a focused brain dump of the key concept**, in a tutor's shape, not as a second assignment. The person can skip it. No required quizzes, streaks, or extra work. That stays consistent with the Why section (learn if you want to) and with the AGENTS.md invariant that the output is a draft for a person to review, never presented as finished work.
 3. **Use one tutor-style pattern per lesson:** the one key concept, why it matters, the usual misconception or slip, a worked example or instance, and one optional self-explain or check.
-4. **Keep exactly two sizes.** Two minutes: two or three headline lessons, a few lines each (concept, why it matters, usual slip), to read or hear aloud. Fifteen minutes: those lessons plus a short why or how, including a worked example and one or two optional checks, tailored to the work (math, essay, book). The 15-minute size may fade one step or offer a near-transfer check; it still must not become a problem set.
+4. **Keep exactly two sizes.** Two minutes: two or three headline lessons, each with the concept, why it matters, the usual slip, and a short worked example or instance (a couple of lines, not just one), inside a roughly 200-280 word listening budget, to read or hear aloud. Fifteen minutes: those lessons plus a short why or how, including a worked example and one or two optional checks, tailored to the work (math, essay, book). Optional check answers use click-to-show; for read-aloud, the question, a short pause, then the answer. The 15-minute size may fade one step or offer a near-transfer check; it still must not become a problem set.
 5. **Give the concept; do not withhold it.** Live expert tutors often hint rather than tell. A skippable 2-minute note cannot do that without adding work or hiding the idea. The adaptation is: state the concept clearly, show the slip and an example, then offer an optional "say it back" or near-transfer check. That is closer to Chi's self-explanation finding than to a required Socratic drill.
 6. **Pitch to the profile**, from early grades through PhD, using the same pattern in simpler or tighter language. Do not build a separate product per level.
 7. **Do not turn Quick lessons into an unguided answer-bot.** The finished deliverable is still a draft. Quick lessons exist so the person can get the key concept quickly if they want to, not so homeworky can take the test for them.
+8. **Optional Quiz me is retrieval practice, not required work.** If the user asks, a 20-or-more-question quiz from that job's materials can be offered after the deliverable, with feedback that explains why (a source, or a labeled tutor judgment). That follows retrieval practice in Roediger and Pyc (2012) `[P]` above, and the note's own line that a required quiz is not part of Quick lessons. It is not a claim of measured learning gains. Details are in the [design](../design/quick-lessons.md).
 
 ## Limits
 

@@ -4,7 +4,7 @@ Almost everyone has had the nightmare where they forgot to do their homework, or
 
 Yes. It can. The goal of this project is to help with situations like that as much as possible.
 
-That is the [origin story](origin.md): a stress dream, years after school, about a huge paper due the next day. It went back to a college all-nighter, a long geopolitics paper written in about a day. Then the obvious question: with AI now, how would you actually do that? homeworky is the answer I wanted. Zero time, a real deliverable, a finished draft, and what you should actually learn from it.
+That is the [origin story](origin.md): a stress dream, years after school, about a huge paper due the next day. It went back to a college all-nighter, a long geopolitics paper written in about a day. Then the obvious question: with AI now, how would you actually do that? homeworky is the answer I wanted. The core function is to get the work done. Zero time, a real deliverable, a finished draft first. Quick lessons, Quiz me, fun mode, and read-aloud are optional extras: a tutor who is there if you want one, who knows you might not have time, and who knows you still need to finish. They are secondary, they come after the draft, and they never delay or gate it.
 
 ## A tool, like a calculator
 
@@ -12,17 +12,17 @@ AI is a tool, like a calculator or Wolfram Alpha. It has fundamentally changed h
 
 The people who learn to use the tool well will get more done, at a higher standard, in less time. The people who refuse it will not.
 
-## Learn the material anyway
+## Learn the material if you want to
 
-You should still understand the concepts. A draft that you cannot talk about is a weak draft.
+If you want to understand the concepts too, that is optional, and it never holds up the draft. A draft that you cannot talk about is a weaker draft, when you have time to care about that.
 
-homeworky is built so the work teaches as well as it delivers. Every job comes with a first-class study guide. It opens with Quick lessons, a focused brain dump of the key concept in a 2-minute or 15-minute size, then the full guide and a self-check. It is skippable, and it never adds homework. The point is that you can learn more efficiently than you would grinding alone, if you want to, and talk about the topic if someone asks.
+Every job comes with a first-class study guide, written after the deliverable. It opens with Quick lessons, a focused brain dump of the key concept in a 2-minute or 15-minute size, then the full guide and a self-check. It is included by default, easy to ignore, skippable, and it never adds homework. Quiz me and read-aloud run only if you ask (fun is on by default for those extras, with a plain option). The point is that you can learn more efficiently than you would grinding alone, if you want to, and talk about the topic if someone asks.
 
 ## Saying no doesn't stop anyone
 
 Telling people not to use AI does not stop them. They will do it anyway, often with a weaker tool and no record of sources.
 
-homeworky is for doing it better: sources kept, work pitched at the right level, and learning built in. A clear no, with no help and no guidance, just pushes the same work into a worse process.
+homeworky is for doing it better: sources kept, work pitched at the right level, and optional extras if you want to learn something from the work. A clear no, with no help and no guidance, just pushes the same work into a worse process.
 
 ## An exceptional draft, and your choice
 
@@ -46,7 +46,7 @@ Homework is the flagship example. The same pipeline fits reports, proposals, bri
 
 ## Concerns and responsibility
 
-Schools, instructors, and employers sometimes worry about academic integrity, whether an assessment still measures what it should, and whether the person still learns. homeworky takes those concerns seriously in how it is built: the study guide and self-check are there so you actually learn; the output is framed as a draft to consider, not as something to submit unreviewed; and sources are kept so you can see where the work came from.
+Schools, instructors, and employers sometimes worry about academic integrity, whether an assessment still measures what it should, and whether the person still learns. homeworky takes those concerns seriously in how it is built: the study guide and self-check are there if you want to learn, and they are easy to ignore; the output is framed as a draft to consider, not as something to submit unreviewed; and sources are kept so you can see where the work came from.
 
 Those design choices do not decide the rules for you.
 

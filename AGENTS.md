@@ -57,7 +57,7 @@ partway through a task.
 - Never read, copy, store, proxy, or forward a subscription login token or session cookie. Drive only the official, unmodified command-line tools and let them use their own sign-in.
 - API keys come only from the environment or a key the user names, and are never written to a run directory, log, or receipt.
 - No paid route runs without a user-set cap per run and per week. Unknown pricing blocks the route. No silent fallback to a paid route.
-- Every claim in a draft keeps its source. Research docs and citations stay in the run's workspace; nothing unsourced is presented as fact.
+- Every claim in a draft keeps its source. Research docs and citations stay in the run's workspace; nothing unsourced is presented as fact; a tutor insight or likely slip without a source is labeled as judgment.
 - Voice, style, and anything about hidden marks in text belong to retonr. homeworky does not duplicate them, run or optimize against AI detectors, or claim detection results.
 - A rubric score ranks drafts. It is never shown as a predicted grade.
 - The output is a draft for a person to review, never presented as finished work.

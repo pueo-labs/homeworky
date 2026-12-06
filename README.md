@@ -8,17 +8,19 @@ Homework is the flagship example. The same pipeline fits any long-form deliverab
 
 The output is a draft to consider. You read it, check it, change it, and own it.
 
+The core function is to get the work done. The deliverable comes first and is never delayed or gated by anything else. Quick lessons, Quiz me, fun mode, and read-aloud are optional extras: a tutor who is there if you want one, who knows you might not have time, and who knows you still need to finish. They are secondary, and they come after the draft. None of them is required. Quick lessons is included by default in the study guide so it is there if you want it, and it is easy to ignore.
+
 ## Why homeworky
 
 Almost everyone has had the nightmare where they forgot to do their homework. Shouldn't AI be able to help with that? Yes, it can, and the goal of this project is to help with situations like that as much as possible.
 
-I had been out of school for decades when I woke from that same stress dream: a huge paper due the next day, and I could not find the assignment or the book. It took me back to a college all-nighter. With AI, the question became: how would I actually do that? That is the [origin story](docs/origin.md), and it is the case homeworky is built for: zero time, a real deliverable, and a draft you can use and learn from.
+I had been out of school for decades when I woke from that same stress dream: a huge paper due the next day, and I could not find the assignment or the book. It took me back to a college all-nighter. With AI, the question became: how would I actually do that? That is the [origin story](docs/origin.md), and it is the case homeworky is built for: zero time, a real deliverable, and a draft you can use, and learn from if you want.
 
 AI is a tool, like a calculator or Wolfram Alpha. It has fundamentally changed how work gets done efficiently. Refusing to use it is Luddite behavior. It leaves people far less competitive.
 
-You should still understand the concepts. homeworky is built for that. Every job comes with a study guide that opens with Quick lessons: a focused brain dump of the key concept, in a 2-minute or 15-minute size, skippable, and never extra homework, so you can learn more efficiently than you would grinding alone.
+If you want to understand the concepts too, that is optional, and it never holds up the draft. Every job comes with a study guide that opens with Quick lessons: a focused brain dump of the key concept, in a 2-minute or 15-minute size, skippable, easy to ignore, and never extra homework.
 
-Saying no doesn't stop people. They'll do the work with AI anyway. homeworky helps them do it better: sources kept, work pitched at the right level, and learning built in.
+Saying no doesn't stop people. They'll do the work with AI anyway. homeworky helps them do it better: sources kept, work pitched at the right level, and optional extras if you want to learn something from the work.
 
 The output is an exceptional draft. What you do with it is your choice and your responsibility: review it, refine it, redo it, or use it. People can decide for themselves. That choice belongs to you, not to a provider that thinks it knows better.
 
@@ -95,7 +97,25 @@ Every finished job also writes, next to that document in `output/`:
 - A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It comes with every job by default and opens with **Quick lessons**, then the full guide: core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you can actually learn a couple of key lessons, if you want to, and talk about the homework or the topic if asked.
 - A short **handoff note**: a two-line summary of the work; the stance or perspective the document takes, in one or two lines, so you can say "take this perspective instead"; and open questions the run could not answer, each with a little context and a quick, easy way to answer (a multiple-choice prompt or a one-line reply).
 
-Quick lessons is a focused brain dump of the key concept, done the way a good tutor would, not a second assignment. It has exactly two optional sizes, both skippable, both at the profile's level, and it comes with every job by default. Each lesson follows a tutor-style shape: the one key concept, why it matters, the usual misconception or slip, a worked example or instance, and one optional self-explain or check. The 2-minute size is two or three headline lessons, a few lines each (the concept, why it matters, and the usual slip), to read or hear aloud. The 15-minute size is those lessons plus a short why or how per lesson, including a worked example and one or two optional checks, tailored to the work: for math, the one big idea, the common slip, a worked example, and one optional near-transfer check; for an essay, how the argument or thesis works; for a book report, the theme and a key passage. It never adds work: no quizzes required, no streaks, no extra assignments.
+Quick lessons is a focused brain dump of the key concept, done the way a good tutor would, not a second assignment. It has exactly two optional sizes, both skippable, both at the profile's level, and it comes with every job by default, easy to ignore. The deliverable does not depend on it. Each lesson follows a tutor-style shape: the one key concept, why it matters, the usual misconception or slip, a short worked example or instance, and one optional self-explain or check. A tutor insight or likely slip without a source is labeled as judgment. The 2-minute size is two or three headline lessons: the concept, why it matters, the usual slip, and a short worked example or instance (a couple of lines, not just one), kept inside a roughly 200-280 word listening budget, to read or hear aloud. The 15-minute size is those lessons plus a short why or how per lesson, including a worked example and one or two optional checks, tailored to the work: for math, the one big idea, the common slip, a worked example, and one optional near-transfer check; for an essay, how the argument or thesis works; for a book report, the theme and a key passage. Optional check answers are hidden behind a click-to-show (`<details><summary>Show answer</summary>`). For read-aloud, the question is read, then a short pause, then the answer. Quick lessons never adds work: no quizzes required, no streaks, no extra assignments.
+
+### Quiz me
+
+Quiz me is optional and runs only when you ask: `homeworky quiz`, or the same action in the desktop app or a skill or plugin. Quick lessons never requires it and never adds work. It comes after the deliverable.
+
+It generates 20 or more questions from that job's sources, draft, framing brief, and lessons, mixed types at the profile's level and in its language: recall, why, apply, spot-the-slip, and near-transfer for math.
+
+Two ways to take it: a show-all-answers study sheet with click-to-show answers, or an interactive quiz, one question at a time, that says whether you were right and why (citing a source, or labeling a tutor judgment). Open answers can get partial credit, graded on an enabled route, local first. Skip or stop at any time. A short summary at the end lists missed concepts and points back to the matching Quick lesson. No streaks. No scores stored beyond the job's `work/` folder. No telemetry. Results stay local.
+
+### Make it fun
+
+Fun is for the optional extras (Quiz me, and Quick lessons where it fits). It is on by default for those extras, with a tone dial: chill, hype, or unhinged, plus a plain option. It never delays the deliverable, never adds work, and never gates an answer.
+
+The extras should feel like a game, not like more school: over the top, with memes and GIFs, combo and hype moments, a boss-question finale, and silly themed rounds from the topic. Playful roasts target the mistake, never the person. The tone scales to the profile (goofy for first grade, dry wit for a PhD). It stays kind and school-appropriate, with no punching down. In the app, sound and screen effects and retro phosphor green or amber CRT, or a hacker-movie theme, sit next to excellent light and dark defaults.
+
+Memes and GIFs are made locally by default: caption-on-template from a small bundled, permissively licensed set, or templates you drop in; text and ASCII; CLI terminal animations; and local image generation if you have a model. Fetching GIFs from an online service is opt-in only, because search terms would leave the machine, and is off by default under the no-telemetry rule.
+
+The design is in [docs/design/quick-lessons.md](docs/design/quick-lessons.md). The tutoring sources are in [docs/research/2026-12-06-tutoring-quick-lessons.md](docs/research/2026-12-06-tutoring-quick-lessons.md).
 
 The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
 
@@ -127,7 +147,7 @@ Details and citations are in [docs/research/2026-12-05-retonr-grounding.md](docs
 
 ## What it is for
 
-The north star is a tool well made enough to use all the way through school, from first grade through a fifth-year PhD. The bar is A-level work, done exceptionally well and efficiently, while the study guide still teaches a couple of key lessons so the person actually learns.
+The north star is a tool well made enough to use all the way through school, from first grade through a fifth-year PhD. The bar is A-level work, done exceptionally well and efficiently. The study guide's Quick lessons are there if you want a short dump of the key concept, and they are easy to ignore.
 
 A researched, outlined, checked and refined draft, pitched at the right level, is a better starting point than one model's first answer. It is still a starting point: you read it, check it, and own it.
 
@@ -142,7 +162,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
 - Reason from more than one angle. Plan the structure, then critique and fix.
-- Leave something to learn from. The study guide is a first-class deliverable. It opens with Quick lessons, a focused brain dump of the key concept in a 2-minute or 15-minute size, then the full guide, written so you can talk about the topic, not only turn in the draft. It is skippable, and it never adds work.
+- Leave something to learn from, if you want to. The study guide is a first-class optional extra, written after the deliverable. It opens with Quick lessons, a focused brain dump of the key concept in a 2-minute or 15-minute size, then the full guide, so you can talk about the topic if you want to. It is included by default, easy to ignore, and it never adds work. Quiz me, fun mode, and read-aloud are also optional and never gate the draft.
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
@@ -171,6 +191,8 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
 | Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
 | Boundaries | [docs/non-goals.md](docs/non-goals.md) |
+| Quick lessons, Quiz me, and the optional tutor extras | [docs/design/quick-lessons.md](docs/design/quick-lessons.md) |
+| Tutoring sources for Quick lessons | [docs/research/2026-12-06-tutoring-quick-lessons.md](docs/research/2026-12-06-tutoring-quick-lessons.md) |
 | Questions waiting on a decision | [docs/open-questions.md](docs/open-questions.md) |
 | Agent plugins, local routes, refusals, and GUI toolkit research | [docs/research/2026-12-06-agent-plugins.md](docs/research/2026-12-06-agent-plugins.md) |
 | Agent and contributor rules, including invariants | [AGENTS.md](AGENTS.md) |
