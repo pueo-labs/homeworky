@@ -1,6 +1,8 @@
 # Documentation index
 
-- [Architecture](architecture.md): stages, adapter layer, quota planner, versions, consolidation, QA, the retonr handoff, and the skill packaging idea.
+- [Architecture](architecture.md): stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, and the skill packaging idea.
+- [Profiles](profiles.md): local name, dynamic date, grade or level, language, locale, culture, and course context.
+- [Output and retention](output-and-retention.md): filled documents versus composed essays, the `output/` directory, and the 180-day working-file prune.
 - [Non-goals](non-goals.md): privacy, credentials, money, scope.
 - [Open questions](open-questions.md): decisions that wait on the owner, in priority order, each with a recommended answer.
 - [Research notes](research/README.md): cited sources, with measured facts kept apart from estimates.

@@ -4,17 +4,19 @@ Design only. The code is a skeleton (`src/lib.rs` names the stages). Everything 
 
 ## Shape
 
-One local binary, `homeworky`, runs one job at a time against a job workspace folder. A job is any long-form deliverable with a brief: homework is the flagship example, and reports, proposals, briefs, white papers and research papers use the same pipeline.
+One local binary, `homeworky`, runs one job at a time against a job working folder, a bound local profile, and a separate `output/` directory. A job is any long-form deliverable with a brief: homework is the flagship example, and reports, proposals, briefs, white papers and research papers use the same pipeline. The work is pitched at the profile's level, language, and culture, from early grades through PhD-level writing.
 
 ```mermaid
 flowchart LR
     CLI["CLI"] --> Core["Job runner"]
     Skill["Agent skill"] --> CLI
+    Prof["Local profile"] --> Core
     Core --> Stages["Stages 1 to 9"]
     Core --> Planner["Quota planner"]
     Planner --> Adapters["Route adapters"]
     Stages --> Adapters
-    Stages --> Job["Job folder on disk"]
+    Stages --> Job["work/ job folder"]
+    Stages --> Out["output/ never auto-deleted"]
     Planner --> Ledger["Local usage ledger"]
     Adapters --> Tools["Official CLIs, API keys, OpenRouter, local models"]
     Stages --> Retonr["retonr CLI"]
@@ -22,29 +24,33 @@ flowchart LR
 
 The CLI is the reference surface. The skill is a thin wrapper over it, the same split retonr uses (INV-I02 in retonr's `docs/invariants.md`).
 
-## Job folder
+## Job folder and output
 
-One folder per job, created by stage 1, plain files only, no database.
+Working files and finished documents are kept apart. See [output and retention](output-and-retention.md) and [profiles](profiles.md).
 
 ```text
-<job>/
-  brief/            assignment, rubric, formatting rules as given (never edited)
-  requirements.json numbered tasks, rubric criteria, format rules, length, citation style
-  research/         many documents, one topic each; each lists its sources
-  sources.jsonl     one record per source: id, url or citation, retrieved_at, route, excerpt
-  outline.md
-  outline-check.json   every requirement mapped to the outline sections that satisfy it
-  draft/            one file per section or component
-  versions/         alternate drafts when the plan asks for several, with scores
-  notes/            read-through findings and gap lists
-  qa-report.json
-  final/            the draft handed to the user, plus retonr's report if it ran
-  plan.json         the quota plan for this run
-  ledger.jsonl      what each call used, observed after the call
-  receipt.json      routes used, versions, loops, scores, retonr outcome, tool limits quoted
+<data-dir>/
+  profiles/              local profiles; never auto-deleted
+  work/<job-id>/         working files; prune after 180 days by default
+    brief/               assignment, rubric, formatting rules as given (never edited)
+    requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both)
+    profile-bind.json    which profile was bound, and the date that will be filled
+    research/            many documents, one topic each; each lists its sources
+    sources.jsonl        one record per source: id, url or citation, retrieved_at, route, excerpt
+    outline.md
+    outline-check.json   every requirement mapped to the outline sections that satisfy it
+    draft/               one file per section, component, or form answer
+    versions/            alternate drafts when the plan asks for several, with scores
+    notes/               read-through findings and gap lists
+    qa-report.json
+    plan.json            the quota plan for this run
+    ledger.jsonl         what each call used, observed after the call
+    receipt.json         routes used, versions, loops, scores, retonr outcome, tool limits quoted
+    staging/             the post-voice draft before it is written to output/
+  output/<job-id>/       finished deliverable; never auto-deleted
 ```
 
-The default location is under the user's data directory or a path they name. Nothing in it is uploaded anywhere by homeworky.
+The default data directory follows platform conventions, or a path the user names. Nothing in it is uploaded anywhere by homeworky.
 
 ## Stages
 
@@ -52,15 +58,15 @@ Each stage lists what it reads, what it writes, and the check that lets the next
 
 | # | Stage | Reads | Writes | Gate to continue |
 | --- | --- | --- | --- | --- |
-| 1 | Ingest | files or text the user supplies | `brief/`, `requirements.json` | Every requirement has an id. Ambiguous items are listed for the user, not guessed. |
-| 2 | Research | `requirements.json`, user notes and sources | `research/`, `sources.jsonl` | Each research document has at least one source record. Claims with no source are marked unsourced. |
-| 3 | Outline | requirements, research | `outline.md`, `outline-check.json` | Deterministic check: every task and every format requirement maps to a section. Gaps loop back to stage 2 or 3. |
-| 4 | Build | outline, research | `draft/` | Every outline section has text. Length stays inside the requirement's range. |
+| 1 | Ingest | files or text the user supplies, bound profile | `brief/`, `requirements.json`, `profile-bind.json` | Every requirement has an id. Output mode is `fill`, `compose`, or both. Ambiguous items are listed for the user, not guessed. |
+| 2 | Research | requirements, profile level, user notes and sources | `research/`, `sources.jsonl` | Each research document has at least one source record. Claims with no source are marked unsourced. Depth fits the profile. |
+| 3 | Outline | requirements, research, profile | `outline.md`, `outline-check.json` | Deterministic check: every task and every format requirement maps to a section or form field. Gaps loop back to stage 2 or 3. |
+| 4 | Build | outline, research, profile | `draft/` | Every outline section or field has content, pitched at the profile's level, language, and culture. Length stays inside the requirement's range. |
 | 5 | Refine | whole draft | `draft/`, `notes/` | Read-through notes are resolved or turned into gap items. |
 | 6 | Loop | gap items | `research/`, `draft/` | No open gap items, or the loop budget is spent and the remainder is listed in the receipt. |
-| 7 | QA | draft, requirements, sources | `qa-report.json` | Every rubric criterion and requirement is `met`, `partly`, or `not met` with evidence. Citation, length and format checks pass or are listed. |
-| 8 | Polish | draft | `draft/` | Facts, quotes and citations unchanged by the polish. Checked by diff against the pre-polish text. |
-| 9 | Voice | draft | `final/`, `receipt.json` | Either the user takes the draft to rewrite, or retonr runs and its report is stored. |
+| 7 | QA | draft, requirements, sources, profile | `qa-report.json` | Every rubric criterion and requirement is `met`, `partly`, or `not met` with evidence. Citation, length, format, header, name, date, and level-plausibility checks pass or are listed. |
+| 8 | Polish | draft | `draft/` | Facts, quotes and citations unchanged by the polish. Checked by diff against the pre-polish text. Obvious stock phrasing is flagged or removed here as an editorial pass, not as a detector score. |
+| 9 | Voice | draft, profile, original template if filling | `staging/`, `output/`, `receipt.json` | The user rewrites, or retonr runs, then the finished file is written to `output/` and is never auto-deleted. |
 
 Back edges are explicit: stage 3 can send a gap to stage 2, stage 6 returns to stage 2 and stage 5, stage 7 can send a missed requirement to stage 4. Each back edge costs plan budget and is capped.
 
@@ -131,27 +137,43 @@ What the plan decides: which routes each stage may use, how many versions each s
 
 Default share of any single window one job may use: undecided. The planner needs a measured cost per call before a number means anything. `[U]` See open questions.
 
+## Generation quality and level
+
+Stages 2 through 8 take the bound profile as an input, not only the assignment.
+
+- Research depth, examples, vocabulary, and structure should be plausible at the stated level, whether that is early-grade math or PhD writing, and should follow the profile's language and cultural conventions.
+- Stock assistant phrasing (empty openers, filler transitions, hollow emphasis) is treated as an editorial defect in build, polish, and QA. homeworky should already have cleaned the obvious cases before it hands the draft to retonr.
+- This is not a detector target and not a claim that the text will pass or fail any classifier. See [non-goals](non-goals.md).
+- The wording pass that tunes the draft toward the user's own voice still belongs to retonr. homeworky does not build a style corpus.
+
 ## QA pass (stage 7)
 
 Deterministic checks first, model judgment second.
 
 - Citations: every in-text citation resolves to a record in `sources.jsonl`; every record is cited or marked unused; the citation style matches `requirements.json`. Fetching a URL to confirm it exists is off by default and needs the user's opt-in.
 - Length: word or page count is inside the range, counted the way the assignment counts.
-- Format: required headings, ordering, and required elements are present.
+- Format: required headings, ordering, header, name, date, and required elements are present, in the assignment's format and the profile's locale where the assignment is silent.
+- Level: a reviewer who knows the profile's grade or level should find the draft plausible at that level. This is a QA judgment, not a predicted grade.
 - Rubric: each criterion is scored by a route that did not write the draft, with a quoted excerpt as evidence. Scores are a proxy for choosing between drafts, not a predicted grade (see [rubrics](research/2026-12-05-rubrics.md)).
 - Claims: statements with numbers, dates, or quotes are listed for the person to verify, with the source record beside each.
+- Stock phrasing: known assistant residue is listed. A clean result means those patterns were not found, not that the text would pass a detector.
 
 Failures create gap items for stages 4 or 6 and are capped by the plan.
 
-## Voice and the retonr handoff (stage 9)
+## Voice, formatted output, and the retonr handoff (stage 9)
 
-Two paths, chosen by the user.
+Two wording paths, chosen by the user, then a write to `output/`.
 
-1. The slow path. homeworky stores the draft in `final/` with the QA report and stops. The user reads it and rewrites it in their own voice. This always works and needs nothing else.
-2. retonr, at scale. homeworky calls retonr's command line from the `final/` copy:
+1. The slow path. homeworky leaves the polished draft in `staging/` with the QA report. The user reads it and rewrites it in their own voice. This always works and needs nothing else.
+2. retonr, at scale. homeworky calls retonr's command line from the staging copy:
    - `retonr inspect` and `retonr lint --format json` run now. Their reports go into the receipt.
    - `retonr rewrite --profile NAME` runs when retonr has a qualified runtime. Today it exits 3 as a policy refusal. homeworky stores that outcome and keeps the draft unchanged.
-   - homeworky never edits wording itself for voice, never builds or stores a style profile, and never runs a detector.
+   - homeworky never builds or stores a retonr-style writing profile, and never runs a detector. Further voice and naturalness work belongs in retonr, including any issue filed there for this kind of draft.
+
+After the wording path, homeworky writes the deliverable into `output/<job-id>/` and does not auto-delete it:
+
+- **Fill:** a copy of the original worksheet, form, or template, with answers, name, date, and required headers filled. How each file format is written is an [open question](open-questions.md); until a writer exists, answers are stored in a structured sidecar next to a copy of the original. See [output and retention](output-and-retention.md) and [format research](research/2026-12-06-document-formats.md).
+- **Compose:** a clean essay or paper that follows the assignment's formatting rules, including header, name, and date. Plain text or Markdown is the first path; a richer office format follows the same open question.
 
 retonr is a light-touch copy editor. It will not rewrite a whole draft into a different voice. If a user wants a full rewrite in their voice, the slow path is the honest one today. The receipt quotes retonr's own statement of what it does and does not do. Source and line numbers: [retonr grounding](research/2026-12-05-retonr-grounding.md). Pin the retonr version, because its machine contract is not frozen until its roadmap 0.6.
 
@@ -167,5 +189,5 @@ The same plan can ship as an agent skill in the Agent Skills format (`SKILL.md` 
 
 - No network access by homeworky itself, other than what the user enabled for OpenRouter, an API route, or opt-in URL checks. The tools it drives have their own network behavior, which the user already accepted by installing and signing in.
 - Consumer subscription terms differ on training use. For Claude Code consumer plans the data-usage page says training use is a user setting. `[V]` The receipt records which routes saw the text, so the user can judge that.
-- Assignment text can be private. The planner prefers local routes for it when the user marks it private.
-- A run directory holds no API keys and no tokens.
+- Assignment text and the profile can be private. The planner prefers local routes when the user marks a job private.
+- A run directory holds no API keys and no tokens. The profile file is never copied into `output/` in full; only the name and date that belong on the document appear there.

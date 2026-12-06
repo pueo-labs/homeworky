@@ -1,0 +1,44 @@
+# Output and retention
+
+Finished work and working files are kept apart. Working files may be large and are kept for 180 days by default, then eligible for pruning. Finished output goes to a separate `output/` directory that is never auto-deleted.
+
+## Two kinds of deliverable
+
+Ingest decides which kind of output the assignment calls for. A job may be mixed (a short form plus a short write-up); each part is marked.
+
+1. **Fill.** The user was given a worksheet, form, or template. The deliverable is a filled-out copy of that document, with answers in the right fields or blanks, and with name, date, and any required header filled in.
+2. **Compose.** The deliverable is a new essay, paper, report, or similar, written to the assignment's formatting rules: structure, citation style, header, name, and date, cleanly laid out.
+
+The date in either kind is the profile's dynamic date, unless the job sets a different one. Formatting follows the assignment first and the profile's locale where the assignment is silent.
+
+Output is still a draft to consider. The user reads it, checks it, and owns it.
+
+## Directory layout
+
+```text
+<data-dir>/
+  profiles/                 never auto-deleted
+  config                    includes retention_days, default 180
+  work/<job-id>/            working files; eligible for prune
+  output/<job-id>/          finished deliverables; never auto-deleted
+```
+
+The default data directory follows the usual platform conventions (XDG on Linux) unless the user sets one. `output/` may be pointed at a different path, for example a folder in the user's documents. The recommended default is a sibling of `work/` under the data directory; see [open questions](open-questions.md).
+
+`work/<job-id>/` is the job folder described in [architecture](architecture.md): brief, research, versions, notes, logs, receipts, and a staging copy of the draft. Those files can be extensive.
+
+`output/<job-id>/` holds only the finished document or documents, plus a short sidecar (assignment title, profile name used, date filled, receipt id). It is not pruned when the work folder is. Deleting it is always a deliberate user action.
+
+## Pruning rules
+
+- Default retention for `work/` is 180 days, counted from the job's last write, and is configurable.
+- `output/`, `profiles/`, and the config file are never auto-deleted.
+- Nothing is deleted silently, including at startup. `homeworky prune` lists what would be removed and applies the deletions only with an explicit confirm (`--apply` or an interactive yes).
+- A job can pin its work folder (`homeworky pin`) so it is skipped until unpinned.
+- Prune never follows symlinks out of `work/`, and it refuses a path that would touch `output/` or `profiles/`.
+
+## Formats
+
+How a filled or composed file is written, and whether that needs a library or a system tool, is an open question. No format crate is added until that is decided. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
+
+Until a format writer exists, a compose job still produces a well-structured plain-text or Markdown draft in `output/`, with the header, name, and date filled. A fill job records the answers in a structured sidecar next to a copy of the original document, so a later writer can merge them.

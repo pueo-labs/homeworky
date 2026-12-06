@@ -6,7 +6,7 @@ These are decisions, not gaps. Changing one needs the owner's say.
 
 - No telemetry, analytics, crash reporting, update pings, or phone-home of any kind in homeworky itself.
 - No hosted service, account system, or server component. It is a local program.
-- Assignment text, drafts, rubrics, and scores stay on disk under the user's control. They leave the machine only to a route the user enabled, for the call that needs them.
+- Assignment text, drafts, rubrics, scores, and the user profile stay on disk under the user's control. They leave the machine only to a route the user enabled, for the call that needs them. The profile itself is never uploaded as a file.
 - When homeworky starts another tool, it passes that tool's documented telemetry opt-out in the child environment where one exists. It never edits the user's own tool configuration to do so. See [research note](research/2026-12-05-platforms-and-quota.md).
 
 ## Credentials
@@ -21,9 +21,9 @@ These are decisions, not gaps. Changing one needs the owner's say.
 
 ## Scope
 
-- Not a detector evader. homeworky does not run AI detectors, does not optimize against them, and does not claim a detection result.
+- Not a detector evader. Avoiding common stock phrasing is an editorial bar, not a detection result. homeworky does not run AI detectors, does not optimize against them, and does not claim a document will pass or fail a detector.
 - Not a mark remover. Anything about hidden marks in text belongs to retonr, which states its own position. homeworky adds no marks of its own.
-- Not a voice engine. Style profiles and wording passes belong to retonr.
+- Not a voice engine. Writing-style profiles and the wording pass belong to retonr. homeworky's profile is name, level, language, locale, culture, and course context, not a style corpus.
 - Not a grader of record. A rubric score is a proxy used to choose between drafts. It is not a predicted grade.
 - Not a citation or fact oracle. It flags claims and sources a person must verify.
 - Not a replacement for the person. The output is a draft to consider.

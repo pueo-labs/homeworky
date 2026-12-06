@@ -1,12 +1,12 @@
 # Research notes
 
-Read on 2026-12-05 (Pacific time). Each note says what is a measured or documented fact, what is an estimate, and what is unverified.
+Notes are dated in their titles. Each note says what is a measured or documented fact, what is an estimate, and what is unverified.
 
 ## Evidence tags
 
 | Tag | Meaning |
 | --- | --- |
-| `[V]` | Verified: the primary page or repository was opened on 2026-12-05 and the figure or statement is quoted or paraphrased closely. |
+| `[V]` | Verified: the primary page or repository was opened on the note's date and the figure or statement is quoted or paraphrased closely. |
 | `[V-paper]` | Verified in the paper's abstract. The number is the authors' own result on their own benchmarks. Treat it as self-reported. |
 | `[S]` | Secondary source (blog, third-party summary). Not confirmed against the vendor's own page or binary. |
 | `[E]` | Estimate. Our arithmetic or judgment, not a measurement. |
@@ -22,6 +22,8 @@ Read on 2026-12-05 (Pacific time). Each note says what is a measured or document
 | [Rubrics](2026-12-05-rubrics.md) | Rubric-based grading toward A+ work, and how far to trust it. |
 | [Skill packaging](2026-12-05-skill-packaging.md) | The SKILL.md format and how the plan fits it. |
 | [Name check](2026-12-05-name-check.md) | Is "homeworky" free? |
+| [Document formats](2026-12-06-document-formats.md) | DOCX, ODT, and PDF form filling, and Markdown to DOCX. |
+
 
 ## What is not covered
 
