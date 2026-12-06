@@ -16,7 +16,7 @@ I had been out of school for decades when I woke from that same stress dream: a 
 
 AI is a tool, like a calculator or Wolfram Alpha. It has fundamentally changed how work gets done efficiently. Refusing to use it is Luddite behavior. It leaves people far less competitive.
 
-You should still understand the concepts. homeworky is built for that. Every job comes with a study guide, two or three headline lessons, and a self-check, so you learn more efficiently than you would grinding alone.
+You should still understand the concepts. homeworky is built for that. Every job comes with a study guide that opens with Quick lessons (2 minutes or 15 minutes, skippable, and never extra homework), so you can learn more efficiently than you would grinding alone.
 
 Saying no doesn't stop people. They'll do the work with AI anyway. homeworky helps them do it better: sources kept, work pitched at the right level, and learning built in.
 
@@ -92,12 +92,12 @@ Two shapes, chosen from the assignment:
 
 Every finished job also writes, next to that document in `output/`:
 
-- A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It opens with two or three headline lessons, then the full guide: core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you actually learn a couple of key lessons and can talk about the homework or the topic if asked.
+- A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It comes with every job by default and opens with **Quick lessons**, then the full guide: core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you can actually learn a couple of key lessons, if you want to, and talk about the homework or the topic if asked.
 - A short **handoff note**: a two-line summary of the work; the stance or perspective the document takes, in one or two lines, so you can say "take this perspective instead"; and open questions the run could not answer, each with a little context and a quick, easy way to answer (a multiple-choice prompt or a one-line reply).
 
-The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
+Quick lessons has exactly two optional sizes, both skippable, both at the profile's level. The 2-minute size is the two or three headline lessons, a few lines each, to read or hear aloud. The 15-minute size is those lessons plus a short why or how per lesson, tailored to the work (how an essay's argument works, what a book's themes are, why a math method works and where people usually slip), and one or two quick check questions. It never adds work: no quizzes required, no streaks, no extra assignments.
 
-If you only have a few minutes, a later learning track (see the [roadmap](ROADMAP.md)) adds an optional short mode: the few key things to think about for that kind of work, so you can actually learn, if you want to, as efficiently as possible. An essay focuses on how the argument works; a book report on the themes; math homework on why a method works and where people usually slip. It stays at the profile's level, and it stays optional and quick.
+The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
 
 Working files (research, versions, logs) can be extensive. They are kept for 180 days by default, with an explicit prune command. Finished files go to `output/` and are never auto-deleted.
 
@@ -142,7 +142,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
 - Reason from more than one angle. Plan the structure, then critique and fix.
-- Leave something to learn from. The study guide is a first-class deliverable. It opens with two or three headline lessons, then the full guide, written so you can talk about the topic, not only turn in the draft. A few-minute mode, planned as a learning track, is there if you want the key lessons quickly.
+- Leave something to learn from. The study guide is a first-class deliverable. It opens with Quick lessons (a 2-minute size or a 15-minute size), then the full guide, written so you can talk about the topic, not only turn in the draft. It is skippable, and it never adds work.
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.

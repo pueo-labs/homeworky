@@ -125,7 +125,7 @@ The same angles can return in the QA critique: what would the instructor mark, w
 
 `output/<job-id>/` always contains the finished document, a first-class `study-guide.md`, and a short `handoff.md`.
 
-The study guide is written at the bound profile's level and in its language. It is meant to help the person actually learn the material more efficiently and talk about the homework or the topic if asked, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without affiliation to either). It opens with two or three headline lessons, then the full guide:
+The study guide is written at the bound profile's level and in its language. It is meant to help the person actually learn the material more efficiently and talk about the homework or the topic if asked, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without affiliation to either). It comes with every job by default and opens with Quick lessons, then the full guide:
 
 - The core ideas
 - Key terms
@@ -133,7 +133,7 @@ The study guide is written at the bound profile's level and in its language. It 
 - Questions a teacher might ask in class or on a quiz, each with a short answer
 - A quick self-check
 
-A later learning track, described in the [roadmap](../ROADMAP.md), builds on this with an optional few-minute mode: the headline lessons and the few key things to think about for that kind of work (how an essay's argument works, what a book's themes are, why a math method works and where people usually slip), scaled to the profile's level. It is for the person who has only a few minutes and wants to learn efficiently. The full guide remains. The finished deliverable does not depend on using it.
+Quick lessons is a small feature of the study guide, not a separate wave. There are exactly two optional sizes, both skippable, both at the profile's level. The 2-minute size is the two or three headline lessons, a few lines each, to read or hear aloud. The 15-minute size is those lessons plus a short why or how per lesson, tailored to the work (how an essay's argument works, what a book's themes are, why a math method works and where people usually slip), and one or two quick check questions. Quick lessons never adds work: no quizzes required, no streaks, no extra assignments. The finished deliverable does not depend on using it.
 
 An optional read-aloud mode, `homeworky read`, speaks the study guide. It is local first: the operating system's text-to-speech, with no bundled engine — `say` on macOS, SAPI on Windows, and speech-dispatcher (`spd-say`) on Linux. If none of those is present, homeworky can use an optional local TTS binary the user has already installed. Any cloud TTS is opt-in only, through a route the user enabled, and is never the default. Which local engine to prefer, and whether to add a crate later, is an [open question](open-questions.md). No TTS dependency is added until that is decided.
 
