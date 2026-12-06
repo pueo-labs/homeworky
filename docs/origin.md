@@ -7,3 +7,5 @@ It took me back to a college all-nighter. I wrote a geopolitics paper, about twe
 Then I thought: with AI now, how would I do that? It would read the assignment, read the book, watch the lectures, research from many sources, reason through the problem from several angles, outline, build, critique, fix, and hand me a finished draft — plus what I should actually learn from it.
 
 That is the hope behind homeworky. The work is still yours to read, check, and stand behind.
+
+The fuller rationale is in [why.md](why.md).

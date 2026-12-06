@@ -27,6 +27,7 @@ The [agent-plugin note](2026-12-06-agent-plugins.md) also uses `[P]` (primary do
 | [Document formats](2026-12-06-document-formats.md) | DOCX, ODT, and PDF form filling, and Markdown to DOCX. |
 | [Sources and transcripts](2026-12-06-sources-and-transcripts.md) | Nemalo's real interface, and Khan Academy and YouTube transcript terms. |
 | [Agent plugins, local routes, refusals, and GUI toolkit](2026-12-06-agent-plugins.md) | Agent Plugins 1.0, MCP 2026-07-28, local loopback path, vendor policy quotes, and a Slint-vs-iced comparison. |
+| [Provider rules and refusals](2026-12-06-provider-rules.md) | Hosted usage-policy pointers, and a short factual note on EU AI Act Article 50(2) as a provider-side marking duty. |
 
 
 ## What is not covered

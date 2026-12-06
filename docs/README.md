@@ -1,5 +1,6 @@
 # Documentation index
 
+- [Why homeworky](why.md): the rationale, individual freedom, and a short responsibility note.
 - [Origin](origin.md): why the project exists, in the first person.
 - [Architecture](architecture.md): intake and the framing brief, stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, packaging surfaces, the design bar, and model choice.
 - [Profiles](profiles.md): local name, dynamic date, grade or level, language, locale, culture, and course context.

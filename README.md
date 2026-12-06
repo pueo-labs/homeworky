@@ -8,11 +8,32 @@ Homework is the flagship example. The same pipeline fits any long-form deliverab
 
 The output is a draft to consider. You read it, check it, change it, and own it.
 
-## Why it exists
+## Why homeworky
 
-I had been out of school for decades when I woke from a stress dream: a huge paper due the next day, and I could not find the assignment or the book. I woke up actually stressed. It took me back to a college all-nighter — a geopolitics paper, about twenty pages, written in about a day. I did fine. I did not sleep. Then I thought: with AI now, how would I do that? It would read the assignment, read the book, watch the lectures, research, reason from several angles, outline, build, critique, fix, and hand me a finished draft plus what I should actually learn from it.
+Almost everyone has had the nightmare where they forgot to do their homework. Shouldn't AI be able to help with that? Yes, it can, and the goal of this project is to help with situations like that as much as possible.
 
-The slightly longer telling is in [docs/origin.md](docs/origin.md).
+I had been out of school for decades when I woke from that same stress dream: a huge paper due the next day, and I could not find the assignment or the book. It took me back to a college all-nighter. With AI, the question became: how would I actually do that? That is the [origin story](docs/origin.md), and it is the case homeworky is built for: zero time, a real deliverable, and a draft you can use and learn from.
+
+AI is a tool, like a calculator or Wolfram Alpha. It has fundamentally changed how work gets done efficiently. Refusing to use it is Luddite behavior. It leaves people far less competitive.
+
+You should still understand the concepts. homeworky is built for that. Every job comes with a study guide, two or three headline lessons, and a self-check, so you learn more efficiently than you would grinding alone.
+
+Saying no doesn't stop people. They'll do the work with AI anyway. homeworky helps them do it better: sources kept, work pitched at the right level, and learning built in.
+
+The output is an exceptional draft. What you do with it is your choice and your responsibility: review it, refine it, redo it, or use it. People can decide for themselves. That choice belongs to you, not to a provider that thinks it knows better.
+
+Local-first means a provider cannot refuse you on your own hardware. Hosted routes are optional. That matters, because refusals keep growing.
+
+And it isn't only homework. The same pipeline fits reports, proposals, and research.
+
+The fuller write-up, including a short note on responsibility, is in [docs/why.md](docs/why.md).
+
+### Concerns and responsibility
+
+- Don't use homeworky for anything illegal.
+- If your school, employer, or a policy restricts AI-assisted work, use homeworky's output as a research draft only: research and study material, not a submission. Follow those rules.
+- You're responsible for how you use the output.
+- This is not legal advice.
 
 Status: private, docs-first. The code is a compiling skeleton that names the pipeline stages. Nothing calls a model yet. The plan is in [ROADMAP.md](ROADMAP.md).
 
@@ -141,7 +162,8 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 
 | Area | Document |
 | --- | --- |
-| Why it exists | [docs/origin.md](docs/origin.md) |
+| Why homeworky | [docs/why.md](docs/why.md) |
+| Origin story | [docs/origin.md](docs/origin.md) |
 | Plan in waves | [ROADMAP.md](ROADMAP.md) |
 | Intake and framing, stages, adapters, quota planner, QA, packaging surfaces, design bar | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
