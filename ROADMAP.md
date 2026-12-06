@@ -1,6 +1,6 @@
 # Roadmap
 
-Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Stage 1 is intake: sources plus a framing brief. Stage 2 gathers the course book, optional Nemalo lookups, authorized lecture transcripts, and further research. Reasoning uses several perspectives, then a critique-and-fix loop. Finished files go to `output/` with a study guide and a handoff note; working files follow the [retention](docs/output-and-retention.md) rules. homeworky is an engine; skills, plugins, and MCP servers are packaging. The local app (CLI, then TUI, then a native GUI) is the first-party surface. A self-hostable local web app is a maybe-later wave. Local is the guaranteed model path. The study guide opens with two or three headline lessons.
+Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Stage 1 is intake: sources plus a framing brief. Stage 2 gathers the course book, optional Nemalo lookups, authorized lecture transcripts, and further research. Reasoning uses several perspectives, then a critique-and-fix loop. Finished files go to `output/` with a study guide and a handoff note; working files follow the [retention](docs/output-and-retention.md) rules. homeworky is an engine; skills, plugins, and MCP servers are packaging. The local app (CLI, then TUI, then a native GUI) is the first-party surface. A self-hostable local web app is a maybe-later wave. Local is the guaranteed model path. The study guide opens with two or three headline lessons. A learning track, starting after Wave 7, turns that guide into a few-minute, optional teaching layer for any kind of work.
 
 Principles for every wave: no telemetry, no hosted service, no new dependency without a written reason and a decision on the open question, `cargo clippy -D warnings` clean, tests for every fixed defect.
 
@@ -82,6 +82,20 @@ Exit: planted gaps are found and closed within the loop budget; the polish guard
 - Receipt that quotes retonr's own limits.
 
 Exit: end to end on sample jobs with retonr absent, present without a qualified runtime, and present with one (when retonr reaches that point). A compose job writes header, name, date, a complete study guide, and a handoff note to `output/`. `homeworky read` uses a local OS TTS when one is present, and does not call a cloud voice unless the user enabled that route. A fill job writes answers next to a copy of the original. A retune line changes only the named stages and leaves the previous draft in `work/`. `homeworky prune` dry-run leaves `output/` untouched.
+
+## Learning track (starts after Wave 7)
+
+homeworky does the homework, and it gets much better at teaching the key lessons for any kind of work: an essay, a book report, math homework, and the rest.
+
+Wave 7 already ships the foundation: a first-class `study-guide.md` with two or three headline lessons, the full guide, a self-check, and optional local read-aloud. This track builds on that. It can run alongside Waves 8 through 10, so packaging and the GUI are not blocked.
+
+The target is the person who has only a few minutes. Give them the few key things to think about so they actually learn, if they want to, as efficiently as possible. The learning layer stays optional and quick. The finished deliverable does not depend on it.
+
+- A few-minute mode over the study guide: the headline lessons first, then only what fits in a short sitting, and the self-check at the end. The full guide remains available.
+- Lessons tailored to the kind of work, still at the bound profile's level and in its language. For an essay, how the argument works. For a book report, what the book's themes are. For math homework, why a method works and where people usually slip.
+- Optional read-aloud of the short mode, using the same local-first TTS path as Wave 7. No new TTS crate in this track.
+
+Exit: on sample jobs that include at least an essay, a book report, and a math set, the few-minute mode presents two or three level-matched headline lessons and a short self-check that a person can finish in a few minutes. The full study guide is still written. No new dependency.
 
 ## Wave 8: Skill packaging and evaluation
 

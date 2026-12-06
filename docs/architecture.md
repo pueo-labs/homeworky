@@ -133,6 +133,8 @@ The study guide is written at the bound profile's level and in its language. It 
 - Questions a teacher might ask in class or on a quiz, each with a short answer
 - A quick self-check
 
+A later learning track, described in the [roadmap](../ROADMAP.md), builds on this with an optional few-minute mode: the headline lessons and the few key things to think about for that kind of work (how an essay's argument works, what a book's themes are, why a math method works and where people usually slip), scaled to the profile's level. It is for the person who has only a few minutes and wants to learn efficiently. The full guide remains. The finished deliverable does not depend on using it.
+
 An optional read-aloud mode, `homeworky read`, speaks the study guide. It is local first: the operating system's text-to-speech, with no bundled engine — `say` on macOS, SAPI on Windows, and speech-dispatcher (`spd-say`) on Linux. If none of those is present, homeworky can use an optional local TTS binary the user has already installed. Any cloud TTS is opt-in only, through a route the user enabled, and is never the default. Which local engine to prefer, and whether to add a crate later, is an [open question](open-questions.md). No TTS dependency is added until that is decided.
 
 The handoff note is the short operator card:

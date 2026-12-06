@@ -97,6 +97,8 @@ Every finished job also writes, next to that document in `output/`:
 
 The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
 
+If you only have a few minutes, a later learning track (see the [roadmap](ROADMAP.md)) adds an optional short mode: the few key things to think about for that kind of work, so you can actually learn, if you want to, as efficiently as possible. An essay focuses on how the argument works; a book report on the themes; math homework on why a method works and where people usually slip. It stays at the profile's level, and it stays optional and quick.
+
 Working files (research, versions, logs) can be extensive. They are kept for 180 days by default, with an explicit prune command. Finished files go to `output/` and are never auto-deleted.
 
 ## Feedback and retune
@@ -140,7 +142,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
 - Reason from more than one angle. Plan the structure, then critique and fix.
-- Leave something to learn from. The study guide is a first-class deliverable. It opens with two or three headline lessons, then the full guide, written so you can talk about the topic, not only turn in the draft.
+- Leave something to learn from. The study guide is a first-class deliverable. It opens with two or three headline lessons, then the full guide, written so you can talk about the topic, not only turn in the draft. A few-minute mode, planned as a learning track, is there if you want the key lessons quickly.
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
