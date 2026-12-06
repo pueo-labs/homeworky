@@ -146,7 +146,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
 - Rust, few dependencies, fast, and tested. The skeleton has zero dependencies. Format libraries are an open question and have not been added.
 
-The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md).
+The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md). Binding agent rules and invariants are in [AGENTS.md](AGENTS.md).
 
 ## Surfaces
 
@@ -171,6 +171,7 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 | Boundaries | [docs/non-goals.md](docs/non-goals.md) |
 | Questions waiting on a decision | [docs/open-questions.md](docs/open-questions.md) |
 | Agent plugins, local routes, refusals, and GUI toolkit research | [docs/research/2026-12-06-agent-plugins.md](docs/research/2026-12-06-agent-plugins.md) |
+| Agent and contributor rules, including invariants | [AGENTS.md](AGENTS.md) |
 | Research notes with sources | [docs/research/README.md](docs/research/README.md) |
 
 ## Development
@@ -183,6 +184,8 @@ cargo run --locked -- stages
 ```
 
 CI runs the same commands on the organization's self-hosted Linux runners. This repository is private, which is the only reason it can use them.
+
+Agent and contributor rules, including the invariants, are in [AGENTS.md](AGENTS.md).
 
 ## License
 

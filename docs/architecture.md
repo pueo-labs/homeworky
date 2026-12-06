@@ -1,6 +1,6 @@
 # Architecture
 
-Design only. The code is a skeleton (`src/lib.rs` names the stages). Everything below is the plan the roadmap builds, and sketches are marked as such. Facts about outside tools carry the evidence tags from the [research README](research/README.md).
+Design only. The code is a skeleton (`src/lib.rs` names the stages). Everything below is the plan the roadmap builds, and sketches are marked as such. Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md).
 
 ## Shape
 
@@ -278,6 +278,8 @@ The GUI spike, before the GUI wave, builds the same small spec in both Slint and
 Models are chosen by homeworky's own blind evaluation, not by a vendor leaderboard. The first candidates for that eval are Qwen4-35B-A3B as a local writer and a judge from a different family. Writer and judge being different families is already a pipeline rule. The eval is Wave 8 work; nothing is hard-coded as "the best writer" before it runs. See the [agent-plugin research](research/2026-12-06-agent-plugins.md) shortlist and limits.
 
 ## Security and privacy notes
+
+The binding invariants (no telemetry, no credential handling, no paid route without a cap, sources kept, no detector or mark claims, a draft for a person to review, never cancel CI) are in [AGENTS.md](../AGENTS.md). This section is the architectural context for them.
 
 - No network access by homeworky itself, other than what the user enabled for OpenRouter, an API route, or opt-in URL checks. The tools it drives have their own network behavior, which the user already accepted by installing and signing in.
 - Consumer subscription terms differ on training use. For Claude Code consumer plans the data-usage page says training use is a user setting. `[V]` The receipt records which routes saw the text, so the user can judge that.

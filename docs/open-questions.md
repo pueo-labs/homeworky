@@ -1,6 +1,6 @@
 # Open questions
 
-In priority order, each with a recommended answer. The license is decided; the rest are not. No `AGENTS.md` has been added; that draft still waits on a review.
+In priority order, each with a recommended answer. The license and `AGENTS.md` are decided; the rest are not.
 
 ## 1. License
 
@@ -8,7 +8,7 @@ Resolved 2026-12-05 (Pacific time): Apache-2.0. See [LICENSE](../LICENSE). `Carg
 
 ## 2. AGENTS.md and invariants
 
-No `AGENTS.md` and no invariants section have been added. They need review first. Recommendation: draft a short AGENTS.md that mirrors retonr's "start tidy, stop tidy" and a small invariants list: no telemetry, no credential handling, no paid route without a cap, sources kept, profiles and `output/` never auto-deleted, never cancel CI runs. Do not add the file until that draft is approved.
+Resolved 2026-12-06 (Pacific time): [AGENTS.md](../AGENTS.md) is in the repository. It follows retonr's authorship, quality, engineering, and "start tidy, stop tidy" rules, adapted to homeworky, plus the approved invariants. Retention for `profiles/` and `output/` remains in [output and retention](output-and-retention.md).
 
 ## 3. Positioning against retonr's stated boundaries
 
