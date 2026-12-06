@@ -2,7 +2,7 @@
 
 Factual background for the short mention in [why.md](../why.md). This is not legal advice, and it is not a complete account of any statute or policy.
 
-Tags: [P] primary page opened this session. [J] judgment. Written 2026-12-06, about 8:08–8:11 AM PT.
+Tags: [P] primary page opened this session. [J] judgment. Written 2026-12-06, about 8:08 to 8:11 AM PT.
 
 ## Hosted provider usage policies
 

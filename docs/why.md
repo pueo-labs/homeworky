@@ -1,6 +1,6 @@
 # Why homeworky
 
-Almost everyone has had the nightmare where they forgot to do their homework — or woke up to a big paper due tomorrow and no idea where the assignment or the book went. Shouldn't AI be able to help with that?
+Almost everyone has had the nightmare where they forgot to do their homework, or woke up to a big paper due tomorrow and no idea where the assignment or the book went. Shouldn't AI be able to help with that?
 
 Yes. It can. The goal of this project is to help with situations like that as much as possible.
 
