@@ -13,6 +13,8 @@ The date in either kind is the profile's dynamic date, unless the job sets a dif
 
 Output is still a draft to consider. The user reads it, checks it, and owns it.
 
+Next to the document, `output/` also holds a first-class `study-guide.md` (core ideas, key terms, arguments and counterarguments, likely class or quiz questions with short answers, and a quick self-check, written at the profile's level and in its language) and a short `handoff.md` (two-line summary, stance, and open questions with a quick way to answer). The study guide can be read aloud locally. See [architecture](architecture.md#study-guide-handoff-note-and-retune).
+
 ## Directory layout
 
 ```text
@@ -27,7 +29,7 @@ The default data directory follows the usual platform conventions (XDG on Linux)
 
 `work/<job-id>/` is the job folder described in [architecture](architecture.md): brief, research, versions, notes, logs, receipts, and a staging copy of the draft. Those files can be extensive.
 
-`output/<job-id>/` holds only the finished document or documents, plus a short sidecar (assignment title, profile name used, date filled, receipt id). It is not pruned when the work folder is. Deleting it is always a deliberate user action.
+`output/<job-id>/` holds the finished document or documents, `study-guide.md`, and `handoff.md`. A tiny sidecar may also record the assignment title, the profile name used, the date filled, and the receipt id. It is not pruned when the work folder is. Deleting it is always a deliberate user action. Earlier drafts stay in `work/<job-id>/versions/` after a retune.
 
 ## Pruning rules
 

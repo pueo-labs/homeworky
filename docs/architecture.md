@@ -38,19 +38,22 @@ Working files and finished documents are kept apart. See [output and retention](
     framing-brief.md     course, intent, rubric, format, level, materials, due date, length, implications
     requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both), open gaps
     profile-bind.json    which profile was bound, and the date that will be filled
-    research/            many documents, one topic each; each lists its sources
+    research/            books, lecture notes, and topic documents; each lists its sources
     sources.jsonl        one record per source: id, url or citation, retrieved_at, route, excerpt
+    transcripts/         user-supplied or authorized lecture transcripts, opt-in
     outline.md
     outline-check.json   every requirement mapped to the outline sections that satisfy it
+    perspectives/        short passes from distinct angles before the outline is locked
     draft/               one file per section, component, or form answer
-    versions/            alternate drafts when the plan asks for several, with scores
+    versions/            alternate drafts, and earlier versions kept after a retune
     notes/               read-through findings and gap lists
     qa-report.json
+    retune.jsonl         user feedback lines and which stages were rerun
     plan.json            the quota plan for this run
     ledger.jsonl         what each call used, observed after the call
     receipt.json         routes used, versions, loops, scores, retonr outcome, tool limits quoted
     staging/             the post-voice draft before it is written to output/
-  output/<job-id>/       finished deliverable; never auto-deleted
+  output/<job-id>/       finished document, study-guide.md, handoff.md; never auto-deleted
 ```
 
 The default data directory follows platform conventions, or a path the user names. Nothing in it is uploaded anywhere by homeworky.
@@ -90,16 +93,53 @@ Each stage lists what it reads, what it writes, and the check that lets the next
 | # | Stage | Reads | Writes | Gate to continue |
 | --- | --- | --- | --- | --- |
 | 1 | Intake | sources (PDF, photo, screenshot, link, or text), bound profile, optional prior materials | `brief/`, `framing-brief.md`, `requirements.json`, `profile-bind.json` | The framing brief is complete enough to start, or the only remaining items are listed questions for the user. Every requirement has an id. Output mode is `fill`, `compose`, or both. |
-| 2 | Research | requirements, profile level, user notes and sources | `research/`, `sources.jsonl` | Each research document has at least one source record. Claims with no source are marked unsourced. Depth fits the profile. |
-| 3 | Outline | requirements, research, profile | `outline.md`, `outline-check.json` | Deterministic check: every task and every format requirement maps to a section or form field. Gaps loop back to stage 2 or 3. |
+| 2 | Sources | framing brief, profile, provided readings, optional Nemalo library, authorized transcripts | `research/`, `sources.jsonl`, `transcripts/` | Course readings are represented. Each research document has at least one source record. Claims with no source are marked unsourced. Depth fits the profile. |
+| 3 | Outline | requirements, research, profile, perspective notes | `outline.md`, `outline-check.json`, `perspectives/` | Structure is planned after the perspective passes. Every task and format requirement maps to a section or form field. Gaps loop back to stage 2 or 3. |
 | 4 | Build | outline, research, profile | `draft/` | Every outline section or field has content, pitched at the profile's level, language, and culture. Length stays inside the requirement's range. |
 | 5 | Refine | whole draft | `draft/`, `notes/` | Read-through notes are resolved or turned into gap items. |
 | 6 | Loop | gap items | `research/`, `draft/` | No open gap items, or the loop budget is spent and the remainder is listed in the receipt. |
-| 7 | QA | draft, requirements, sources, profile | `qa-report.json` | Every rubric criterion and requirement is `met`, `partly`, or `not met` with evidence. Citation, length, format, header, name, date, and level-plausibility checks pass or are listed. |
+| 7 | QA | draft, requirements, sources, profile, perspective notes | `qa-report.json` | Critique-and-fix loop: every rubric criterion and requirement is `met`, `partly`, or `not met` with evidence. Citation, length, format, header, name, date, and level-plausibility checks pass or are listed. Remaining unanswered items are written as easy questions for the handoff. |
 | 8 | Polish | draft | `draft/` | Facts, quotes and citations unchanged by the polish. Checked by diff against the pre-polish text. Obvious stock phrasing is flagged or removed here as an editorial pass, not as a detector score. |
-| 9 | Voice | draft, profile, original template if filling | `staging/`, `output/`, `receipt.json` | The user rewrites, or retonr runs, then the finished file is written to `output/` and is never auto-deleted. |
+| 9 | Voice | draft, profile, original template if filling | `staging/`, `output/`, `study-guide.md`, `handoff.md`, `receipt.json` | The user rewrites, or retonr runs, then the finished document, the study guide, and the handoff note are written to `output/` and are never auto-deleted. |
 
-Back edges are explicit: stage 3 can send a gap to stage 2, stage 6 returns to stage 2 and stage 5, stage 7 can send a missed requirement to stage 4. Each back edge costs plan budget and is capped.
+Back edges are explicit: stage 3 can send a gap to stage 2, stage 6 returns to stage 2 and stage 5, stage 7 can send a missed requirement to stage 4. A later retune reruns only the affected stages. Each back edge costs plan budget and is capped.
+
+## Sources (stage 2)
+
+Stage 2 is more than web research. It first gathers what the assignment is actually built on, then fans out.
+
+- **Provided readings.** The course book, packet, or other materials the user already has are copied or referenced into `research/` with source records. homeworky does not assume it may fetch a copyrighted book from the network.
+- **Optional Nemalo.** If the [Nemalo](https://github.com/blisspixel/nemalo) CLI or MCP server is installed, homeworky may use it to search for a book and to read bounded text from a library the user already controls. The real commands are `nemalo search`, `nemalo evaluate`, and `nemalo content read` (and the matching read-only MCP tools). Acquisition and import stay in Nemalo. A catalog hit is not a promise that a file can be downloaded, and Nemalo itself treats textbook providers as later work. See [sources research](research/2026-12-06-sources-and-transcripts.md). The integration is optional, local, and off until the user enables it.
+- **Lectures and videos.** Khan Academy, YouTube, and similar lessons are learned from transcripts or captions, not by downloading the video. homeworky does not scrape those sites or call unofficial caption endpoints. The user pastes or attaches a transcript, or authorizes an official API only where that API actually permits it. The lesson link is kept. This is always opt-in. Terms and API limits are in the same research note, and any helper tool is an [open question](open-questions.md).
+- **Further research.** Only after those sources are in place does the pipeline fan out across the user's AI routes, at a depth that fits the profile, with sources kept.
+
+## Multi-perspective reasoning
+
+Before the outline is locked, the planner runs short passes from more than one angle. The default set is the instructor, a critic, and a student at the profile's level. The user can add, remove, or replace personas. Each pass writes a brief note in `perspectives/`. The outline then plans the structure agentically from those notes and the framing brief, and the deterministic checker still requires every task and format rule to be covered.
+
+The same angles can return in the QA critique: what would the instructor mark, what would a critic attack, and is the draft still plausible at the target level. Fixes are applied in a bounded loop, not as an endless rewrite.
+
+## Study guide, handoff note, and retune
+
+`output/<job-id>/` always contains the finished document, a first-class `study-guide.md`, and a short `handoff.md`.
+
+The study guide is written at the bound profile's level and in its language. It is meant to help the person actually learn the material more efficiently and talk about the homework or the topic if asked, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without affiliation to either). It includes:
+
+- The core ideas
+- Key terms
+- The main arguments and the main counterarguments
+- Questions a teacher might ask in class or on a quiz, each with a short answer
+- A quick self-check
+
+An optional read-aloud mode, `homeworky read`, speaks the study guide. It is local first: the operating system's text-to-speech, with no bundled engine — `say` on macOS, SAPI on Windows, and speech-dispatcher (`spd-say`) on Linux. If none of those is present, homeworky can use an optional local TTS binary the user has already installed. Any cloud TTS is opt-in only, through a route the user enabled, and is never the default. Which local engine to prefer, and whether to add a crate later, is an [open question](open-questions.md). No TTS dependency is added until that is decided.
+
+The handoff note is the short operator card:
+
+- A two-line summary of the work
+- The stance or perspective the document takes, in one or two lines
+- Open questions the run could not answer, each with brief context and a quick way to answer (a multiple-choice prompt or a one-line reply)
+
+The user can then send a single line of feedback: "retune to include X", "take this perspective instead", or "answer: ..." to one of those questions. `homeworky retune` maps that line to the stages that have to change, reruns only those, and keeps the previous draft, study guide, and handoff under `work/<job-id>/versions/`. The new finished files replace the copies in `output/`; the old ones remain in `work/`.
 
 ## Versions, judging and consolidation
 
@@ -173,8 +213,8 @@ Default share of any single window one job may use: undecided. The planner needs
 Stages 2 through 8 take the bound profile as an input, not only the assignment.
 
 - Research depth, examples, vocabulary, and structure should be plausible at the stated level, whether that is early-grade math or PhD writing, and should follow the profile's language and cultural conventions.
-- Stock assistant phrasing (empty openers, filler transitions, hollow emphasis) is treated as an editorial defect in build, polish, and QA. homeworky should already have cleaned the obvious cases before it hands the draft to retonr.
-- This is not a detector target and not a claim that the text will pass or fail any classifier. See [non-goals](non-goals.md).
+- Stock assistant phrasing (empty openers, filler transitions, hollow emphasis) is treated as an editorial defect in build, polish, and QA. homeworky should already be level-matched, natural, and free of the obvious cases before it hands the draft to retonr.
+- This is an editorial quality bar. It is not a detector target, not a claim that the text is undetectable, and not a claim that it will pass or fail any classifier. See [non-goals](non-goals.md).
 - The wording pass that tunes the draft toward the user's own voice still belongs to retonr. homeworky does not build a style corpus.
 
 ## QA pass (stage 7)
@@ -201,7 +241,7 @@ Two wording paths, chosen by the user, then a write to `output/`.
    - `retonr rewrite --profile NAME` runs when retonr has a qualified runtime. Today it exits 3 as a policy refusal. homeworky stores that outcome and keeps the draft unchanged.
    - homeworky never builds or stores a retonr-style writing profile, and never runs a detector. Further voice and naturalness work belongs in retonr, including any issue filed there for this kind of draft.
 
-After the wording path, homeworky writes the deliverable into `output/<job-id>/` and does not auto-delete it:
+After the wording path, homeworky writes the deliverable, `study-guide.md`, and `handoff.md` into `output/<job-id>/` and does not auto-delete them:
 
 - **Fill:** a copy of the original worksheet, form, or template, with answers, name, date, and required headers filled. How each file format is written is an [open question](open-questions.md); until a writer exists, answers are stored in a structured sidecar next to a copy of the original. See [output and retention](output-and-retention.md) and [format research](research/2026-12-06-document-formats.md).
 - **Compose:** a clean essay or paper that follows the assignment's formatting rules, including header, name, and date. Plain text or Markdown is the first path; a richer office format follows the same open question.

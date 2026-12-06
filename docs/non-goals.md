@@ -21,7 +21,7 @@ These are decisions, not gaps. Changing one needs the owner's say.
 
 ## Scope
 
-- Not a detector evader. Avoiding common stock phrasing is an editorial bar, not a detection result. homeworky does not run AI detectors, does not optimize against them, and does not claim a document will pass or fail a detector.
+- Not a detector evader. Avoiding common stock phrasing, and aiming for level-matched natural prose, is an editorial bar, not a detection result. homeworky does not run AI detectors, does not optimize against them, and does not claim a document is undetectable or that it will pass or fail a detector.
 - Not a mark remover. Anything about hidden marks in text belongs to retonr, which states its own position. homeworky adds no marks of its own.
 - Not a voice engine. Writing-style profiles and the wording pass belong to retonr. homeworky's profile is name, level, language, locale, culture, and course context, not a style corpus.
 - Not a grader of record. A rubric score is a proxy used to choose between drafts. It is not a predicted grade.

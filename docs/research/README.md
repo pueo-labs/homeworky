@@ -23,6 +23,7 @@ Notes are dated in their titles. Each note says what is a measured or documented
 | [Skill packaging](2026-12-05-skill-packaging.md) | The SKILL.md format and how the plan fits it. |
 | [Name check](2026-12-05-name-check.md) | Is "homeworky" free? |
 | [Document formats](2026-12-06-document-formats.md) | DOCX, ODT, and PDF form filling, and Markdown to DOCX. |
+| [Sources and transcripts](2026-12-06-sources-and-transcripts.md) | Nemalo's real interface, and Khan Academy and YouTube transcript terms. |
 
 
 ## What is not covered

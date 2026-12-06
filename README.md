@@ -1,12 +1,18 @@
 # homeworky
 
-Give it an assignment and a local profile. The assignment can arrive as a PDF, a phone photo, a screenshot, a link, or pasted text; that file is only the starting point. Intake builds a framing brief: the course and unit, what the instructor is actually asking for and why, the rubric, formatting rules, the expected level, prior work or class materials, due date, length, and anything implied but unstated. It asks you only for the gaps it cannot infer. Then it pitches the work at the right level, researches across the AI tools you already have, outlines, builds, refines, loops on gaps, checks the rubric, and writes a clean deliverable: either a filled-out copy of the homework document you were given, or a well-formatted essay or paper with the header, name and date the assignment requires. Its sister project [retonr](https://github.com/blisspixel/retonr) can do the last voice and wording pass at scale.
+Give it an assignment and a local profile. The assignment can arrive as a PDF, a phone photo, a screenshot, a link, or pasted text; that file is only the starting point. Intake builds a framing brief: the course and unit, what the instructor is actually asking for and why, the rubric, formatting rules, the expected level, prior work or class materials, due date, length, and anything implied but unstated. It asks you only for the gaps it cannot infer. Then it pitches the work at the right level, reads the course book and other sources, reasons through the problem from several angles, outlines, builds, critiques and fixes, and writes a clean deliverable: either a filled-out copy of the homework document you were given, or a well-formatted essay or paper with the header, name and date the assignment requires. Its sister project [retonr](https://github.com/blisspixel/retonr) can do the last voice and wording pass at scale.
 
 The level is adaptive. A tenth-grade essay should be plausible as a tenth grader's work. The same pipeline should handle a second grader's math sheet or a PhD paper, in the language and cultural conventions of the profile.
 
 Homework is the flagship example. The same pipeline fits any long-form deliverable that has a brief, requirements, and sources: reports, proposals, briefs, white papers, literature reviews, and research papers.
 
 The output is a draft to consider. You read it, check it, change it, and own it.
+
+## Why it exists
+
+I had been out of school for decades when I woke from a stress dream: a huge paper due the next day, and I could not find the assignment or the book. I woke up actually stressed. It took me back to a college all-nighter — a geopolitics paper, about twenty pages, written in about a day. I did fine. I did not sleep. Then I thought: with AI now, how would I do that? It would read the assignment, read the book, watch the lectures, research, reason from several angles, outline, build, critique, fix, and hand me a finished draft plus what I should actually learn from it.
+
+The slightly longer telling is in [docs/origin.md](docs/origin.md).
 
 Status: private, docs-first. The code is a compiling skeleton that names the pipeline stages. Nothing calls a model yet. The plan is in [ROADMAP.md](ROADMAP.md).
 
@@ -17,17 +23,18 @@ Each job gets a working folder. Every stage reads what the earlier stages wrote 
 ```mermaid
 flowchart TD
     S1["1. Intake: sources plus a framing brief; ask only for gaps"]
-    S2["2. Research: fan-out across tools and sources into research/, sources kept"]
-    S3["3. Outline: checked against the assignment's tasks and formatting rules"]
+    S2["2. Sources: course book, optional Nemalo, lectures, research"]
+    S3["3. Outline: planned from several perspectives, checked against the brief"]
     S4["4. Build: write out the sections or components, pitched to the profile"]
     S5["5. Refine: read through the whole draft and refine"]
     S6["6. Loop: more research and refinement where gaps show up"]
-    S7["7. QA: rubric, requirements, level, citations, length, format"]
+    S7["7. QA: critique and fix against the rubric and the brief"]
     S8["8. Polish: writing refinement"]
-    S9["9. Voice: you rewrite it, or retonr does it at scale; write output/"]
+    S9["9. Voice, then output/: document, study guide, handoff"]
     S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9
     S6 -.->|"gap found"| S2
     S7 -.->|"requirement missed"| S4
+    S9 -.->|"retune or answer a gap"| S2
     Prof["Profile: name, dynamic date, level, language, locale, culture"] -.-> S1
     Prof -.-> S4
     Prof -.-> S7
@@ -40,14 +47,14 @@ flowchart TD
 | # | Stage | What it does | Writes |
 | --- | --- | --- | --- |
 | 1 | Intake | Accepts a PDF, photo, screenshot, link, or pasted text as a starting point, binds the profile, and writes a framing brief: course and unit, what is actually being asked and why, rubric, formatting, expected level, prior materials, due date, length, and unstated implications. Asks you only for gaps it cannot infer. Decides whether the deliverable is a filled document, a composed essay, or both. | `brief/`, `framing-brief.md`, `requirements.json` |
-| 2 | Research | Fans deep research out across the AI tools and sources you have, at a depth that fits the profile. Keeps many separate documents, each with its sources. | `research/` |
-| 3 | Outline | Drafts an outline and checks every task and format requirement against it. | `outline.md`, `outline-check.json` |
+| 2 | Sources | Reads the course book and provided readings. Optionally finds a book through [Nemalo](https://github.com/blisspixel/nemalo), a local library tool, if you have it. Learns from lectures such as Khan Academy or YouTube only through transcripts or captions you supply or otherwise authorize, never by scraping. Fans remaining research out across the AI tools you have. Sources are kept. | `research/`, `sources.jsonl` |
+| 3 | Outline | Plans the structure agentically, after short passes from several angles (for example the instructor, a critic, and a student at the target level). Checks every task and format requirement. | `outline.md`, `outline-check.json`, `perspectives/` |
 | 4 | Build | Writes each section, component, or form answer from the outline and the research, pitched at the profile's level, language, and culture. | `draft/` |
 | 5 | Refine | Reads the full draft end to end and fixes flow, gaps, and repetition. | `draft/`, `notes/` |
 | 6 | Loop | Where the read-through shows gaps, runs targeted research and another refinement pass. Bounded by the plan. | `research/`, `draft/` |
-| 7 | QA | Checks the draft against the rubric, the requirements, and the profile's level: citations, length, format, header, name, and date. | `qa-report.json` |
+| 7 | QA | Critique-and-fix loop against the rubric, the framing brief, and the profile's level: citations, length, format, header, name, and date. | `qa-report.json` |
 | 8 | Polish | Refines the writing: clarity, concision, consistency, and obvious stock phrasing. | `draft/` |
-| 9 | Voice | Hands the draft to you to rewrite in your own voice, or to retonr for a wording pass at scale, then writes the finished file to `output/`. | `output/`, `receipt.json` |
+| 9 | Voice | Hands the draft to you to rewrite in your own voice, or to retonr for a wording pass at scale, then writes to `output/`: the finished document, a first-class study guide, and a short handoff note (two-line summary, stance, and open questions with a quick way to answer them). | `output/`, `study-guide.md`, `handoff.md`, `receipt.json` |
 
 The quota planner decides how many versions and loops each stage gets. A stage with a large budget can produce several independent versions on different routes, judge them against the rubric on a route that did not write them, and merge the best parts. A tight budget gets one version and one loop. Details are in [docs/architecture.md](docs/architecture.md). The stage names are in `src/lib.rs`, and `cargo run -- stages` prints them.
 
@@ -62,7 +69,18 @@ Two shapes, chosen from the assignment:
 - A filled-out copy of the worksheet, form, or template you were given.
 - A well-written essay or paper, cleanly formatted to the assignment's rules, including the header, name, and date.
 
+Every finished job also writes, next to that document in `output/`:
+
+- A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It covers the core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you actually learn the material more efficiently and can talk about the homework or the topic if asked.
+- A short **handoff note**: a two-line summary of the work; the stance or perspective the document takes, in one or two lines, so you can say "take this perspective instead"; and open questions the run could not answer, each with a little context and a quick, easy way to answer (a multiple-choice prompt or a one-line reply).
+
+The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
+
 Working files (research, versions, logs) can be extensive. They are kept for 180 days by default, with an explicit prune command. Finished files go to `output/` and are never auto-deleted.
+
+## Feedback and retune
+
+After you read the handoff, you can reply in a line: "retune to include X", "take this perspective instead", or "answer: ..." to one of the open questions. homeworky reruns only the stages that need to change, and it keeps the earlier versions in the job's `work/` folder.
 
 ## Use cases
 
@@ -78,7 +96,7 @@ What it does not do: it does not make claims true. Sources are kept so you can c
 homeworky makes the draft. retonr edits it.
 
 - Voice matching, de-slop wording, and anything about hidden marks belong to retonr. homeworky does not reimplement them and does not claim them. A separate retonr issue is the place for more of that wording work.
-- homeworky's own generation should already be level-matched and free of common stock phrasing before that handoff. That is an editorial bar, not a detector claim, and it does not replace retonr's pass.
+- homeworky's own generation should already be level-matched, natural, and free of common stock phrasing before that handoff. That is an editorial quality bar, not a detector claim, and it does not replace retonr's pass. homeworky does not claim a draft is undetectable or that it will pass any classifier.
 - The handoff goes through retonr's real command line: `retonr inspect`, `retonr lint`, and `retonr rewrite` once retonr has a qualified local runtime. Today retonr's `rewrite` refuses without one, so homeworky reports that refusal as it is, and stage 9 falls back to the slow path: you rewrite it.
 - retonr is a light-touch copy editor, not a rewriter, and it states its own limits in its README. homeworky quotes those limits in its receipt and does not go past them.
 
@@ -98,6 +116,8 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Quota is a plan, not a guess. Unknown quota stays unknown. A paid route is never used unless you set an explicit cap.
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
+- Reason from more than one angle. Plan the structure, then critique and fix.
+- Leave something to learn from. The study guide is a first-class deliverable, written so you can talk about the topic, not only turn in the draft.
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. The skill, plugin or MCP server, and local app all call the same pipeline.
 - Rust, few dependencies, fast, and tested. The skeleton has zero dependencies. Format libraries are an open question and have not been added.
@@ -118,6 +138,7 @@ The recommended order is an [open question](docs/open-questions.md). Until that 
 
 | Area | Document |
 | --- | --- |
+| Why it exists | [docs/origin.md](docs/origin.md) |
 | Plan in waves | [ROADMAP.md](ROADMAP.md) |
 | Intake and framing, stages, adapters, quota planner, QA, one engine and three surfaces | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
