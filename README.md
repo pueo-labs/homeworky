@@ -1,6 +1,6 @@
 # homeworky
 
-Give it an assignment and a local profile. It reads the brief deeply, pitches the work at the right level, researches across the AI tools you already have, outlines, builds, refines, loops on gaps, checks the rubric, and writes a clean deliverable: either a filled-out copy of the homework document you were given, or a well-formatted essay or paper with the header, name and date the assignment requires. Its sister project [retonr](https://github.com/blisspixel/retonr) can do the last voice and wording pass at scale.
+Give it an assignment and a local profile. The assignment can arrive as a PDF, a phone photo, a screenshot, a link, or pasted text; that file is only the starting point. Intake builds a framing brief: the course and unit, what the instructor is actually asking for and why, the rubric, formatting rules, the expected level, prior work or class materials, due date, length, and anything implied but unstated. It asks you only for the gaps it cannot infer. Then it pitches the work at the right level, researches across the AI tools you already have, outlines, builds, refines, loops on gaps, checks the rubric, and writes a clean deliverable: either a filled-out copy of the homework document you were given, or a well-formatted essay or paper with the header, name and date the assignment requires. Its sister project [retonr](https://github.com/blisspixel/retonr) can do the last voice and wording pass at scale.
 
 The level is adaptive. A tenth-grade essay should be plausible as a tenth grader's work. The same pipeline should handle a second grader's math sheet or a PhD paper, in the language and cultural conventions of the profile.
 
@@ -16,7 +16,7 @@ Each job gets a working folder. Every stage reads what the earlier stages wrote 
 
 ```mermaid
 flowchart TD
-    S1["1. Ingest: assignment, rubric, formatting rules, and the bound profile"]
+    S1["1. Intake: sources plus a framing brief; ask only for gaps"]
     S2["2. Research: fan-out across tools and sources into research/, sources kept"]
     S3["3. Outline: checked against the assignment's tasks and formatting rules"]
     S4["4. Build: write out the sections or components, pitched to the profile"]
@@ -39,7 +39,7 @@ flowchart TD
 
 | # | Stage | What it does | Writes |
 | --- | --- | --- | --- |
-| 1 | Ingest | Reads the assignment, the rubric, the formatting rules, and the bound profile. Splits the work into numbered tasks. Decides whether the deliverable is a filled document, a composed essay, or both. | `brief/`, `requirements.json` |
+| 1 | Intake | Accepts a PDF, photo, screenshot, link, or pasted text as a starting point, binds the profile, and writes a framing brief: course and unit, what is actually being asked and why, rubric, formatting, expected level, prior materials, due date, length, and unstated implications. Asks you only for gaps it cannot infer. Decides whether the deliverable is a filled document, a composed essay, or both. | `brief/`, `framing-brief.md`, `requirements.json` |
 | 2 | Research | Fans deep research out across the AI tools and sources you have, at a depth that fits the profile. Keeps many separate documents, each with its sources. | `research/` |
 | 3 | Outline | Drafts an outline and checks every task and format requirement against it. | `outline.md`, `outline-check.json` |
 | 4 | Build | Writes each section, component, or form answer from the outline and the research, pitched at the profile's level, language, and culture. | `draft/` |
@@ -98,16 +98,28 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Quota is a plan, not a guess. Unknown quota stays unknown. A paid route is never used unless you set an explicit cap.
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
+- Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
+- One engine, several surfaces. The skill, plugin or MCP server, and local app all call the same pipeline.
 - Rust, few dependencies, fast, and tested. The skeleton has zero dependencies. Format libraries are an open question and have not been added.
 
 The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md).
+
+## Surfaces
+
+The value is one engine: the same nine-stage pipeline, profile, quota planner, and output rules. That engine is exposed three ways:
+
+- An agent skill (`SKILL.md`) so other agentic harnesses can run the pipeline.
+- An agent plugin or MCP server, still calling the same engine, with no second copy of the logic.
+- A full local app: the CLI first, then a TUI, and a GUI later.
+
+The recommended order is an [open question](docs/open-questions.md). Until that is decided, the CLI remains the reference surface, and the skill is a thin wrapper over it.
 
 ## Documentation
 
 | Area | Document |
 | --- | --- |
 | Plan in waves | [ROADMAP.md](ROADMAP.md) |
-| Stages, adapters, quota planner, QA, generation quality, retonr handoff | [docs/architecture.md](docs/architecture.md) |
+| Intake and framing, stages, adapters, quota planner, QA, one engine and three surfaces | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
 | Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
 | Boundaries | [docs/non-goals.md](docs/non-goals.md) |

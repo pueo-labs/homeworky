@@ -1,6 +1,6 @@
 # Documentation index
 
-- [Architecture](architecture.md): stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, and the skill packaging idea.
+- [Architecture](architecture.md): intake and the framing brief, stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, and the three surfaces around one engine.
 - [Profiles](profiles.md): local name, dynamic date, grade or level, language, locale, culture, and course context.
 - [Output and retention](output-and-retention.md): filled documents versus composed essays, the `output/` directory, and the 180-day working-file prune.
 - [Non-goals](non-goals.md): privacy, credentials, money, scope.

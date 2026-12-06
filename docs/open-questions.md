@@ -21,42 +21,46 @@ Two points to settle:
 
 Filled worksheets and clean office documents are in scope, but no format crate has been added. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md). Recommendation: ship Wave 7 first as structured plain text or Markdown in `output/`, with header, name, and date. Optionally shell out to pandoc when it is on PATH, to write a `.docx`, as a system tool rather than a Cargo dependency. For fill-in, start with DOCX content controls and legacy fields, and ODT `form:current-value`, using a package edit that needs at most a ZIP crate or a system zip tool. Any crate should be named here and approved before it is added. PDF AcroForm filling comes later. Image-only scanned PDFs stay out of scope until a later decision.
 
-## 5. When the assignment's level and the profile disagree
+## 5. Image, photo, screenshot, and scanned-PDF intake
 
-A tenth-grade profile and a college brief, or the reverse. Recommendation: say so at ingest, pitch to the profile by default, and let the user override the level for that job without changing the stored profile.
+Intake should accept a phone photo, a screenshot, or a scanned PDF as a starting point. That needs some way to read the page (local OCR, a vision route the user already has, or both), and may imply a crate or a system tool. Recommendation: do not add an OCR or computer-vision crate in Wave 1. Accept text, text-extractable PDFs, and opted-in links first. Keep the original image or scan in `brief/` as a source. Record an intake gap when the text cannot be read yet. Revisit a local, optional system tool (for example a packaged OCR binary the user installs) or an opted-in vision call on an existing route before adding a dependency. Any crate is named here and approved before it is added.
 
-## 6. How a grade or level advances
+## 6. When the assignment's level and the profile disagree
+
+A tenth-grade profile and a college brief, or the reverse. Recommendation: say so at intake, pitch to the profile by default, and let the user override the level for that job without changing the stored profile.
+
+## 7. How a grade or level advances
 
 The profile can track a level over time. Recommendation: never advance it silently. After a run, homeworky may suggest an advance; `homeworky profile advance` applies it only after a yes. The user can also set the level outright.
 
-## 7. Where `output/` lives
+## 8. Where `output/` lives
 
 Recommendation: default to `<data-dir>/output/<job-id>/`, a sibling of `work/`, following platform data-directory conventions, with a config value to point it at some other folder (for example in the user's documents). Never place `output/` inside a prunable work folder. Never auto-delete it.
 
-## 8. retonr dependency today
+## 9. retonr dependency today
 
 retonr's `rewrite` refuses without a qualified runtime, and the next retonr checkpoint is not yet reached. Recommendation: stage 9 offers the slow path (user rewrites) as the default, plus `inspect` and `lint` from retonr, and enables `rewrite` when retonr qualifies.
 
-## 9. Subscription fan-out
+## 10. Subscription fan-out
 
 Vendor terms for subscription sign-in assume ordinary individual use (Claude Code, `[V]`). Recommendation: default to a small fan-out (three versions at most), prefer local and API routes for bulk research, show the call count in the plan, and read each vendor's terms before enabling more.
 
-## 10. Relationship to devvy
+## 11. Relationship to devvy
 
 devvy has quota and route policy work in design (issue #42 and related). Recommendation: standalone binary now, cite devvy's principles, revisit sharing a route and quota crate after Wave 3.
 
-## 11. CLI first or skill first
+## 12. Packaging surfaces and build order
 
-Recommendation: CLI first, with the skill as a thin wrapper in Wave 8.
+The same engine should be exposed as an agent skill (`SKILL.md`) for other harnesses, as an agent plugin or MCP server, and as a full local app (CLI first, then a TUI, then a GUI). Recommendation: keep a single engine. Build the CLI first, as the reference surface. Next, the thin skill in Wave 8, so other agents can call it. Then the MCP server and plugin in Wave 9. Then a TUI, and a GUI last, still local, never a hosted service. A skill-only checklist, with no binary, is a fallback and not the product.
 
-## 12. CI toolchain install
+## 13. CI toolchain install
 
 The workflow installs the pinned Rust toolchain through the runner's shared `rustup`, as other pueo-labs Rust repos do. It writes to the runner user's rustup directory and not to `_work/_tool`. Recommendation: keep it. If it should be a permanent install instead, that is a runner change for the ci-runners owner.
 
-## 13. Name
+## 14. Name
 
 The name is a working name; see the [name check](research/2026-12-05-name-check.md). Recommendation: keep it while private.
 
-## 14. Default budget share per job
+## 15. Default budget share per job
 
 How much of a subscription window one job may use. Recommendation: no default until Wave 3 measures real per-call cost.

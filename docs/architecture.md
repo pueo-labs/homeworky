@@ -10,6 +10,8 @@ One local binary, `homeworky`, runs one job at a time against a job working fold
 flowchart LR
     CLI["CLI"] --> Core["Job runner"]
     Skill["Agent skill"] --> CLI
+    MCP["MCP / agent plugin"] --> Core
+    App["Local app: CLI, then TUI, GUI later"] --> Core
     Prof["Local profile"] --> Core
     Core --> Stages["Stages 1 to 9"]
     Core --> Planner["Quota planner"]
@@ -22,7 +24,7 @@ flowchart LR
     Stages --> Retonr["retonr CLI"]
 ```
 
-The CLI is the reference surface. The skill is a thin wrapper over it, the same split retonr uses (INV-I02 in retonr's `docs/invariants.md`).
+One engine sits behind every surface. The CLI is the reference app surface. The agent skill, the MCP server or agent plugin, and a later TUI or GUI are thin wrappers over that engine, the same split retonr uses (INV-I01 and INV-I02 in retonr's `docs/invariants.md`). The order in which those surfaces are built is an [open question](open-questions.md).
 
 ## Job folder and output
 
@@ -32,8 +34,9 @@ Working files and finished documents are kept apart. See [output and retention](
 <data-dir>/
   profiles/              local profiles; never auto-deleted
   work/<job-id>/         working files; prune after 180 days by default
-    brief/               assignment, rubric, formatting rules as given (never edited)
-    requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both)
+    brief/               sources as given (PDF, image, link, text), never edited
+    framing-brief.md     course, intent, rubric, format, level, materials, due date, length, implications
+    requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both), open gaps
     profile-bind.json    which profile was bound, and the date that will be filled
     research/            many documents, one topic each; each lists its sources
     sources.jsonl        one record per source: id, url or citation, retrieved_at, route, excerpt
@@ -52,13 +55,41 @@ Working files and finished documents are kept apart. See [output and retention](
 
 The default data directory follows platform conventions, or a path the user names. Nothing in it is uploaded anywhere by homeworky.
 
+## Intake (stage 1)
+
+Intake is about context and framing, not only "do this assignment." The file, photo, or paste the user hands over is a starting point. The agent has to understand the assignment and the bound profile well enough to pitch the rest of the pipeline.
+
+Accepted sources:
+
+- Pasted text or a plain file
+- A PDF
+- A phone photo or a screenshot of a worksheet, prompt, or board
+- A link
+
+How images, screenshots, and scanned PDFs are turned into text (local OCR, a vision route, or both), and which if any tool or crate that takes, is an [open question](open-questions.md). Until that is decided, Wave 1 accepts text, a text-extractable PDF, and a link (fetched only with the user's opt-in). Photos and scans are recorded as sources and listed as gaps if they cannot yet be read.
+
+From those sources, plus the bound profile and any prior work or class materials the user includes, intake writes a framing brief:
+
+- The course and unit
+- What the instructor is actually asking for, and why (the point of the work, not only the prompt wording)
+- The rubric
+- Formatting rules
+- The expected level, compared with the profile
+- Prior work or class materials that should shape the draft
+- Due date and length
+- Anything implied but unstated (genre, audience, required examples, things the class has already covered)
+
+The brief marks each of those as inferred, quoted from the source, or missing. homeworky asks the user only for the gaps it cannot infer. It does not stall the run with questions it can answer from the assignment, the profile, or the attached materials.
+
+The skeleton still prints this stage as `ingest` (`src/lib.rs`). Wave 1 should rename it to `intake` when the command is built.
+
 ## Stages
 
 Each stage lists what it reads, what it writes, and the check that lets the next stage start.
 
 | # | Stage | Reads | Writes | Gate to continue |
 | --- | --- | --- | --- | --- |
-| 1 | Ingest | files or text the user supplies, bound profile | `brief/`, `requirements.json`, `profile-bind.json` | Every requirement has an id. Output mode is `fill`, `compose`, or both. Ambiguous items are listed for the user, not guessed. |
+| 1 | Intake | sources (PDF, photo, screenshot, link, or text), bound profile, optional prior materials | `brief/`, `framing-brief.md`, `requirements.json`, `profile-bind.json` | The framing brief is complete enough to start, or the only remaining items are listed questions for the user. Every requirement has an id. Output mode is `fill`, `compose`, or both. |
 | 2 | Research | requirements, profile level, user notes and sources | `research/`, `sources.jsonl` | Each research document has at least one source record. Claims with no source are marked unsourced. Depth fits the profile. |
 | 3 | Outline | requirements, research, profile | `outline.md`, `outline-check.json` | Deterministic check: every task and every format requirement maps to a section or form field. Gaps loop back to stage 2 or 3. |
 | 4 | Build | outline, research, profile | `draft/` | Every outline section or field has content, pitched at the profile's level, language, and culture. Length stays inside the requirement's range. |
@@ -177,13 +208,15 @@ After the wording path, homeworky writes the deliverable into `output/<job-id>/`
 
 retonr is a light-touch copy editor. It will not rewrite a whole draft into a different voice. If a user wants a full rewrite in their voice, the slow path is the honest one today. The receipt quotes retonr's own statement of what it does and does not do. Source and line numbers: [retonr grounding](research/2026-12-05-retonr-grounding.md). Pin the retonr version, because its machine contract is not frozen until its roadmap 0.6.
 
-## Skill packaging
+## Surfaces: one engine, three ways out
 
-The same plan can ship as an agent skill in the Agent Skills format (`SKILL.md` with `name` and `description`, optional `scripts/`, `references/`, `assets/`). `[V]` See [skill packaging](research/2026-12-05-skill-packaging.md).
+The pipeline, profile, quota planner, and output rules live in one engine. Three products expose that engine; none of them gets a second copy of the stages.
 
-- `skills/homeworky/SKILL.md` tells the host agent when to use it and the order: `homeworky routes`, `homeworky plan`, show the plan, get a yes, `homeworky run`, report the receipt.
-- The skill holds no pipeline logic and no credentials. It calls the CLI, so there is one implementation. Retonr's own plan uses the same thin-skill rule.
-- A skill-only fallback exists for hosts with no installed binary: the SKILL.md carries the stage list, the job-folder layout, and a budget card the host agent fills in by hand. This path has no quota detection. It is a checklist, not the tool.
+1. **Agent skill.** A `skills/homeworky/SKILL.md` in the Agent Skills format (`name` and `description`, optional `scripts/`, `references/`, `assets/`). `[V]` See [skill packaging](research/2026-12-05-skill-packaging.md). It tells a host harness when to use homeworky and the order: `homeworky routes`, `homeworky plan`, show the plan, get a yes, `homeworky run`, report the receipt. It holds no pipeline logic and no credentials. A skill-only fallback, for hosts with no installed binary, can carry the stage list, the job-folder layout, and a budget card the host fills in by hand. That path has no quota detection. It is a checklist, not the tool.
+2. **Agent plugin or MCP server.** The same engine, reached through MCP (stdio first, then a loopback transport if needed) or a packaged plugin. Routine use is bounded: no profile administration or credential access unless the user grants that authority separately. This matches retonr's planned MCP and plugin split (`docs/roadmap.md` 0.6; INV-I02).
+3. **A full local app.** The CLI is the first, and the reference, app surface. A TUI comes later, then a GUI. All three call the same engine. The desktop, if it exists, should stay a local native app, not a hosted service.
+
+The order of (1), (2), and the TUI or GUI is an [open question](open-questions.md). The recommendation there is CLI, then the skill, then MCP or plugin, then TUI, then GUI.
 
 ## Security and privacy notes
 

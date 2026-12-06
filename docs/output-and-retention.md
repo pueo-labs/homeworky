@@ -4,7 +4,7 @@ Finished work and working files are kept apart. Working files may be large and a
 
 ## Two kinds of deliverable
 
-Ingest decides which kind of output the assignment calls for. A job may be mixed (a short form plus a short write-up); each part is marked.
+Intake decides which kind of output the assignment calls for. A job may be mixed (a short form plus a short write-up); each part is marked.
 
 1. **Fill.** The user was given a worksheet, form, or template. The deliverable is a filled-out copy of that document, with answers in the right fields or blanks, and with name, date, and any required header filled in.
 2. **Compose.** The deliverable is a new essay, paper, report, or similar, written to the assignment's formatting rules: structure, citation style, header, name, and date, cleanly laid out.

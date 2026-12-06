@@ -1,6 +1,6 @@
 # Roadmap
 
-Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Finished files go to `output/`; working files follow the [retention](docs/output-and-retention.md) rules.
+Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Stage 1 is intake: sources plus a framing brief. Finished files go to `output/`; working files follow the [retention](docs/output-and-retention.md) rules. One engine is exposed as a skill, as an MCP server or plugin, and as a local app.
 
 Principles for every wave: no telemetry, no hosted service, no new dependency without a written reason and a decision on the open question, `cargo clippy -D warnings` clean, tests for every fixed defect.
 
@@ -12,15 +12,17 @@ Principles for every wave: no telemetry, no hosted service, no new dependency wi
 
 Exit: CI is green on the default branch. Met.
 
-## Wave 1: Job folder, ingest, and profiles (stage 1)
+## Wave 1: Job folder, intake, and profiles (stage 1)
 
 - Job working-folder layout, a separate `output/` directory, and a versioned `requirements.json` schema, including output mode (`fill`, `compose`, or both).
 - Local profiles: name, dynamic date, grade or level, language, locale and culture, optional course context. `homeworky profile` to list, show, set, and propose an advance. A job binds one profile.
-- `homeworky ingest`: assignment, rubric and formatting rules from files or stdin, plus the bound profile. Numbered tasks and requirements. Ambiguities listed, never guessed. Detects fill vs compose.
+- `homeworky intake` (the skeleton still prints `ingest` until this wave renames it). Accept a text file, pasted text, a text-extractable PDF, or an opted-in link as a starting point. Phone photos, screenshots, and scanned PDFs are stored as sources; reading them waits on the image and OCR open question.
+- Write a framing brief: course and unit, what the instructor is actually asking for and why, rubric, formatting rules, expected level, prior work or class materials, due date, length, and implied but unstated requirements. Mark each item inferred, quoted, or missing. Ask the user only for gaps the sources and profile cannot fill.
+- Detect fill vs compose. Numbered tasks and requirements. Never guess a missing constraint.
 - Retention metadata: default 180 days on `work/`, `output/` and `profiles/` never auto-deleted, `homeworky prune` dry-run by default.
 - Deterministic helpers: word and page counting, heading extraction, citation-style detection, header/name/date slots.
 
-Exit: golden tests on sample assignments, including a rubric table, a missing-rubric case, a worksheet-style fill, and a compose essay with a header. Profile load and bind have tests. No model call and no format crate in this wave.
+Exit: golden tests on sample assignments, including a rubric table, a missing-rubric case, a worksheet-style fill, a compose essay with a header, and a brief that leaves only real gaps as questions. Profile load and bind have tests. No model call and no new crate in this wave.
 
 ## Wave 2: Route detection (read-only)
 
@@ -76,17 +78,26 @@ Exit: end to end on sample jobs with retonr absent, present without a qualified 
 
 ## Wave 8: Skill packaging and evaluation
 
-- `skills/homeworky/SKILL.md` as a thin wrapper over the CLI, validated against the Agent Skills specification.
+- `skills/homeworky/SKILL.md` as a thin wrapper over the CLI, validated against the Agent Skills specification, so other agentic harnesses can run the same pipeline.
 - Evaluation harness: single-route baseline versus the pipeline, scored by blind human review and by the rubric judges, on a held-out set that includes more than one level and more than one language. Report where judges and humans disagree, including on level plausibility.
 - Survey of existing multi-model tools before any claim of novelty.
 
-Exit: a written result, including a negative one if the pipeline does not beat the baseline.
+Exit: a written result, including a negative one if the pipeline does not beat the baseline. The skill adds no pipeline logic of its own.
 
-## Wave 9: Hardening
+## Wave 9: MCP server and agent plugin
 
-- Linux, macOS and Windows. Fuzz the ingest and source-record parsers. Resume after interrupted runs. Release builds. Packaging decisions.
+- An MCP server (stdio first) and, if useful, a packaged agent plugin, both calling the same engine.
+- Bounded routine tools: no profile administration, credentials, or arbitrary filesystem authority in the default grant.
+- The same receipts and refusal behavior as the CLI.
+
+Exit: a plan-and-run cycle through MCP matches the CLI on a fixture job. Official protocol checks pass for the pinned revision.
+
+## Wave 10: Hardening and the rest of the local app
+
+- Linux, macOS and Windows. Fuzz the intake, framing-brief, and source-record parsers. Resume after interrupted runs. Release builds.
 - Retention: `homeworky prune --apply` on work folders older than the configured window, with pin support, never touching `output/` or `profiles/`.
+- A TUI over the same engine. A GUI is later work in this wave or after it, still local, still not a hosted service.
 
 ## Not scheduled
 
-A GUI, a hosted service, a detector, or any telemetry. See [non-goals](docs/non-goals.md). PDF image-only worksheets stay out of scope until a later decision.
+A hosted service, a detector, or any telemetry. See [non-goals](docs/non-goals.md). Image-only PDF worksheets as a fill target, and intake from photos or screenshots, stay out of scope until the image and OCR question is decided.
