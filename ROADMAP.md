@@ -1,6 +1,6 @@
 # Roadmap
 
-Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Stage 1 is intake: sources plus a framing brief. Stage 2 gathers the course book, optional Nemalo lookups, authorized lecture transcripts, and further research. Reasoning uses several perspectives, then a critique-and-fix loop. Finished files go to `output/` with a study guide and a handoff note; working files follow the [retention](docs/output-and-retention.md) rules. One engine is exposed as a skill, as an MCP server or plugin, and as a local app.
+Waves, in order. A wave starts when the one before it has its exit evidence. Each stage number refers to the nine stages in the [README](README.md). The quota planner (Wave 3) decides how many versions and loops each stage gets. A bound [profile](docs/profiles.md) pitches every writing stage at the right level, language, and culture. Stage 1 is intake: sources plus a framing brief. Stage 2 gathers the course book, optional Nemalo lookups, authorized lecture transcripts, and further research. Reasoning uses several perspectives, then a critique-and-fix loop. Finished files go to `output/` with a study guide and a handoff note; working files follow the [retention](docs/output-and-retention.md) rules. homeworky is an engine; skills, plugins, and MCP servers are packaging. The local app (CLI, then TUI, then a native GUI) is the first-party surface. A self-hostable local web app is a maybe-later wave. Local is the guaranteed model path. The study guide opens with two or three headline lessons.
 
 Principles for every wave: no telemetry, no hosted service, no new dependency without a written reason and a decision on the open question, `cargo clippy -D warnings` clean, tests for every fixed defect.
 
@@ -21,16 +21,17 @@ Exit: CI is green on the default branch. Met.
 - Detect fill vs compose. Numbered tasks and requirements. Never guess a missing constraint.
 - Retention metadata: default 180 days on `work/`, `output/` and `profiles/` never auto-deleted, `homeworky prune` dry-run by default.
 - Deterministic helpers: word and page counting, heading extraction, citation-style detection, header/name/date slots.
+- A portable `skills/homeworky/SKILL.md` stub (spec frontmatter only, short body, no pipeline logic) and a CI step that runs the official `skills-ref validate` tool on it, so the skill cannot rot. That validator is a CI tool, not a crate of the homeworky binary.
 
-Exit: golden tests on sample assignments, including a rubric table, a missing-rubric case, a worksheet-style fill, a compose essay with a header, and a brief that leaves only real gaps as questions. Profile load and bind have tests. No model call and no new crate in this wave.
+Exit: golden tests on sample assignments, including a rubric table, a missing-rubric case, a worksheet-style fill, a compose essay with a header, and a brief that leaves only real gaps as questions. Profile load and bind have tests. `skills-ref validate` is green. No model call and no new Rust crate in this wave.
 
 ## Wave 2: Route detection (read-only)
 
-- `homeworky routes`: PATH probes for Codex, Claude Code, Gemini CLI and Grok Build; environment keys; localhost probes for Ollama and llama.cpp. Local and read-only. OpenRouter checks only when the user enabled them.
+- `homeworky routes`: PATH probes for Codex, Claude Code, Gemini CLI and Grok Build (listed, but off by default for assignment-class jobs until the user opts in per vendor); environment keys, used only when enabled; one localhost probe for a configured OpenAI-compatible loopback (llama-server, Ollama, vLLM, LM Studio, mistral.rs, and similar). Local and read-only. OpenRouter is checked only when the user enabled it.
 - A conformance test per adapter against the real installed binary: exact flags, JSON shape, exit codes, tools off, telemetry opt-out in the child environment.
 - Retonr conformance: pin a retonr snapshot and test `inspect`, `lint --format json`, and the `rewrite` refusal.
 
-Exit: `routes` output matches reality on a machine with and without each tool. Any flag that came from docs and failed on the real binary is fixed in the adapter notes.
+Exit: `routes` output matches reality on a machine with and without each tool. Any flag that came from docs and failed on the real binary is fixed in the adapter notes. The loopback route is the one that later fixture jobs are required to complete against with no other network.
 
 ## Wave 3: Quota planner (dry run)
 
@@ -66,13 +67,15 @@ Exit: the checker catches a planted missing requirement. A tenth-grade fixture a
 - Polish with a diff guard that blocks changes to facts, quotes and citations, and an editorial pass on obvious stock phrasing. This is not a detector score.
 - Back edges and their caps.
 
-Exit: planted gaps are found and closed within the loop budget; the polish guard rejects a planted fact change; a planted stock opener is flagged; a planted critique is applied or listed.
+- A CI acceptance test: a fixture job completes against only a loopback OpenAI-compatible server, with no other network. Receipts record host and model for each call. A planted refusal is a logged end state with no automatic reroute.
+
+Exit: planted gaps are found and closed within the loop budget; the polish guard rejects a planted fact change; a planted stock opener is flagged; a planted critique is applied or listed; the local-only fixture job is green.
 
 ## Wave 7: Voice, formatted output, study guide, handoff, and retune (stage 9)
 
 - Slow path: `staging/` plus the QA report.
 - retonr path: `inspect` and `lint` now, `rewrite --profile` when retonr qualifies a runtime. The refusal is recorded as it is.
-- Write the finished deliverable to `output/<job-id>/`, never auto-deleted: a filled copy of the given document, or a clean composed document with header, name, and date; a first-class `study-guide.md` (core ideas, key terms, arguments and counterarguments, likely class or quiz questions with short answers, and a self-check, at the profile's level and language); and `handoff.md` (two-line summary, stance, open questions with a quick way to answer).
+- Write the finished deliverable to `output/<job-id>/`, never auto-deleted: a filled copy of the given document, or a clean composed document with header, name, and date; a first-class `study-guide.md` that opens with two or three headline lessons, then the full guide (core ideas, key terms, arguments and counterarguments, likely class or quiz questions with short answers, and a self-check, at the profile's level and language); and `handoff.md` (two-line summary, stance, open questions with a quick way to answer).
 - Optional `homeworky read` for the study guide, local first (OS text-to-speech, or a local TTS binary if present). Cloud TTS only through an enabled route. No TTS crate until the open question is decided.
 - `homeworky retune` accepts a one-line reply, reruns only the affected stages, and keeps earlier versions in `work/`.
 - First compose path is structured plain text or Markdown in `output/`. A richer office format, and fill-in for DOCX, ODT, or PDF, wait on the format open question and add no crate until that is decided. See [format research](docs/research/2026-12-06-document-formats.md).
@@ -82,26 +85,35 @@ Exit: end to end on sample jobs with retonr absent, present without a qualified 
 
 ## Wave 8: Skill packaging and evaluation
 
-- `skills/homeworky/SKILL.md` as a thin wrapper over the CLI, validated against the Agent Skills specification, so other agentic harnesses can run the same pipeline.
-- Evaluation harness: single-route baseline versus the pipeline, scored by blind human review and by the rubric judges, on a held-out set that includes more than one level and more than one language. Report where judges and humans disagree, including on level plausibility.
+- Finish `skills/homeworky/SKILL.md` as a thin wrapper over the CLI (the Wave 1 stub already validates in CI). Keep only portable Agent Skills frontmatter, a short body, trigger words first in `description`, and `compatibility: requires homeworky binary on PATH`.
+- Evaluation harness: single-route baseline versus the pipeline, scored by homeworky's own blind eval and by human review, on a held-out set that includes more than one level and more than one language. First local candidates: Qwen4-35B-A3B as a writer, and a judge from a different family. Report where judges and humans disagree, including on level plausibility. Do not hard-code a "best writer" before this eval runs.
 - Survey of existing multi-model tools before any claim of novelty.
 
 Exit: a written result, including a negative one if the pipeline does not beat the baseline. The skill adds no pipeline logic of its own.
 
 ## Wave 9: MCP server and agent plugin
 
-- An MCP server (stdio first) and, if useful, a packaged agent plugin, both calling the same engine.
-- Bounded routine tools: no profile administration, credentials, or arbitrary filesystem authority in the default grant.
-- The same receipts and refusal behavior as the CLI.
+- Packaging, not a second engine: one `homeworky-plugin/` directory in the Agent Plugins 1.0 layout (`plugin.json`, `skills/homeworky/SKILL.md`, `mcp.json`), plus a Claude Code `.claude-plugin/plugin.json` shim and a Cursor `${CURSOR_PLUGIN_ROOT}` variable shim.
+- An MCP server pinned to revision 2026-07-28: Streamable HTTP as the remote transport, mandatory `server/discover`, no sampling or roots, logs on stderr. Implementation in a separate crate on `rmcp` 3.12.x, behind a Cargo feature, so the core stays dependency-free.
+- Stateless job verbs over the job folder: `plan`, `start`, `status`, `answer`, `resume`, `receipt`, each with an `outputSchema`. The job folder is the source of truth. The MCP Tasks extension is optional, not the mechanism.
+- Elicitation (form mode, non-secret gaps only) with a `questions.json` fallback and `homeworky answer`. The CLI and MCP use the same file.
+- Bounded default tool grant: no profile administration, credentials, or arbitrary filesystem authority.
+- The same receipts and refusal behavior as the CLI (host and model per call; a refusal is a logged end state).
 
-Exit: a plan-and-run cycle through MCP matches the CLI on a fixture job. Official protocol checks pass for the pinned revision.
+Exit: a plan-and-run cycle through MCP matches the CLI on a fixture job, including an elicitation fallback via `questions.json`. Official protocol checks pass for 2026-07-28.
 
-## Wave 10: Hardening and the rest of the local app
+## Wave 10: Hardening, TUI, and the native GUI
 
 - Linux, macOS and Windows. Fuzz the intake, framing-brief, and source-record parsers. Resume after interrupted runs. Release builds.
 - Retention: `homeworky prune --apply` on work folders older than the configured window, with pin support, never touching `output/` or `profiles/`.
-- A TUI over the same engine. A GUI is later work in this wave or after it, still local, still not a hosted service.
+- A TUI over the same engine.
+- Before any GUI work: a short spike of Slint (first pick) and iced (runner-up) against the same spec: an intake form, a Markdown viewer with selection, a phosphor theme plus light and dark defaults, a screen-reader pass (NVDA, VoiceOver, Orca), an IME check, and a record of binary size and dependency counts. No webview or Electron. The spike also records the typography choice (system fonts, or bundled fonts whose licenses have been checked).
+- Then a native GUI that meets the design bar in [architecture](docs/architecture.md#design-and-ux-bar): exceptionally well made and professional by December 2026 standards, keyboard-first, accessible, with clear empty and error states, fast startup, excellent light and dark defaults, and phosphor themes as a fun option. Slint's royalty-free attribution (an AboutSlint panel or a download-page badge) stays an [open question](docs/open-questions.md); if it is not acceptable, iced becomes the first pick and accessibility is solved another way.
+
+## Wave 11 (maybe later): self-hostable local web app
+
+An optional web app the user can run themselves, still local and privacy-first: no homeworky-operated host, no account system, no telemetry. Same engine, same job folder, same receipts. This wave is not scheduled until the native surfaces are solid. A hosted service remains a non-goal.
 
 ## Not scheduled
 
-A hosted service, a detector, or any telemetry. See [non-goals](docs/non-goals.md). Image-only PDF worksheets as a fill target, and intake from photos or screenshots, stay out of scope until the image and OCR question is decided.
+A hosted service, a detector, any telemetry, or a webview/Electron app. See [non-goals](docs/non-goals.md). Image-only PDF worksheets as a fill target, and intake from photos or screenshots, stay out of scope until the image and OCR question is decided.

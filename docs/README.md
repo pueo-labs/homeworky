@@ -1,9 +1,9 @@
 # Documentation index
 
 - [Origin](origin.md): why the project exists, in the first person.
-- [Architecture](architecture.md): intake and the framing brief, stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, and the three surfaces around one engine.
+- [Architecture](architecture.md): intake and the framing brief, stages, job folder, adapter layer, quota planner, versions, consolidation, QA, generation quality, the retonr handoff, packaging surfaces, the design bar, and model choice.
 - [Profiles](profiles.md): local name, dynamic date, grade or level, language, locale, culture, and course context.
-- [Output and retention](output-and-retention.md): filled documents versus composed essays, the study guide and handoff note, the `output/` directory, and the 180-day working-file prune.
+- [Output and retention](output-and-retention.md): filled documents versus composed essays, the study guide (headline lessons first) and handoff note, the `output/` directory, and the 180-day working-file prune.
 - [Non-goals](non-goals.md): privacy, credentials, money, scope.
 - [Open questions](open-questions.md): decisions that wait on the owner, in priority order, each with a recommended answer.
 - [Research notes](research/README.md): cited sources, with measured facts kept apart from estimates.

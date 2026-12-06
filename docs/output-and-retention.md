@@ -13,7 +13,7 @@ The date in either kind is the profile's dynamic date, unless the job sets a dif
 
 Output is still a draft to consider. The user reads it, checks it, and owns it.
 
-Next to the document, `output/` also holds a first-class `study-guide.md` (core ideas, key terms, arguments and counterarguments, likely class or quiz questions with short answers, and a quick self-check, written at the profile's level and in its language) and a short `handoff.md` (two-line summary, stance, and open questions with a quick way to answer). The study guide can be read aloud locally. See [architecture](architecture.md#study-guide-handoff-note-and-retune).
+Next to the document, `output/` also holds a first-class `study-guide.md` (two or three headline lessons at the top, then the full guide: core ideas, key terms, arguments and counterarguments, likely class or quiz questions with short answers, and a quick self-check, written at the profile's level and in its language) and a short `handoff.md` (two-line summary, stance, and open questions with a quick way to answer). The study guide can be read aloud locally. See [architecture](architecture.md#study-guide-handoff-note-and-retune).
 
 ## Directory layout
 

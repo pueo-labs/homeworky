@@ -12,6 +12,8 @@ Notes are dated in their titles. Each note says what is a measured or documented
 | `[E]` | Estimate. Our arithmetic or judgment, not a measurement. |
 | `[U]` | Unverified. Stated so the gap is visible. |
 
+The [agent-plugin note](2026-12-06-agent-plugins.md) also uses `[P]` (primary doc read that session), `[M]` (measured live that session), and `[J]` (judgment). Those tags are kept as written in that note.
+
 ## Notes
 
 | Note | Question |
@@ -24,6 +26,7 @@ Notes are dated in their titles. Each note says what is a measured or documented
 | [Name check](2026-12-05-name-check.md) | Is "homeworky" free? |
 | [Document formats](2026-12-06-document-formats.md) | DOCX, ODT, and PDF form filling, and Markdown to DOCX. |
 | [Sources and transcripts](2026-12-06-sources-and-transcripts.md) | Nemalo's real interface, and Khan Academy and YouTube transcript terms. |
+| [Agent plugins, local routes, refusals, and GUI toolkit](2026-12-06-agent-plugins.md) | Agent Plugins 1.0, MCP 2026-07-28, local loopback path, vendor policy quotes, and a Slint-vs-iced comparison. |
 
 
 ## What is not covered

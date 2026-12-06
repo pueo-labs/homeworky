@@ -71,7 +71,7 @@ Two shapes, chosen from the assignment:
 
 Every finished job also writes, next to that document in `output/`:
 
-- A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It covers the core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you actually learn the material more efficiently and can talk about the homework or the topic if asked.
+- A first-class **study guide**, written at the profile's level and in its language, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without being either of those products). It opens with two or three headline lessons, then the full guide: core ideas, key terms, the main arguments and counterarguments, questions a teacher might ask in class or on a quiz with short answers, and a quick self-check. The point is that you actually learn a couple of key lessons and can talk about the homework or the topic if asked.
 - A short **handoff note**: a two-line summary of the work; the stance or perspective the document takes, in one or two lines, so you can say "take this perspective instead"; and open questions the run could not answer, each with a little context and a quick, easy way to answer (a multiple-choice prompt or a one-line reply).
 
 The study guide has an optional read-aloud mode, local first: the operating system's text-to-speech (`say` on macOS, SAPI on Windows, speech-dispatcher on Linux), or an optional local TTS engine you already have. Any cloud TTS is opt-in only, through a route you enabled. Which engine to prefer is an [open question](docs/open-questions.md). No TTS library is bundled.
@@ -104,35 +104,38 @@ Details and citations are in [docs/research/2026-12-05-retonr-grounding.md](docs
 
 ## What it is for
 
-Producing a first draft you will think through. A researched, outlined, checked and refined draft, pitched at the right level, is a better starting point than one model's first answer. It is still a starting point.
+The north star is a tool well made enough to use all the way through school, from first grade through a fifth-year PhD. The bar is A-level work, done exceptionally well and efficiently, while the study guide still teaches a couple of key lessons so the person actually learns.
+
+A researched, outlined, checked and refined draft, pitched at the right level, is a better starting point than one model's first answer. It is still a starting point: you read it, check it, and own it.
 
 Your school, instructor, or employer may have rules about AI assistance and disclosure. You are responsible for knowing and following them.
 
 ## Principles
 
-- Local first. Everything runs on your machine, and your text goes only to the routes you choose.
-- No telemetry and no phone-home. No hosted service.
-- Use what you already have. It drives the official command-line tools you are signed in to. It never reads, stores, or forwards their login tokens.
+- Local first, and local is the guaranteed path. A loopback OpenAI-compatible server is enough to finish a job. Everything runs on your machine, and your text goes only to the routes you choose.
+- No telemetry and no phone-home. No hosted service. A maybe-later local web app, if it exists, still runs on your machine.
+- Use what you already have. It can drive the official command-line tools you are signed in to, off by default for assignment jobs until you opt in per vendor. It never reads, stores, or forwards their login tokens. A refusal is an end state: no automatic reroute, and no disguising the prompt.
 - Quota is a plan, not a guess. Unknown quota stays unknown. A paid route is never used unless you set an explicit cap.
 - Sources are kept. Research output is stored as separate documents with where each claim came from.
 - Pitch to the profile. Level, language, and culture are inputs to every stage that writes prose, not an afterthought.
 - Reason from more than one angle. Plan the structure, then critique and fix.
-- Leave something to learn from. The study guide is a first-class deliverable, written so you can talk about the topic, not only turn in the draft.
+- Leave something to learn from. The study guide is a first-class deliverable. It opens with two or three headline lessons, then the full guide, written so you can talk about the topic, not only turn in the draft.
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
-- One engine, several surfaces. The skill, plugin or MCP server, and local app all call the same pipeline.
+- One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
+- Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
 - Rust, few dependencies, fast, and tested. The skeleton has zero dependencies. Format libraries are an open question and have not been added.
 
 The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md).
 
 ## Surfaces
 
-The value is one engine: the same nine-stage pipeline, profile, quota planner, and output rules. That engine is exposed three ways:
+homeworky is an engine. Plugins, skills, and MCP servers are packaging. The same pipeline, profile, quota planner, and output rules sit behind every surface, with no second copy of the logic.
 
-- An agent skill (`SKILL.md`) so other agentic harnesses can run the pipeline.
-- An agent plugin or MCP server, still calling the same engine, with no second copy of the logic.
-- A full local app: the CLI first, then a TUI, and a GUI later.
+- An Agent Plugins 1.0 package (`plugin.json`, `skills/homeworky/SKILL.md`, `mcp.json`), plus small shims where a vendor differs (a Claude Code manifest, and Cursor's `${CURSOR_PLUGIN_ROOT}` variable).
+- An MCP server, pinned to revision 2026-07-28 (Streamable HTTP, mandatory `server/discover`, no sampling). Open questions use elicitation, with a `questions.json` fallback and `homeworky answer`. Job verbs are stateless (`plan`, `start`, `status`, `answer`, `resume`, `receipt`); the job folder is the source of truth.
+- A full local app: the CLI first, then a TUI, then a native GUI. No webview or Electron. An optional self-hostable local web app is a maybe-later wave, still local and private. A hosted service is not on the roadmap.
 
-The recommended order is an [open question](docs/open-questions.md). Until that is decided, the CLI remains the reference surface, and the skill is a thin wrapper over it.
+The CLI is the reference surface. The skill is a thin wrapper over it and is validated with `skills-ref` in CI from Wave 1. See [architecture](docs/architecture.md) and [agent-plugin research](docs/research/2026-12-06-agent-plugins.md).
 
 ## Documentation
 
@@ -140,11 +143,12 @@ The recommended order is an [open question](docs/open-questions.md). Until that 
 | --- | --- |
 | Why it exists | [docs/origin.md](docs/origin.md) |
 | Plan in waves | [ROADMAP.md](ROADMAP.md) |
-| Intake and framing, stages, adapters, quota planner, QA, one engine and three surfaces | [docs/architecture.md](docs/architecture.md) |
+| Intake and framing, stages, adapters, quota planner, QA, packaging surfaces, design bar | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
 | Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
 | Boundaries | [docs/non-goals.md](docs/non-goals.md) |
 | Questions waiting on a decision | [docs/open-questions.md](docs/open-questions.md) |
+| Agent plugins, local routes, refusals, and GUI toolkit research | [docs/research/2026-12-06-agent-plugins.md](docs/research/2026-12-06-agent-plugins.md) |
 | Research notes with sources | [docs/research/README.md](docs/research/README.md) |
 
 ## Development

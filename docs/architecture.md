@@ -9,9 +9,9 @@ One local binary, `homeworky`, runs one job at a time against a job working fold
 ```mermaid
 flowchart LR
     CLI["CLI"] --> Core["Job runner"]
-    Skill["Agent skill"] --> CLI
-    MCP["MCP / agent plugin"] --> Core
-    App["Local app: CLI, then TUI, GUI later"] --> Core
+    Plugin["Agent Plugins 1.0 / skill"] --> CLI
+    MCP["MCP server"] --> Core
+    App["Local app: CLI, TUI, then GUI"] --> Core
     Prof["Local profile"] --> Core
     Core --> Stages["Stages 1 to 9"]
     Core --> Planner["Quota planner"]
@@ -20,11 +20,12 @@ flowchart LR
     Stages --> Job["work/ job folder"]
     Stages --> Out["output/ never auto-deleted"]
     Planner --> Ledger["Local usage ledger"]
-    Adapters --> Tools["Official CLIs, API keys, OpenRouter, local models"]
+    Adapters --> Local["Local OpenAI-compatible loopback"]
+    Adapters --> Tools["OpenRouter, then opt-in CLIs and keys"]
     Stages --> Retonr["retonr CLI"]
 ```
 
-One engine sits behind every surface. The CLI is the reference app surface. The agent skill, the MCP server or agent plugin, and a later TUI or GUI are thin wrappers over that engine, the same split retonr uses (INV-I01 and INV-I02 in retonr's `docs/invariants.md`). The order in which those surfaces are built is an [open question](open-questions.md).
+homeworky is an engine; plugins, skills, and MCP servers are packaging. The CLI is the reference app surface. The Agent Plugins 1.0 package, the MCP server, and a later TUI or native GUI are thin wrappers over that engine, the same split retonr uses (INV-I01 and INV-I02 in retonr's `docs/invariants.md`). A self-hostable local web app is a maybe-later wave. Build order is recorded in the [roadmap](../ROADMAP.md); remaining surface questions are in [open questions](open-questions.md).
 
 ## Job folder and output
 
@@ -51,7 +52,8 @@ Working files and finished documents are kept apart. See [output and retention](
     retune.jsonl         user feedback lines and which stages were rerun
     plan.json            the quota plan for this run
     ledger.jsonl         what each call used, observed after the call
-    receipt.json         routes used, versions, loops, scores, retonr outcome, tool limits quoted
+    questions.json      gaps waiting on the user; same file the CLI and MCP answer through
+    receipt.json         host and model per call, routes used, versions, loops, scores, retonr outcome, refusals, tool limits quoted
     staging/             the post-voice draft before it is written to output/
   output/<job-id>/       finished document, study-guide.md, handoff.md; never auto-deleted
 ```
@@ -123,7 +125,7 @@ The same angles can return in the QA critique: what would the instructor mark, w
 
 `output/<job-id>/` always contains the finished document, a first-class `study-guide.md`, and a short `handoff.md`.
 
-The study guide is written at the bound profile's level and in its language. It is meant to help the person actually learn the material more efficiently and talk about the homework or the topic if asked, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without affiliation to either). It includes:
+The study guide is written at the bound profile's level and in its language. It is meant to help the person actually learn the material more efficiently and talk about the homework or the topic if asked, in the spirit of a concise study aid (like CliffNotes or SparkNotes, without affiliation to either). It opens with two or three headline lessons, then the full guide:
 
 - The core ideas
 - Key terms
@@ -179,8 +181,7 @@ trait Route {
 | Grok Build | `grok` on PATH | `grok -p` or `--prompt-file`; `--output-format json`; headless mode does not read piped stdin as the prompt; `--no-auto-update` for scripts. `[V]` | Not documented. `[U]` |
 | OpenRouter | key in `OPENROUTER_API_KEY` and the user enabled it | HTTPS API. | `GET /api/v1/key` returns limit, remaining, and an effective budget with reset time. 402 means credit, 403 budget, 429 rate. `[V]` |
 | API key (direct) | key in the environment and the user enabled it | Vendor API. | Response headers vary by vendor. `[U]` |
-| Ollama | `GET http://localhost:11434/api/tags` answers | Local HTTP API. | None needed. Local. `[V]` for the endpoint. |
-| llama.cpp server | `GET /health` answers on a configured local port | OpenAI-compatible `/v1/chat/completions`. `[V]` | None needed. Local. |
+| Local OpenAI-compatible loopback | A configured loopback base URL answers (llama-server, Ollama, vLLM, LM Studio, mistral.rs, and similar) | OpenAI-compatible `/v1/chat/completions` (and `/v1/responses` or `/v1/embeddings` when the server offers them). JSON-schema-constrained output where the server supports it. This is the guaranteed local path. | None needed. Local. `[V]` for llama.cpp, Ollama, and mistral.rs OpenAI-style endpoints; see [agent-plugin research](research/2026-12-06-agent-plugins.md). |
 
 Rules for every adapter:
 
@@ -188,6 +189,9 @@ Rules for every adapter:
 - Least privilege per call: no file-write or shell tools for drafting calls where the CLI lets us turn them off. The exact flags are pinned by a conformance test against the installed binary in Wave 2, because the flags above come from docs, not from a local run.
 - Child environment gets the tool's documented telemetry opt-out where one exists (for example `DISABLE_TELEMETRY=1` for Claude Code `[V]`). Gemini CLI's opt-out is a settings-file value, so homeworky reports its state and does not edit the file. `[V]`
 - An API key in the environment is not used unless the user enabled that route. A key silently changes the billing destination (devvy research, `docs/research/subscription-route-readiness.md`).
+- Subscription CLIs (Codex, Claude Code, Gemini CLI, Grok Build) are opt-in per vendor and off by default for assignment-class jobs. When the user enables one, homeworky shows that vendor's relevant policy lines once. OpenRouter is the next tier after local, and only with a key the user enabled. See [agent-plugin research](research/2026-12-06-agent-plugins.md) section 4.
+- A refusal, block, or policy denial is a logged end state in the receipt. There is no automatic reroute to another vendor or to local, and no rewriting of the prompt to disguise the task or avoid a classifier. The user may pick a different route themselves.
+- Every call in the receipt names the host and the model so a refusal or an enforcement event can be traced.
 - Text read from the assignment, from web pages, and from other models is untrusted data. Adapters pass it as data, and it never selects tools, routes or files.
 
 ## Quota planner
@@ -201,7 +205,7 @@ Principles, adopted from devvy's route policy (issue #42, `docs/PLATFORM.md:65-6
 - Order of use: local first, then subscription windows, then a capped metered route, and only if the user set the cap. No silent paid fallback.
 - Reserve the whole run before starting: research, build, loops, QA, polish, and the retonr handoff. Allocate stage budgets from that reservation, so late stages are not starved by early ones.
 - Subscription windows are both rolling (for example a five-hour window) and weekly with a fixed reset. `[V]` for Claude Code's two windows in the status-line docs. The planner stores `resets_at` and does not retry before it.
-- Advance to another route only on recorded exhaustion evidence, not on a generic error.
+- Advance to another route only on recorded exhaustion evidence, not on a generic error, and never after a refusal or policy block. A refusal is an end state; see the adapter rules above.
 - Re-plan after each call from observed usage in `ledger.jsonl`. The first run has no history, so first estimates are labeled estimates.
 
 What the plan decides: which routes each stage may use, how many versions each stage gets, how many loops stages 5 and 6 get, how many judge passes, and when to stop and wait for a reset. A run that cannot afford the next stage stops cleanly with the job folder intact and a `resume` command.
@@ -248,19 +252,34 @@ After the wording path, homeworky writes the deliverable, `study-guide.md`, and 
 
 retonr is a light-touch copy editor. It will not rewrite a whole draft into a different voice. If a user wants a full rewrite in their voice, the slow path is the honest one today. The receipt quotes retonr's own statement of what it does and does not do. Source and line numbers: [retonr grounding](research/2026-12-05-retonr-grounding.md). Pin the retonr version, because its machine contract is not frozen until its roadmap 0.6.
 
-## Surfaces: one engine, three ways out
+## Surfaces: the engine, and packaging
 
-The pipeline, profile, quota planner, and output rules live in one engine. Three products expose that engine; none of them gets a second copy of the stages.
+homeworky is an engine. Plugins, skills, and MCP servers are packaging. Every surface calls the same pipeline through the job folder and a stable JSON contract. None of them gets a second copy of the stages.
 
-1. **Agent skill.** A `skills/homeworky/SKILL.md` in the Agent Skills format (`name` and `description`, optional `scripts/`, `references/`, `assets/`). `[V]` See [skill packaging](research/2026-12-05-skill-packaging.md). It tells a host harness when to use homeworky and the order: `homeworky routes`, `homeworky plan`, show the plan, get a yes, `homeworky run`, report the receipt. It holds no pipeline logic and no credentials. A skill-only fallback, for hosts with no installed binary, can carry the stage list, the job-folder layout, and a budget card the host fills in by hand. That path has no quota detection. It is a checklist, not the tool.
-2. **Agent plugin or MCP server.** The same engine, reached through MCP (stdio first, then a loopback transport if needed) or a packaged plugin. Routine use is bounded: no profile administration or credential access unless the user grants that authority separately. This matches retonr's planned MCP and plugin split (`docs/roadmap.md` 0.6; INV-I02).
-3. **A full local app.** The CLI is the first, and the reference, app surface. A TUI comes later, then a GUI. All three call the same engine. The desktop, if it exists, should stay a local native app, not a hosted service.
+1. **Agent skill and Agent Plugins 1.0.** One `homeworky-plugin/` directory with root `plugin.json`, `skills/homeworky/SKILL.md`, and `mcp.json`, as specified by Agent Plugins 1.0.0. Tiny shims only where a vendor differs: a Claude Code `.claude-plugin/plugin.json`, and Cursor's `${CURSOR_PLUGIN_ROOT}` in `mcp.json`. The skill stays portable (spec frontmatter only), short, and thin: it holds no pipeline logic and no credentials. `skills-ref validate` runs in CI from Wave 1. A skill-only checklist, for hosts with no binary, is a fallback and not the product. Details and sources: [agent-plugin research](research/2026-12-06-agent-plugins.md).
+2. **MCP server**, pinned to revision 2026-07-28. Streamable HTTP is the remote transport; `server/discover` is mandatory; sampling and roots are not used. The implementation lives in a separate crate on `rmcp` 3.12.x, behind a Cargo feature, so the core stays dependency-free. Tools are stateless job verbs over the job folder: `plan`, `start`, `status`, `answer`, `resume`, `receipt`, each with an `outputSchema`. The job folder is the source of truth. The MCP Tasks extension is an optional enhancement, not the mechanism, because a stdio task dies when the host exits.
+3. **Elicitation and answers.** Interactive hosts can use form-mode elicitation (MRTR) for non-secret gaps only, never for credentials. Because many hosts lack elicitation, and some cancel a task that asks for input, every gap is also written to `questions.json`. `homeworky answer` applies the replies and resumes. The CLI and MCP use the same file.
+4. **A full local app.** The CLI is the first, and the reference, app surface. A TUI comes later. A native GUI comes after a short spike of Slint (first pick) and iced (runner-up) against the same spec, still local, never a webview or Electron. A self-hostable local web app is a maybe-later wave, still on the user's machine. A hosted service is out of scope.
 
-The order of (1), (2), and the TUI or GUI is an [open question](open-questions.md). The recommendation there is CLI, then the skill, then MCP or plugin, then TUI, then GUI.
+## Design and UX bar
+
+The visual and interaction bar is "exceptionally well made and professional" by December 2026 standards, on every surface that a person looks at, including composed documents, the study guide, the TUI, and the GUI.
+
+- **Typography.** Readable document rendering. Prefer good system fonts, or bundled fonts whose licenses have been checked, before any font is shipped. Font choice is an [open question](open-questions.md).
+- **Accessibility.** Keyboard-first use. A screen-reader pass is part of the GUI spike (NVDA, VoiceOver, Orca). Clear empty states and error states. Contrast that holds up in light, dark, and phosphor themes.
+- **Themes.** Excellent light and dark defaults. Retro phosphor palettes (green, amber) are a fun option, not the only look.
+- **Performance.** Fast startup. The GUI and any later local web app stay thin wrappers over the engine.
+- **No webview, no Electron** for the first-party app.
+
+The GUI spike, before the GUI wave, builds the same small spec in both Slint and iced: an intake form, a Markdown viewer with selection, a phosphor theme plus light and dark defaults, a screen-reader pass, an IME check, and a record of binary size and dependency counts. Slint's royalty-free license requires an AboutSlint panel or a download-page badge; whether that is acceptable is an [open question](open-questions.md). If it is not, iced becomes the first pick and accessibility has to be solved another way.
+
+## Models
+
+Models are chosen by homeworky's own blind evaluation, not by a vendor leaderboard. The first candidates for that eval are Qwen4-35B-A3B as a local writer and a judge from a different family. Writer and judge being different families is already a pipeline rule. The eval is Wave 8 work; nothing is hard-coded as "the best writer" before it runs. See the [agent-plugin research](research/2026-12-06-agent-plugins.md) shortlist and limits.
 
 ## Security and privacy notes
 
 - No network access by homeworky itself, other than what the user enabled for OpenRouter, an API route, or opt-in URL checks. The tools it drives have their own network behavior, which the user already accepted by installing and signing in.
 - Consumer subscription terms differ on training use. For Claude Code consumer plans the data-usage page says training use is a user setting. `[V]` The receipt records which routes saw the text, so the user can judge that.
-- Assignment text and the profile can be private. The planner prefers local routes when the user marks a job private.
+- Assignment text and the profile can be private. Local is the guaranteed path: a fixture job must complete against only a loopback OpenAI-compatible server, with no other network. The planner prefers local routes when the user marks a job private, and for assignment-class jobs unless a hosted route was explicitly enabled.
 - A run directory holds no API keys and no tokens. The profile file is never copied into `output/` in full; only the name and date that belong on the document appear there.

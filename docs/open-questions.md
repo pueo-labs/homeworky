@@ -53,9 +53,9 @@ Recommendation: default to `<data-dir>/output/<job-id>/`, a sibling of `work/`, 
 
 retonr's `rewrite` refuses without a qualified runtime, and the next retonr checkpoint is not yet reached. Recommendation: stage 9 offers the slow path (user rewrites) as the default, plus `inspect` and `lint` from retonr, and enables `rewrite` when retonr qualifies.
 
-## 13. Subscription fan-out
+## 13. Subscription fan-out and hosted-route policy
 
-Vendor terms for subscription sign-in assume ordinary individual use (Claude Code, `[V]`). Recommendation: default to a small fan-out (three versions at most), prefer local and API routes for bulk research, show the call count in the plan, and read each vendor's terms before enabling more.
+Vendor terms for subscription sign-in assume ordinary individual use (Claude Code, `[V]`; quotes and neighboring vendor lines are in [agent-plugin research](research/2026-12-06-agent-plugins.md) section 4). Working plan: local is the guaranteed path; OpenRouter (with a key the user enabled) is next; subscription CLIs are opt-in per vendor and off by default for assignment-class jobs, with that vendor's policy lines shown once; a refusal is a logged end state with no automatic reroute and no prompt disguising; the receipt records host and model per call. Recommendation: adopt that plan. Still open: read OpenRouter's terms before treating it as a default second tier, and treat "is bulk orchestration ordinary individual use?" as unresolved for each vendor.
 
 ## 14. Relationship to devvy
 
@@ -63,7 +63,7 @@ devvy has quota and route policy work in design (issue #42 and related). Recomme
 
 ## 15. Packaging surfaces and build order
 
-The same engine should be exposed as an agent skill (`SKILL.md`) for other harnesses, as an agent plugin or MCP server, and as a full local app (CLI first, then a TUI, then a GUI). Recommendation: keep a single engine. Build the CLI first, as the reference surface. Next, the thin skill in Wave 8, so other agents can call it. Then the MCP server and plugin in Wave 9. Then a TUI, and a GUI last, still local, never a hosted service. A skill-only checklist, with no binary, is a fallback and not the product.
+Working plan, from the [agent-plugin research](research/2026-12-06-agent-plugins.md): homeworky is the engine; skills, plugins, and MCP servers are packaging. Build the CLI first (the reference surface). Add a portable `SKILL.md` stub and `skills-ref validate` in CI in Wave 1, and finish the skill in Wave 8. In Wave 9, ship an Agent Plugins 1.0 package (`plugin.json`, `skills/homeworky/SKILL.md`, `mcp.json`) plus a Claude Code shim and a Cursor variable shim, and an MCP server pinned to 2026-07-28 (`rmcp` in a separate feature-gated crate; stateless job verbs; elicitation with a `questions.json` fallback and `homeworky answer`). Then a TUI, then a native GUI after the Slint-vs-iced spike (Wave 10). A self-hostable local web app is a maybe-later wave (Wave 11), still local. A hosted service is a non-goal. A skill-only checklist, with no binary, is a fallback and not the product. Recommendation: adopt this order. Remaining GUI questions are 19 and 20 below.
 
 ## 16. CI toolchain install
 
@@ -76,3 +76,11 @@ The name is a working name; see the [name check](research/2026-12-05-name-check.
 ## 18. Default budget share per job
 
 How much of a subscription window one job may use. Recommendation: no default until Wave 3 measures real per-call cost.
+
+## 19. Slint royalty-free attribution
+
+Slint can be used under GPL-3.0, a paid commercial license, or the Royalty-free License v2.0. GPL-3.0 would not match this repo's Apache-2.0 license, so a distributed Slint GUI would rely on the royalty-free terms. Those terms require an AboutSlint panel (or splash) that is reachable from the top-level menu, or a Slint attribution badge on a public download page. Not legal advice; the primary text is in the [agent-plugin research](research/2026-12-06-agent-plugins.md). Recommendation: decide after the Wave 10 spike, not before. If the attribution is acceptable, keep Slint as first pick. If it is not, iced becomes first pick and accessibility has to be solved another way, because released iced has no AccessKit support.
+
+## 20. Typography and font licensing
+
+The design bar calls for readable document rendering and good typography, using system fonts or bundled fonts whose licenses have been checked. Recommendation: default to high-quality system fonts (no extra file, no license work) in the first TUI and GUI, and only bundle a font after a short license check written into the research notes. No font file is added until that check is done. Phosphor themes change color, not the typeface, unless a later spike shows a reason to.

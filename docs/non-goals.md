@@ -5,7 +5,7 @@ These are decisions, not gaps. Changing one needs the owner's say.
 ## Privacy
 
 - No telemetry, analytics, crash reporting, update pings, or phone-home of any kind in homeworky itself.
-- No hosted service, account system, or server component. It is a local program.
+- No hosted service, account system, or homeworky-operated server. It is a local program. A self-hostable local web app, if one is built later, still runs on the user's machine and is not a hosted service.
 - Assignment text, drafts, rubrics, scores, and the user profile stay on disk under the user's control. They leave the machine only to a route the user enabled, for the call that needs them. The profile itself is never uploaded as a file.
 - When homeworky starts another tool, it passes that tool's documented telemetry opt-out in the child environment where one exists. It never edits the user's own tool configuration to do so. See [research note](research/2026-12-05-platforms-and-quota.md).
 
@@ -29,3 +29,5 @@ These are decisions, not gaps. Changing one needs the owner's say.
 - Not a replacement for the person. The output is a draft to consider.
 - No legal advice, and no claim that any use is allowed anywhere. Users follow their institution's rules.
 - Not a general agent framework or coding orchestrator. For that kind of work see the sibling project devvy.
+- Not a webview or Electron app. The first-party GUI is native (Slint first, iced runner-up, decided by a spike).
+- No automatic reroute after a vendor refusal or policy block, and no rewriting of a prompt to disguise the task or avoid a classifier.
