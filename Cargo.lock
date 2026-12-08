@@ -1994,6 +1994,7 @@ version = "0.0.0"
 name = "homeworky-gui"
 version = "0.0.0"
 dependencies = [
+ "fontique",
  "homeworky",
  "homeworky-tui",
  "png",
