@@ -2,6 +2,24 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.1.2] - 2026-12-08
+
+Round 4 security hardening, crash-resume savings, and CLI/TUI quality-of-life release.
+
+### Added
+
+- **`homeworky status [<job-id>] [--json]` (`src/cli.rs`)**: list all local jobs with milestone progress, open question counts, and pin status, or inspect one job's stages, deliverables, receipt, and refusal state in text or JSON.
+- **Per-subcommand help (`homeworky <subcommand> --help` / `-h`)**: returns clean usage and exits `0` for every subcommand.
+- **TUI navigation and live reload (`crates/homeworky-tui`)**: added `p` (previous Quiz Me question) and `r` (reload jobs and routes from disk preserving active theme, tab, tone, and selected job), plus scroll/reveal state resets when changing quiz questions or guide slices.
+
+### Fixed and Hardened
+
+- **Header injection & control-character defense (`src/profile.rs`, `src/deliver.rs`, `src/cli.rs`)**: added `sanitize_header_field` to strip newlines, tabs, and control characters from profile metadata (`name`, `course`, `date`, `language`, `locale`, `culture`) in `Profile::bind` and deliverable headers, and rejected control characters in `homeworky profile set`.
+- **Bounded `--stdin` intake (`src/cli.rs`)**: capped `homeworky intake --stdin` to `MAX_TEXT_FILE_BYTES` (16 MiB) matching file-intake bounds.
+- **Retune preconditions & symlink safety (`src/deliver.rs`)**: rejected empty feedback and missing writer routes before creating any `versions/retune-NN/` archive folder, normalized multiline feedback into single-line notes, and skipped symlinks during output archiving.
+- **Crash-resume Stage 5 skip (`src/deliver.rs`)**: `resume` now skips Stage 5 (`refine`) when `notes/readthrough.md` is already present, recomputing deterministic gaps locally instead of repeating the Refine LLM call.
+- **Safe JSON hex-escape bounds check (`src/json.rs`)**: switched `parse_hex4` length check to `saturating_sub`.
+
 ## [0.1.1] - 2026-12-08
 
 Quality, multilingual length-budgeting, CLI hardening, and test coverage polish release.

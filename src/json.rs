@@ -450,7 +450,7 @@ impl Parser<'_> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, JsonError> {
-        if self.pos + 4 > self.bytes.len() {
+        if self.bytes.len().saturating_sub(self.pos) < 4 {
             return Err(self.err("truncated unicode escape"));
         }
         let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])

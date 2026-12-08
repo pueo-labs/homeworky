@@ -255,6 +255,22 @@ impl TuiApp {
         }
     }
 
+    /// Reloads jobs and route inventory from `data_dir`, preserving the active theme, tab,
+    /// tone dial, and previously selected job ID when still present.
+    pub fn reload(&mut self, data_dir: &DataDir) {
+        let prev_job_id = self.current_job().map(|j| j.job_id.clone());
+        let fresh = Self::load(data_dir);
+        self.jobs = fresh.jobs;
+        self.route_lines = fresh.route_lines;
+        self.selected_job = prev_job_id
+            .and_then(|id| self.jobs.iter().position(|j| j.job_id == id))
+            .unwrap_or(0)
+            .min(self.jobs.len().saturating_sub(1));
+        self.scroll = 0;
+        self.reveal_answer = false;
+        self.status_message = format!("Reloaded {} job(s) from disk.", self.jobs.len());
+    }
+
     /// Returns the currently selected job, if any.
     #[must_use]
     pub fn current_job(&self) -> Option<&JobSummary> {
@@ -320,6 +336,7 @@ impl TuiApp {
             's' => {
                 self.guide_slice = (self.guide_slice + 1) % 3;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             ' ' => {
                 self.reveal_answer = !self.reveal_answer;
@@ -330,6 +347,17 @@ impl TuiApp {
                     && !q.questions.is_empty()
                 {
                     self.quiz_index = (self.quiz_index + 1) % q.questions.len();
+                    self.scroll = 0;
+                    self.reveal_answer = false;
+                }
+            }
+            'p' => {
+                if let Some(job) = self.current_job()
+                    && let Some(q) = &job.quiz
+                    && !q.questions.is_empty()
+                {
+                    self.quiz_index = (self.quiz_index + q.questions.len() - 1) % q.questions.len();
+                    self.scroll = 0;
                     self.reveal_answer = false;
                 }
             }
@@ -654,7 +682,7 @@ impl TuiApp {
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "1-5/Tab views | j/k move | t theme | s guide size | Space reveal | n next quiz | m tone | q quit  ",
+                "1-5/Tab views | j/k move | t theme | s guide size | Space reveal | n/p quiz | m tone | r reload | q quit  ",
                 Style::default().fg(muted),
             ),
             Span::raw(&self.status_message),
@@ -842,6 +870,10 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
                 return Ok(());
             }
             let quit = match key.code {
+                KeyCode::Char('r' | 'R') => {
+                    app.reload(data_dir);
+                    false
+                }
                 KeyCode::Char(c) => app.handle_key(c),
                 KeyCode::Tab => app.handle_key('\t'),
                 KeyCode::Down => app.handle_key('j'),

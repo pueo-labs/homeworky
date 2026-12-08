@@ -3,7 +3,7 @@
 //! Exposes a testable [`run`] entrypoint taking explicit argument slices and I/O streams
 //! so CLI commands can be verified deterministically without spawning child processes.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use std::time::Duration;
@@ -13,20 +13,21 @@ use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_re
 use crate::eval::{default_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
-use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file};
-use crate::planner::{PlanInput, compute_plan, read_workspace_ledger};
+use crate::json::JsonValue;
+use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
+use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
 use crate::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use crate::retention::{
-    Config, now_epoch_secs, prune_apply, prune_dry_run, resolve_data_dir, resolve_local_url,
-    set_job_pinned,
+    Config, JobMeta, now_epoch_secs, prune_apply, prune_dry_run, resolve_data_dir,
+    resolve_local_url, set_job_pinned,
 };
 use crate::routes::{
     LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes, format_inventory_text,
     is_valid_opt_in_route, policy_notice_for,
 };
-use crate::schema::Requirements;
+use crate::schema::{QuestionsFile, Requirements};
 use crate::sources::{
     AuthorizedTranscript, ProvidedReading, ResearchRequest, read_source_records,
     refuse_video_scrape, run_research_stage,
@@ -73,6 +74,14 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some(_) => {}
     }
 
+    if let Some(cmd) = rest.first().map(String::as_str)
+        && rest.get(1).is_some_and(|a| a == "--help" || a == "-h")
+        && let Some(usage) = subcommand_help(cmd)
+    {
+        let _ = writeln!(stdout, "{usage}");
+        return 0;
+    }
+
     let data_dir = match resolve_data_dir(data_dir_override) {
         Ok(d) => d,
         Err(err) => {
@@ -85,6 +94,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("profile") => run_profile(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("run") => run_pipeline_cmd(&data_dir, &rest[1..], false, stdout, stderr),
@@ -206,6 +216,13 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
     }
 }
 
+fn check_no_control_chars(flag: &str, val: &str) -> Result<(), String> {
+    if val.chars().any(char::is_control) {
+        return Err(format!("{flag} must not contain control characters"));
+    }
+    Ok(())
+}
+
 fn run_profile_set<W: Write, E: Write>(
     store: &ProfileStore,
     args: &[String],
@@ -242,7 +259,25 @@ fn run_profile_set<W: Write, E: Write>(
             return 2;
         };
         match flag {
-            "--name" => name = Some(val.clone()),
+            "--name" | "--language" | "--locale" | "--culture" | "--course" => {
+                if let Err(msg) = check_no_control_chars(flag, val) {
+                    let _ = writeln!(stderr, "error: {msg}");
+                    return 2;
+                }
+                match flag {
+                    "--name" => name = Some(val.clone()),
+                    "--language" => language.clone_from(val),
+                    "--locale" => locale.clone_from(val),
+                    "--culture" => culture.clone_from(val),
+                    _ => {
+                        course = if val.trim().is_empty() {
+                            None
+                        } else {
+                            Some(val.clone())
+                        };
+                    }
+                }
+            }
             "--level" => match EducationLevel::parse(val) {
                 Ok(lvl) => level = Some(lvl),
                 Err(err) => {
@@ -250,16 +285,6 @@ fn run_profile_set<W: Write, E: Write>(
                     return 2;
                 }
             },
-            "--language" => language.clone_from(val),
-            "--locale" => locale.clone_from(val),
-            "--culture" => culture.clone_from(val),
-            "--course" => {
-                course = if val.trim().is_empty() {
-                    None
-                } else {
-                    Some(val.clone())
-                };
-            }
             other => {
                 let _ = writeln!(stderr, "error: unknown flag '{other}'");
                 return 2;
@@ -466,11 +491,26 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
     };
 
     if parsed.read_stdin {
-        let mut buf = String::new();
-        if let Err(err) = stdin.read_to_string(&mut buf) {
+        let mut raw_bytes = Vec::new();
+        let cap = MAX_TEXT_FILE_BYTES.saturating_add(1);
+        if let Err(err) = stdin.take(cap).read_to_end(&mut raw_bytes) {
             let _ = writeln!(stderr, "error reading stdin: {err}");
             return 1;
         }
+        if raw_bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+            let _ = writeln!(
+                stderr,
+                "error: stdin input exceeds maximum size of {MAX_TEXT_FILE_BYTES} bytes"
+            );
+            return 1;
+        }
+        let buf = match String::from_utf8(raw_bytes) {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = writeln!(stderr, "error reading stdin as UTF-8: {err}");
+                return 1;
+            }
+        };
         parsed.sources.push(IntakeSource::PastedText {
             label: "stdin".into(),
             content: buf,
@@ -1707,10 +1747,270 @@ fn run_eval_cmd<W: Write, E: Write>(
     }
 }
 
+fn subcommand_help(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "profile" => Some(
+            "usage: homeworky profile list | show <id> | set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] | advance <id> [--yes]",
+        ),
+        "routes" => Some(
+            "usage: homeworky routes [--local-url <url>] [--json] | enable <id> [--accept-policy] | disable <id>",
+        ),
+        "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
+        "status" => Some("usage: homeworky status [<job-id>] [--json]"),
+        "intake" => Some(
+            "usage: homeworky intake --job <id> --profile <id> (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
+        ),
+        "research" => Some(
+            "usage: homeworky research --job <id> [--reading <path>...] [--transcript <path> [lesson-url]] [--local-url <url>] [--model <model>]",
+        ),
+        "run" | "resume" => Some(
+            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
+        ),
+        "retune" => Some(
+            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
+        ),
+        "quiz" => Some(
+            "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]",
+        ),
+        "read" => Some("usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"),
+        "eval" => Some(
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--local-url <url>] [--json] [--out <report.md>]",
+        ),
+        "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
+        "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),
+        "pin" | "unpin" => Some("usage: homeworky pin|unpin <job-id>"),
+        _ => None,
+    }
+}
+
+struct JobStatusView {
+    job_id: String,
+    title: String,
+    completed_stages: Vec<&'static str>,
+    open_questions: usize,
+    pinned: bool,
+    has_refusal: bool,
+    deliverable_path: Option<String>,
+    study_guide_path: Option<String>,
+    handoff_path: Option<String>,
+    receipt_path: Option<String>,
+}
+
+impl JobStatusView {
+    fn to_json(&self) -> JsonValue {
+        let opt_str = |v: &Option<String>| v.as_deref().map_or(JsonValue::Null, JsonValue::string);
+        JsonValue::Object(vec![
+            ("job_id".into(), JsonValue::string(&self.job_id)),
+            ("title".into(), JsonValue::string(&self.title)),
+            (
+                "completed_stages".into(),
+                JsonValue::Array(
+                    self.completed_stages
+                        .iter()
+                        .map(|s| JsonValue::string(*s))
+                        .collect(),
+                ),
+            ),
+            (
+                "open_questions".into(),
+                JsonValue::u64(self.open_questions as u64),
+            ),
+            ("pinned".into(), JsonValue::Bool(self.pinned)),
+            ("has_refusal".into(), JsonValue::Bool(self.has_refusal)),
+            ("deliverable_path".into(), opt_str(&self.deliverable_path)),
+            ("study_guide_path".into(), opt_str(&self.study_guide_path)),
+            ("handoff_path".into(), opt_str(&self.handoff_path)),
+            ("receipt_path".into(), opt_str(&self.receipt_path)),
+        ])
+    }
+}
+
+fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView, String> {
+    let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
+    if !layout.work_dir().exists() && !layout.output_dir().exists() {
+        return Err(format!("job '{job_id}' not found"));
+    }
+    let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
+    let title = reqs
+        .as_ref()
+        .map_or_else(|| job_id.to_owned(), |r| r.title.clone());
+    let open_questions = QuestionsFile::read_from_file(&layout.questions_path()).map_or_else(
+        |_| {
+            reqs.as_ref().map_or(0, |r| {
+                r.open_gaps.iter().filter(|q| q.answer.is_none()).count()
+            })
+        },
+        |qf| qf.questions.iter().filter(|q| q.answer.is_none()).count(),
+    );
+    let pinned = JobMeta::read_from_job(&layout).is_ok_and(|m| m.pinned);
+    let has_refusal = read_ledger(&layout.ledger_path())
+        .is_ok_and(|entries| entries.iter().any(|e| e.outcome == CallOutcome::Refusal));
+    let deliverable_path = [
+        layout.output_dir().join("deliverable.md"),
+        layout.output_dir().join("filled-draft.md"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| p.to_string_lossy().into_owned());
+    let study_guide_path = layout
+        .study_guide_path()
+        .is_file()
+        .then(|| layout.study_guide_path().to_string_lossy().into_owned());
+    let handoff_path = layout
+        .handoff_path()
+        .is_file()
+        .then(|| layout.handoff_path().to_string_lossy().into_owned());
+    let receipt_path = layout
+        .receipt_path()
+        .is_file()
+        .then(|| layout.receipt_path().to_string_lossy().into_owned());
+
+    let mut completed_stages = Vec::new();
+    if layout.requirements_path().is_file() {
+        completed_stages.push("intake");
+    }
+    if layout.sources_path().is_file() {
+        completed_stages.push("research");
+    }
+    if layout.outline_path().is_file() {
+        completed_stages.push("outline");
+    }
+    if layout.draft_dir().join("full-draft.md").is_file() {
+        completed_stages.push("build");
+    }
+    if layout.notes_dir().join("readthrough.md").is_file() {
+        completed_stages.push("refine");
+    }
+    if layout.qa_report_path().is_file() {
+        completed_stages.push("qa");
+    }
+    if deliverable_path.is_some() {
+        completed_stages.push("voice");
+    }
+
+    Ok(JobStatusView {
+        job_id: job_id.to_owned(),
+        title,
+        completed_stages,
+        open_questions,
+        pinned,
+        has_refusal,
+        deliverable_path,
+        study_guide_path,
+        handoff_path,
+        receipt_path,
+    })
+}
+
+fn run_status_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut job_id: Option<String> = None;
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            other if !other.starts_with('-') && job_id.is_none() => job_id = Some(other.to_owned()),
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    if let Some(id) = job_id {
+        return match inspect_job_status(data_dir, &id) {
+            Ok(view) => {
+                if as_json {
+                    let _ = write!(stdout, "{}", view.to_json().to_pretty_string());
+                } else {
+                    let _ = writeln!(stdout, "job: {}", view.job_id);
+                    let _ = writeln!(stdout, "title: {}", sanitize_terminal_text(&view.title));
+                    let _ = writeln!(
+                        stdout,
+                        "stages: {}",
+                        if view.completed_stages.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            view.completed_stages.join(", ")
+                        }
+                    );
+                    let _ = writeln!(stdout, "open_questions: {}", view.open_questions);
+                    let _ = writeln!(stdout, "pinned: {}", view.pinned);
+                    let _ = writeln!(stdout, "has_refusal: {}", view.has_refusal);
+                    if let Some(ref p) = view.deliverable_path {
+                        let _ = writeln!(stdout, "deliverable: {p}");
+                    }
+                    if let Some(ref p) = view.study_guide_path {
+                        let _ = writeln!(stdout, "study_guide: {p}");
+                    }
+                    if let Some(ref p) = view.handoff_path {
+                        let _ = writeln!(stdout, "handoff: {p}");
+                    }
+                    if let Some(ref p) = view.receipt_path {
+                        let _ = writeln!(stdout, "receipt: {p}");
+                    }
+                }
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                1
+            }
+        };
+    }
+
+    let mut ids: Vec<String> = std::fs::read_dir(data_dir.work_root())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| validate_id(id).is_ok())
+        .collect();
+    ids.sort();
+
+    let views: Vec<JobStatusView> = ids
+        .iter()
+        .filter_map(|id| inspect_job_status(data_dir, id).ok())
+        .collect();
+    if as_json {
+        let doc = JsonValue::Object(vec![(
+            "jobs".into(),
+            JsonValue::Array(views.iter().map(JobStatusView::to_json).collect()),
+        )]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else if views.is_empty() {
+        let _ = writeln!(stdout, "No local jobs found.");
+    } else {
+        for v in &views {
+            let delivered = if v.deliverable_path.is_some() {
+                "delivered"
+            } else {
+                "in-progress"
+            };
+            let pin_tag = if v.pinned { " [pinned]" } else { "" };
+            let _ = writeln!(
+                stdout,
+                "{}\t{}/7 milestones\t{}\topen_q={}{pin_tag}\t{}",
+                v.job_id,
+                v.completed_stages.len(),
+                delivered,
+                v.open_questions,
+                sanitize_terminal_text(&v.title)
+            );
+        }
+    }
+    0
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -1733,6 +2033,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  plan                   Dry-run quota planner (calls nothing; writes plan.json with --write)"
+    );
+    let _ = writeln!(
+        out,
+        "  status                 List local jobs or inspect one job's stages and deliverables"
     );
     let _ = writeln!(
         out,

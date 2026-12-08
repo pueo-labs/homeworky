@@ -885,3 +885,197 @@ fn round2_utf8_boundaries_negative_numbers_redaction_and_bounded_reads() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn round4_header_sanitization_and_retune_preconditions() {
+    let (root, data) = temp_dir("round4-sec");
+    let root_s = root.to_string_lossy().into_owned();
+
+    // Header injection neutralization on Profile::bind.
+    let mut dirty = sample_profile("p-dirty", EducationLevel::Grade(11), "en-US");
+    dirty.name = "Alex\nDate: fake\x1b[31m".into();
+    dirty.course = Some("Chem\r\n## Injected".into());
+    let bound = dirty.bind(
+        CivilDate {
+            year: 2026,
+            month: 12,
+            day: 8,
+        },
+        Some("2026-12-08\nName: spoof"),
+        None,
+        None,
+        None,
+    );
+    assert!(!bound.display_name.contains('\n'));
+    assert!(!bound.display_name.contains('\x1b'));
+    assert!(!bound.resolved_date.contains('\n'));
+    assert!(!bound.course.as_deref().unwrap_or("").contains('\n'));
+
+    // CLI `profile set` rejects control characters with exit 2.
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = cli::run(
+        &[
+            "--data-dir".into(),
+            root_s,
+            "profile".into(),
+            "set".into(),
+            "badp".into(),
+            "--name".into(),
+            "Bad\nName".into(),
+            "--level".into(),
+            "grade-10".into(),
+        ],
+        &mut Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 2, "newlines in --name must fail validation");
+
+    let clean_profile = sample_profile("clean-p", EducationLevel::Grade(11), "en-US");
+    ProfileStore::new(&data).save(&clean_profile).expect("save");
+    let intake = run_intake(
+        &data,
+        &clean_profile,
+        &IntakeRequest {
+            job_id: "retune-guard".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "p.txt".into(),
+                content: "Title: Retune Guard\nWrite a 200 word essay.\n1. Cover basics.\n".into(),
+            }],
+            explicit_date: Some("2026-12-08".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 8,
+            },
+        },
+    )
+    .expect("intake");
+
+    // Retune rejects blank feedback AND missing writer BEFORE creating an orphan archive dir.
+    assert!(
+        run_retune(
+            &intake.layout,
+            "   \n  ",
+            None,
+            None,
+            &VoiceOptions::default()
+        )
+        .is_err()
+    );
+    assert!(
+        run_retune(
+            &intake.layout,
+            "Add a deeper counterargument about grid stability.",
+            None,
+            None,
+            &VoiceOptions::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        !intake.layout.versions_dir().join("retune-01").exists(),
+        "failed retune precondition must not create orphan archive directory"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn round4_cli_status_and_subcommand_help() {
+    let (root, data) = temp_dir("round4-cli");
+    let root_s = root.to_string_lossy().into_owned();
+
+    // CLI subcommand --help returns 0 with usage.
+    let mut help_out = Vec::new();
+    let help_code = cli::run(
+        &["intake".into(), "--help".into()],
+        &mut Cursor::new(Vec::new()),
+        &mut help_out,
+        &mut Vec::new(),
+    );
+    assert_eq!(help_code, 0);
+    assert!(String::from_utf8_lossy(&help_out).contains("homeworky intake"));
+
+    // Empty status lists gracefully, and status on a created job works in text & --json.
+    let mut st_empty = Vec::new();
+    let code_empty = cli::run(
+        &["--data-dir".into(), root_s.clone(), "status".into()],
+        &mut Cursor::new(Vec::new()),
+        &mut st_empty,
+        &mut Vec::new(),
+    );
+    assert_eq!(code_empty, 0);
+    assert!(String::from_utf8_lossy(&st_empty).contains("No local jobs"));
+
+    let clean_profile = sample_profile("clean-p", EducationLevel::Grade(11), "en-US");
+    ProfileStore::new(&data).save(&clean_profile).expect("save");
+    run_intake(
+        &data,
+        &clean_profile,
+        &IntakeRequest {
+            job_id: "status-job".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "p.txt".into(),
+                content: "Title: Status Check\nWrite a 200 word essay.\n1. Cover basics.\n".into(),
+            }],
+            explicit_date: Some("2026-12-08".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 8,
+            },
+        },
+    )
+    .expect("intake");
+
+    let mut st_all = Vec::new();
+    assert_eq!(
+        cli::run(
+            &["--data-dir".into(), root_s.clone(), "status".into()],
+            &mut Cursor::new(Vec::new()),
+            &mut st_all,
+            &mut Vec::new(),
+        ),
+        0
+    );
+    assert!(String::from_utf8_lossy(&st_all).contains("status-job"));
+
+    let mut st_one = Vec::new();
+    assert_eq!(
+        cli::run(
+            &[
+                "--data-dir".into(),
+                root_s.clone(),
+                "status".into(),
+                "status-job".into(),
+                "--json".into(),
+            ],
+            &mut Cursor::new(Vec::new()),
+            &mut st_one,
+            &mut Vec::new(),
+        ),
+        0
+    );
+    let st_json = String::from_utf8_lossy(&st_one);
+    assert!(st_json.contains("\"job_id\": \"status-job\""));
+    assert!(st_json.contains("\"intake\""));
+
+    let missing_code = cli::run(
+        &[
+            "--data-dir".into(),
+            root_s,
+            "status".into(),
+            "does-not-exist".into(),
+        ],
+        &mut Cursor::new(Vec::new()),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    assert_eq!(missing_code, 1);
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -243,29 +243,50 @@ impl Profile {
         course_override: Option<&str>,
         level_override: Option<EducationLevel>,
     ) -> ProfileBind {
-        let (resolved_date, date_source) = match explicit_date {
-            Some(d) if !d.trim().is_empty() => (d.trim().to_owned(), DateSource::Explicit),
-            _ => (
+        let clean_explicit = explicit_date
+            .map(sanitize_header_field)
+            .filter(|s| !s.is_empty());
+        let (resolved_date, date_source) = match clean_explicit {
+            Some(d) => (d, DateSource::Explicit),
+            None => (
                 self.format_date(date, assignment_date_format),
                 DateSource::Dynamic,
             ),
         };
+        let course = course_override
+            .map(sanitize_header_field)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.course
+                    .as_deref()
+                    .map(sanitize_header_field)
+                    .filter(|s| !s.is_empty())
+            });
         ProfileBind {
             schema_version: PROFILE_SCHEMA_VERSION,
             profile_id: self.id.clone(),
-            display_name: self.name.clone(),
+            display_name: sanitize_header_field(&self.name),
             resolved_date,
             date_source,
             level: self.level.clone(),
             level_override,
-            language: self.language.clone(),
-            locale: self.locale.clone(),
-            culture: self.culture.clone(),
-            course: course_override
-                .map(str::to_owned)
-                .or_else(|| self.course.clone()),
+            language: sanitize_header_field(&self.language),
+            locale: sanitize_header_field(&self.locale),
+            culture: sanitize_header_field(&self.culture),
+            course,
         }
     }
+}
+
+/// Collapses control characters (including newlines, tabs, and ANSI escapes) so single-line
+/// profile metadata fields can never inject extra header lines or break TSV output.
+#[must_use]
+pub fn sanitize_header_field(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether a job's bound date was filled dynamically or set explicitly for the assignment.

@@ -251,11 +251,22 @@ fn write_compose_deliverable(
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let _ = writeln!(out, "Name: {}", profile.display_name);
+    let _ = writeln!(
+        out,
+        "Name: {}",
+        crate::profile::sanitize_header_field(&profile.display_name)
+    );
     if let Some(course) = profile.course.as_deref() {
-        let _ = writeln!(out, "Course: {course}");
+        let clean_course = crate::profile::sanitize_header_field(course);
+        if !clean_course.is_empty() {
+            let _ = writeln!(out, "Course: {clean_course}");
+        }
     }
-    let _ = writeln!(out, "Date: {}", profile.resolved_date);
+    let _ = writeln!(
+        out,
+        "Date: {}",
+        crate::profile::sanitize_header_field(&profile.resolved_date)
+    );
     let _ = writeln!(out);
     let trimmed_body = body.trim();
     if !trimmed_body.starts_with("# ") {
@@ -341,11 +352,22 @@ fn write_fill_deliverable(
 
     // Human-readable filled-draft.md matching original structure + header.
     let mut filled = String::new();
-    let _ = writeln!(filled, "Name: {}", profile.display_name);
+    let _ = writeln!(
+        filled,
+        "Name: {}",
+        crate::profile::sanitize_header_field(&profile.display_name)
+    );
     if let Some(course) = profile.course.as_deref() {
-        let _ = writeln!(filled, "Course: {course}");
+        let clean_course = crate::profile::sanitize_header_field(course);
+        if !clean_course.is_empty() {
+            let _ = writeln!(filled, "Course: {clean_course}");
+        }
     }
-    let _ = writeln!(filled, "Date: {}", profile.resolved_date);
+    let _ = writeln!(
+        filled,
+        "Date: {}",
+        crate::profile::sanitize_header_field(&profile.resolved_date)
+    );
     let _ = writeln!(filled);
     let _ = writeln!(filled, "# {} (Filled Draft)", reqs.title);
     let _ = writeln!(filled);
@@ -717,15 +739,26 @@ pub fn run_full_pipeline(
     check_prior_terminal_refusal(layout)?;
     ensure_plan_written(data_dir, layout, &reqs)?;
 
-    let skipped = run_early_stages(layout, &reqs, &profile, options)?;
+    let mut skipped = run_early_stages(layout, &reqs, &profile, options)?;
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
 
-    // Stage 5: Refine
-    let refine = match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
-        Ok(r) => r,
-        Err(err) => return Err(handle_stage_error(layout, err)),
-    };
+    // Stage 5: Refine (skip LLM call on resume when notes/readthrough.md already exists)
+    let refine_gaps =
+        if options.resume && file_non_empty(&layout.notes_dir().join("readthrough.md")) {
+            skipped.push("refine");
+            let draft =
+                fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
+            let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+            let valid_ids: std::collections::HashSet<String> =
+                sources.into_iter().map(|s| s.id).collect();
+            crate::qa::detect_draft_gaps(&draft, &reqs, &valid_ids)
+        } else {
+            match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
+                Ok(r) => r.gaps,
+                Err(err) => return Err(handle_stage_error(layout, err)),
+            }
+        };
 
     // Stage 6: Loop
     let loop_res = match run_loop_stage(
@@ -734,7 +767,7 @@ pub fn run_full_pipeline(
         &profile,
         writer_adapter,
         writer_model,
-        &refine.gaps,
+        &refine_gaps,
         options.max_loops,
     ) {
         Ok(r) => r,
@@ -915,13 +948,24 @@ pub fn run_retune(
     judge: Option<(&dyn RouteAdapter, &str)>,
     voice_options: &VoiceOptions,
 ) -> Result<RetuneResult, DraftError> {
+    let clean_feedback = crate::profile::sanitize_header_field(feedback);
+    if clean_feedback.is_empty() {
+        return Err(DraftError::InvalidInput(
+            "retune feedback must not be empty",
+        ));
+    }
     let reqs = Requirements::read_from_file(&layout.requirements_path())
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
     let profile = ProfileBind::read_from_job(layout)
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
 
     check_prior_terminal_refusal(layout)?;
-    let scope = RetuneScope::classify(feedback);
+    let scope = RetuneScope::classify(&clean_feedback);
+    if scope == RetuneScope::DraftAndQa && writer.is_none() {
+        return Err(DraftError::Io(io::Error::other(
+            "retune affecting draft content requires a configured writer route",
+        )));
+    }
     let archive_dir = archive_previous_outputs(layout)?;
 
     // Record user feedback note so downstream stages can inspect it.
@@ -929,7 +973,7 @@ pub fn run_retune(
     fs::create_dir_all(layout.notes_dir())?;
     let mut existing_notes = fs::read_to_string(&feedback_note).unwrap_or_default();
     existing_notes.push_str("- ");
-    existing_notes.push_str(feedback.trim());
+    existing_notes.push_str(&clean_feedback);
     existing_notes.push('\n');
     write_atomic(&feedback_note, existing_notes.as_bytes())?;
 
@@ -1021,7 +1065,9 @@ fn archive_previous_outputs(layout: &JobLayout) -> Result<PathBuf, io::Error> {
                 (layout.study_guide_path(), "study-guide.md"),
                 (layout.handoff_path(), "handoff.md"),
             ] {
-                if src.is_file() {
+                if fs::symlink_metadata(&src)
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
+                {
                     fs::copy(&src, candidate.join(name))?;
                 }
             }

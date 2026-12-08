@@ -103,11 +103,22 @@ fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
 
     assert!(!app.handle_key('t'));
     assert!(!app.handle_key('3'));
-    assert!(!app.handle_key('s'));
     assert!(!app.handle_key(' '));
+    assert!(app.reveal_answer);
+    assert!(!app.handle_key('s'));
+    assert!(
+        !app.reveal_answer,
+        "switching guide slice must hide previously revealed check answer"
+    );
     assert!(!app.handle_key('4'));
     assert!(!app.handle_key('n'));
+    assert_eq!(app.quiz_index, 1);
+    assert!(!app.handle_key('p'));
+    assert_eq!(app.quiz_index, 0);
     assert!(!app.handle_key('m'));
+    app.reload(&data);
+    assert_eq!(app.jobs.len(), 1);
+    assert!(app.status_message.contains("Reloaded"));
     assert!(app.handle_key('q'));
 
     // Regression: malformed out-of-order `</details>` before `<details>` must never panic.

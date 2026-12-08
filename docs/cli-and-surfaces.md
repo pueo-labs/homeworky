@@ -9,6 +9,7 @@ Zero external runtime dependencies.
 ### Global options
 
 - `--data-dir <dir>` (or `--data-dir=<dir>`): overrides the platform data directory (`HOMEWORKY_DATA_DIR`, platform app data dir, or `.homeworky`). Also respects `output_dir` in `<data-dir>/config.json` while refusing any `output/` inside `work/`.
+- `<subcommand> --help` / `-h`: prints usage for any individual subcommand and exits `0`.
 
 ### Commands
 
@@ -20,7 +21,8 @@ Zero external runtime dependencies.
 | `profile set <id>` | Create or update a local profile. | `--name <name>`, `--level <grade-1..grade-12|undergraduate|masters|phd|professional:label>`, `--language <lang>`, `--locale <locale>`, `--culture <culture>`, `--course <course>` |
 | `profile advance <id>` | Propose advancing a profile's education level (applies only after confirmation). | `--yes` |
 | `routes` | Read-only probe of local loopback OpenAI-compatible server, env API keys, and official CLIs (`codex`, `claude`, `gemini`, `grok`, `retonr`). | `--local-url <url>`, `--json`, `enable <route> --accept-policy`, `disable <route>` |
-| `intake` | Stage 1: preserve sources in `brief/`, bind profile, write `framing-brief.md`, `requirements.json`, and `questions.json`. | `--job <id>`, `--profile <id>`, `--file <path>`, `--text <text>`, `--attach <path>`, `--link <url>`, `--date <date>`, `--level <override>` |
+| `intake` | Stage 1: preserve sources in `brief/`, bind profile, write `framing-brief.md`, `requirements.json`, and `questions.json`. | `--job <id>`, `--profile <id>`, `--file <path>`, `--stdin`, `--attach <path>`, `--link <url>`, `--date <date>`, `--level <override>` |
+| `status` | List all local jobs with milestone progress, open questions, and pin state, or inspect a single job in detail. | `[<job-id>]`, `--json` |
 | `answer <job-id>` | Record a non-secret answer in shared `questions.json` (same file used by MCP `answer`). | `--id <Q1>`, `--value <answer>` |
 | `plan` | Dry-run quota planner (zero model calls). Aggregates workspace weekly spend across `work/*/ledger.jsonl`. | `--job <id>`, `--local-url <url>`, `--write`, `--json` |
 | `research` | Stage 2: ingest provided readings, optional local Nemalo book lookups, authorized transcripts, and fan-out research. | `--job <id>`, `--reading <path>`, `--transcript <path> [lesson-url]`, `--local-url <url>`, `--model <model>` |
@@ -94,8 +96,9 @@ homeworky-tui [--data-dir <dir>]
 - `t`: cycle themes (`Dark`, `Light`, `Phosphor Green CRT`, `Amber CRT`)
 - `s`: cycle Study Guide slice (`2 Minutes`, `15 Minutes`, `Full Study Guide`)
 - `Space`: reveal or hide optional check / quiz answer (never gated)
-- `n`: advance to next Quiz Me question
+- `n` / `p`: move to next or previous Quiz Me question
 - `m`: cycle Fun Mode tone dial (`Plain`, `Chill`, `Hype`, `Unhinged`)
+- `r`: reload jobs and local route inventory from disk
 - `q`, `Esc`, or `Ctrl+C`: clean exit (RAII guard always restores raw mode and alternate screen)
 
 ## 5. Pure Native Desktop App (`homeworky-gui`)
