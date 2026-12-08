@@ -1,0 +1,271 @@
+//! Local-first read-aloud (`homeworky read`) for the study guide and Quick lessons.
+//!
+//! Uses only operating-system speech tools (`say` on macOS, Windows SAPI via PowerShell,
+//! `spd-say` on Linux) or a user-installed local TTS binary. Zero TTS crates and zero
+//! cloud calls unless explicitly opted in.
+
+use std::fmt;
+use std::io;
+use std::process::Command;
+
+use crate::routes::find_in_path;
+
+/// Section slice to read aloud from `study-guide.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadSlice {
+    /// Only the 2-minute Quick lessons.
+    TwoMinutes,
+    /// Only the 15-minute Quick lessons.
+    FifteenMinutes,
+    /// The entire study guide.
+    FullGuide,
+}
+
+/// One spoken segment in the ear-first read-aloud script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechSegment {
+    /// Spoken plain text (raw formulas replaced by `read as:` gloss, Markdown stripped).
+    pub text: String,
+    /// Milliseconds of pause after speaking this segment.
+    pub pause_after_ms: u64,
+}
+
+/// Detected local OS TTS backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalTtsBackend {
+    /// macOS `say`.
+    MacOsSay,
+    /// Windows SAPI via `powershell` `System.Speech.Synthesis`.
+    WindowsSapi,
+    /// Linux speech-dispatcher `spd-say`.
+    LinuxSpdSay,
+    /// No OS TTS binary detected.
+    Unavailable,
+}
+
+impl LocalTtsBackend {
+    /// Canonical lowercase name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MacOsSay => "macos-say",
+            Self::WindowsSapi => "windows-sapi",
+            Self::LinuxSpdSay => "linux-spd-say",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Detects the preferred local OS TTS engine without making any network call.
+#[must_use]
+pub fn detect_local_tts() -> LocalTtsBackend {
+    #[cfg(target_os = "macos")]
+    {
+        if find_in_path("say").is_some() {
+            return LocalTtsBackend::MacOsSay;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if find_in_path("powershell").is_some() || find_in_path("pwsh").is_some() {
+            return LocalTtsBackend::WindowsSapi;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if find_in_path("spd-say").is_some() {
+            return LocalTtsBackend::LinuxSpdSay;
+        }
+    }
+    LocalTtsBackend::Unavailable
+}
+
+/// Converts `study-guide.md` into ear-first [`SpeechSegment`]s:
+/// - Replaces inline math notation with its `read as:` spoken gloss.
+/// - For `<details><summary>Show answer</summary>...</details>` check answers, inserts a
+///   spoken cue (`"Optional. Pause here if you want to try it."`) and a 3-second pause
+///   before speaking the answer.
+#[must_use]
+pub fn build_read_aloud_script(study_guide_md: &str, slice: ReadSlice) -> Vec<SpeechSegment> {
+    let selected = select_slice(study_guide_md, slice);
+    let mut segments = Vec::new();
+
+    for raw in selected.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // Click-to-show check answer block -> pause before speaking the answer!
+        if let Some(answer) = extract_details_answer(trimmed) {
+            segments.push(SpeechSegment {
+                text: "Optional. Pause here if you want to try it.".into(),
+                pause_after_ms: 3_000,
+            });
+            let clean_ans = prefer_spoken_gloss(&strip_markdown(answer));
+            if !clean_ans.is_empty() {
+                segments.push(SpeechSegment {
+                    text: format!("Answer: {clean_ans}"),
+                    pause_after_ms: 800,
+                });
+            }
+            continue;
+        }
+
+        let cleaned = prefer_spoken_gloss(&strip_markdown(trimmed));
+        if !cleaned.is_empty() {
+            let pause = if trimmed.starts_with('#') { 700 } else { 400 };
+            segments.push(SpeechSegment {
+                text: cleaned,
+                pause_after_ms: pause,
+            });
+        }
+    }
+
+    segments
+}
+
+fn select_slice(md: &str, slice: ReadSlice) -> &str {
+    match slice {
+        ReadSlice::FullGuide => md,
+        ReadSlice::TwoMinutes => {
+            if let Some(start) = md.find("### 2 minutes") {
+                let rest = &md[start..];
+                if let Some(end) = rest.find("### 15 minutes") {
+                    &rest[..end]
+                } else {
+                    rest
+                }
+            } else {
+                md
+            }
+        }
+        ReadSlice::FifteenMinutes => {
+            if let Some(start) = md.find("### 15 minutes") {
+                let rest = &md[start..];
+                if let Some(end) = rest.find("\n## ") {
+                    &rest[..end]
+                } else {
+                    rest
+                }
+            } else {
+                md
+            }
+        }
+    }
+}
+
+fn extract_details_answer(line: &str) -> Option<&str> {
+    let prefix = "<details><summary>Show answer</summary>";
+    let start = line.find(prefix)?;
+    let rest = &line[start + prefix.len()..];
+    let end = rest.find("</details>")?;
+    Some(rest[..end].trim())
+}
+
+/// Replaces raw formula notation preceding `, read as:` with the spoken `ClearSpeak` gloss.
+#[must_use]
+pub fn prefer_spoken_gloss(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let Some(pos) = lower.find("read as:") else {
+        return line.to_owned();
+    };
+    let before = line[..pos].trim_end_matches([',', ' ', ';']);
+    let after = line[pos + "read as:".len()..].trim();
+    // Keep any descriptive prose before a colon (e.g. "Parallel example:") and drop the raw formula.
+    if let Some(colon) = before.rfind(':') {
+        let lead = before[..=colon].trim();
+        format!("{lead} {after}")
+    } else {
+        after.to_owned()
+    }
+}
+
+fn strip_markdown(line: &str) -> String {
+    line.trim_start_matches('#')
+        .trim_start_matches("- ")
+        .trim_start_matches("* ")
+        .replace("**", "")
+        .replace(['`', '_'], "")
+        .trim()
+        .to_owned()
+}
+
+/// Speaks a list of segments using the detected local OS TTS engine (never calls cloud TTS).
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError`] if no local TTS backend is installed or the OS command fails.
+pub fn speak_local(
+    segments: &[SpeechSegment],
+    backend: LocalTtsBackend,
+) -> Result<(), ReadAloudError> {
+    if backend == LocalTtsBackend::Unavailable {
+        return Err(ReadAloudError::NoLocalEngine);
+    }
+    let full_text = segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join(". ");
+
+    match backend {
+        LocalTtsBackend::MacOsSay => {
+            let status = Command::new("say").arg(&full_text).status()?;
+            if !status.success() {
+                return Err(ReadAloudError::CommandFailed("say"));
+            }
+        }
+        LocalTtsBackend::LinuxSpdSay => {
+            let status = Command::new("spd-say").arg(&full_text).status()?;
+            if !status.success() {
+                return Err(ReadAloudError::CommandFailed("spd-say"));
+            }
+        }
+        LocalTtsBackend::WindowsSapi => {
+            // Pass text via environment variable so untrusted text can never inject PowerShell code.
+            let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:HOMEWORKY_TTS_TEXT)";
+            let status = Command::new("powershell")
+                .args(["-NoProfile", "-Command", script])
+                .env("HOMEWORKY_TTS_TEXT", &full_text)
+                .status()?;
+            if !status.success() {
+                return Err(ReadAloudError::CommandFailed("powershell SAPI"));
+            }
+        }
+        LocalTtsBackend::Unavailable => return Err(ReadAloudError::NoLocalEngine),
+    }
+    Ok(())
+}
+
+/// Errors produced by local read-aloud.
+#[derive(Debug)]
+pub enum ReadAloudError {
+    /// No local OS TTS engine was found.
+    NoLocalEngine,
+    /// Local OS TTS command returned a non-zero exit status.
+    CommandFailed(&'static str),
+    /// Process I/O error.
+    Io(io::Error),
+}
+
+impl fmt::Display for ReadAloudError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoLocalEngine => write!(
+                f,
+                "no local OS speech engine found (install speech-dispatcher `spd-say` on Linux, enable `say` on macOS, or SAPI on Windows)"
+            ),
+            Self::CommandFailed(cmd) => write!(f, "local TTS command '{cmd}' failed"),
+            Self::Io(err) => write!(f, "TTS I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadAloudError {}
+
+impl From<io::Error> for ReadAloudError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}

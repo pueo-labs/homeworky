@@ -9,10 +9,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::Stage;
+use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
+use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::paths::{DataDir, default_data_dir};
 use crate::planner::{PlanInput, compute_plan, read_ledger};
-use crate::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
+use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
+use crate::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use crate::retention::{Config, now_epoch_secs, prune_dry_run, set_job_pinned};
 use crate::routes::{
     DEFAULT_LOCAL_ENDPOINT, LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes,
@@ -20,7 +24,8 @@ use crate::routes::{
 };
 use crate::schema::Requirements;
 use crate::sources::{
-    AuthorizedTranscript, ProvidedReading, ResearchRequest, refuse_video_scrape, run_research_stage,
+    AuthorizedTranscript, ProvidedReading, ResearchRequest, read_source_records,
+    refuse_video_scrape, run_research_stage,
 };
 
 /// Executes the `homeworky` CLI with the given arguments and I/O streams.
@@ -61,6 +66,11 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("run") => run_pipeline_cmd(&data_dir, &rest[1..], false, stdout, stderr),
+        Some("resume") => run_pipeline_cmd(&data_dir, &rest[1..], true, stdout, stderr),
+        Some("retune") => run_retune_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("quiz") => run_quiz_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("read") => run_read_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("prune") => run_prune_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("pin") => run_pin_cmd(&data_dir, &rest[1..], true, stdout, stderr),
@@ -1027,10 +1037,484 @@ fn run_research_cmd<W: Write, E: Write>(
     }
 }
 
+struct ParsedPipelineArgs {
+    job_id: String,
+    local_url: String,
+    model: String,
+    judge_model: Option<String>,
+    versions: usize,
+    max_loops: u64,
+    retonr_bin: Option<PathBuf>,
+    export_docx: bool,
+    tone: FunTone,
+}
+
+fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
+    let mut job_id: Option<String> = None;
+    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut model: Option<String> = None;
+    let mut judge_model: Option<String> = None;
+    let mut versions = 1usize;
+    let mut max_loops = 1u64;
+    let mut retonr_bin: Option<PathBuf> = None;
+    let mut export_docx = false;
+    let mut tone = FunTone::Chill;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--docx" => {
+                export_docx = true;
+                idx += 1;
+            }
+            flag @ ("--job" | "--local-url" | "--model" | "--judge-model" | "--versions"
+            | "--max-loops" | "--retonr" | "--tone") => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err(format!("missing value for {flag}"));
+                };
+                match flag {
+                    "--job" => job_id = Some(val.clone()),
+                    "--local-url" => local_url.clone_from(val),
+                    "--model" => model = Some(val.clone()),
+                    "--judge-model" => judge_model = Some(val.clone()),
+                    "--versions" => {
+                        versions = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --versions '{val}'"))?;
+                    }
+                    "--max-loops" => {
+                        max_loops = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --max-loops '{val}'"))?;
+                    }
+                    "--retonr" => retonr_bin = Some(PathBuf::from(val)),
+                    "--tone" => tone = FunTone::parse(val)?,
+                    _ => {}
+                }
+                idx += 2;
+            }
+            other if !other.starts_with('-') && job_id.is_none() => {
+                job_id = Some(other.to_owned());
+                idx += 1;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+
+    let job_id = job_id.ok_or_else(|| {
+        "usage: homeworky run <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
+    })?;
+    let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
+
+    Ok(ParsedPipelineArgs {
+        job_id,
+        local_url,
+        model,
+        judge_model,
+        versions,
+        max_loops,
+        retonr_bin,
+        export_docx,
+        tone,
+    })
+}
+
+fn run_pipeline_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    resume: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let parsed = match parse_pipeline_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
+    let layout = match data_dir.job(&parsed.job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let adapter = match LocalOpenAiAdapter::from_url(&parsed.local_url, Duration::from_secs(120)) {
+        Ok(a) => a,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let judge_model = parsed.judge_model.unwrap_or_else(|| parsed.model.clone());
+    let opts = PipelineRunOptions {
+        writer: (&adapter, parsed.model),
+        judge: (&adapter, judge_model),
+        versions: parsed.versions,
+        max_loops: parsed.max_loops,
+        voice: VoiceOptions {
+            retonr_binary: parsed.retonr_bin,
+            export_docx: parsed.export_docx,
+            fun_tone: parsed.tone,
+        },
+        resume,
+    };
+
+    match run_full_pipeline(data_dir, &layout, &opts) {
+        Ok(res) => {
+            let _ = writeln!(stdout, "Job '{}' delivered.", layout.job_id());
+            let _ = writeln!(
+                stdout,
+                "  deliverable: {}",
+                res.delivery.deliverable_path.display()
+            );
+            let _ = writeln!(
+                stdout,
+                "  study_guide: {}",
+                res.delivery.study_guide_path.display()
+            );
+            let _ = writeln!(stdout, "  handoff: {}", res.delivery.handoff_path.display());
+            let _ = writeln!(stdout, "  receipt: {}", res.delivery.receipt_path.display());
+            if !res.resumed_skipped_stages.is_empty() {
+                let _ = writeln!(
+                    stdout,
+                    "  resumed_skipped: {}",
+                    res.resumed_skipped_stages.join(", ")
+                );
+            }
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_retune_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut job_id: Option<String> = None;
+    let mut feedback: Option<String> = None;
+    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut model: Option<String> = None;
+    let mut tone = FunTone::Chill;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--feedback" => {
+                feedback = args.get(idx + 1).cloned();
+                idx += 2;
+            }
+            "--local-url" => {
+                if let Some(v) = args.get(idx + 1) {
+                    local_url.clone_from(v);
+                }
+                idx += 2;
+            }
+            "--model" => {
+                model = args.get(idx + 1).cloned();
+                idx += 2;
+            }
+            "--tone" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --tone");
+                    return 2;
+                };
+                match FunTone::parse(val) {
+                    Ok(t) => tone = t,
+                    Err(msg) => {
+                        let _ = writeln!(stderr, "error: {msg}");
+                        return 2;
+                    }
+                }
+                idx += 2;
+            }
+            other if !other.starts_with('-') && job_id.is_none() => {
+                job_id = Some(other.to_owned());
+                idx += 1;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let (Some(job_id), Some(feedback)) = (job_id, feedback) else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <tone>]"
+        );
+        return 2;
+    };
+    let layout = match data_dir.job(&job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let adapter_opt = if let Some(ref m) = model {
+        match LocalOpenAiAdapter::from_url(&local_url, Duration::from_secs(120)) {
+            Ok(a) => Some((a, m.as_str())),
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let writer = adapter_opt
+        .as_ref()
+        .map(|(a, m)| (a as &dyn RouteAdapter, *m));
+    let voice = VoiceOptions {
+        retonr_binary: None,
+        export_docx: false,
+        fun_tone: tone,
+    };
+
+    match run_retune(&layout, &feedback, writer, writer, &voice) {
+        Ok(res) => {
+            let _ = writeln!(
+                stdout,
+                "Retuned '{}' (scope: {}, rerun: {}, archived: {}).",
+                layout.job_id(),
+                res.scope.as_str(),
+                res.rerun_stages.join(", "),
+                res.archive_dir.display()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+struct ParsedQuizArgs {
+    job_id: String,
+    interactive: bool,
+    save_session: bool,
+    limit: Option<usize>,
+    tone: FunTone,
+}
+
+fn parse_quiz_args(args: &[String]) -> Result<ParsedQuizArgs, String> {
+    let mut job_id: Option<String> = None;
+    let mut interactive = false;
+    let mut save_session = false;
+    let mut limit: Option<usize> = None;
+    let mut tone = FunTone::Chill;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--interactive" | "-i" => {
+                interactive = true;
+                idx += 1;
+            }
+            "--sheet" => {
+                interactive = false;
+                idx += 1;
+            }
+            "--save" => {
+                save_session = true;
+                idx += 1;
+            }
+            "--tone" => {
+                let val = args.get(idx + 1).ok_or("missing value for --tone")?;
+                tone = FunTone::parse(val)?;
+                idx += 2;
+            }
+            "--limit" => {
+                let val = args.get(idx + 1).ok_or("missing value for --limit")?;
+                limit = Some(
+                    val.parse::<usize>()
+                        .map_err(|_| format!("invalid --limit '{val}'"))?,
+                );
+                idx += 2;
+            }
+            other if !other.starts_with('-') && job_id.is_none() => {
+                job_id = Some(other.to_owned());
+                idx += 1;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+
+    let job_id = job_id.ok_or_else(|| {
+        "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]".to_owned()
+    })?;
+    Ok(ParsedQuizArgs {
+        job_id,
+        interactive,
+        save_session,
+        limit,
+        tone,
+    })
+}
+
+fn run_quiz_cmd<R: BufRead, W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let parsed = match parse_quiz_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
+    let layout = match data_dir.job(&parsed.job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let reqs = match Requirements::read_from_file(&layout.requirements_path()) {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let bind = match ProfileBind::read_from_job(&layout) {
+        Ok(b) => b,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let draft = std::fs::read_to_string(layout.output_dir().join("deliverable.md"))
+        .or_else(|_| std::fs::read_to_string(layout.output_dir().join("filled-draft.md")))
+        .or_else(|_| std::fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+        .unwrap_or_default();
+
+    let bank = generate_quiz_bank(&parsed.job_id, &reqs, &bind, &sources, &draft, parsed.tone);
+    if parsed.interactive {
+        match run_interactive_quiz(&bank, bind.effective_level(), parsed.limit, stdin, stdout) {
+            Ok(summary) => {
+                if parsed.save_session
+                    && let Ok(saved) = save_quiz_session(&layout, &summary)
+                {
+                    let _ = writeln!(stdout, "Saved quiz session to {}", saved.display());
+                }
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                1
+            }
+        }
+    } else {
+        let sheet = render_quiz_sheet(&bank, bind.effective_level());
+        let _ = write!(stdout, "{sheet}");
+        0
+    }
+}
+
+fn run_read_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut job_id: Option<String> = None;
+    let mut slice = ReadSlice::TwoMinutes;
+    let mut script_only = false;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--2m" | "--2min" => {
+                slice = ReadSlice::TwoMinutes;
+                idx += 1;
+            }
+            "--15m" | "--15min" => {
+                slice = ReadSlice::FifteenMinutes;
+                idx += 1;
+            }
+            "--full" => {
+                slice = ReadSlice::FullGuide;
+                idx += 1;
+            }
+            "--script" => {
+                script_only = true;
+                idx += 1;
+            }
+            other if !other.starts_with('-') && job_id.is_none() => {
+                job_id = Some(other.to_owned());
+                idx += 1;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let Some(job_id) = job_id else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"
+        );
+        return 2;
+    };
+    let layout = match data_dir.job(&job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let guide = match std::fs::read_to_string(layout.study_guide_path()) {
+        Ok(g) => g,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: failed to read study-guide.md: {err}");
+            return 1;
+        }
+    };
+
+    let segments = build_read_aloud_script(&guide, slice);
+    if script_only {
+        for seg in &segments {
+            let _ = writeln!(stdout, "[pause={}ms] {}", seg.pause_after_ms, seg.text);
+        }
+        return 0;
+    }
+
+    let backend = detect_local_tts();
+    let _ = writeln!(
+        stdout,
+        "Speaking {} segments via local TTS backend '{}'...",
+        segments.len(),
+        backend.as_str()
+    );
+    match speak_local(&segments, backend) {
+        Ok(()) => 0,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | research | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | research | run | resume | retune | quiz | read | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -1057,6 +1541,26 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  intake                 Create a job folder, bind a profile, and write framing-brief.md and requirements.json"
+    );
+    let _ = writeln!(
+        out,
+        "  research               Run Stage 2 source gathering and fan-out research"
+    );
+    let _ = writeln!(
+        out,
+        "  run / resume           Execute Stages 2..=9 and write output/<job-id>/ (deliverable first)"
+    );
+    let _ = writeln!(
+        out,
+        "  retune                 Rerun only affected stages from one-line feedback, archiving earlier drafts"
+    );
+    let _ = writeln!(
+        out,
+        "  quiz                   Opt-in 20+ question Quiz me study sheet or interactive session"
+    );
+    let _ = writeln!(
+        out,
+        "  read                   Local OS read-aloud of study-guide.md / Quick lessons"
     );
     let _ = writeln!(
         out,

@@ -1,0 +1,1027 @@
+//! Opt-in `Quiz me` (`homeworky quiz`) secondary learning aid.
+//!
+//! Invariants:
+//! - Strictly opt-in; NEVER written during default Stage 9 delivery.
+//! - Generates at least 20 mixed questions (`recall`, `why`, `apply`, `spot-the-slip`,
+//!   and `near-transfer` for math sets) grounded in the job's sources, draft, and Quick lessons.
+//! - Every explanation cites `[S<n>]` when backed by a source or labels `[judgment]` explicitly.
+//! - Supports both study-sheet mode (`<details><summary>Show answer</summary>`) and
+//!   one-question-at-a-time interactive mode with skip/stop any time, boss-question finale,
+//!   and fun tone dial (`Plain`..`Unhinged`).
+//! - Saves optional session state ONLY inside `work/<job-id>/quiz-session.json` (never outside
+//!   `work/<job-id>/`, zero cross-job streaks, zero telemetry).
+
+use std::fmt;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use crate::fun::{FunTone, quiz_feedback_line, render_local_meme_card};
+use crate::json::JsonValue;
+use crate::paths::JobLayout;
+use crate::profile::{EducationLevel, ProfileBind};
+use crate::retention::now_epoch_secs;
+use crate::schema::Requirements;
+use crate::sources::SourceRecord;
+use crate::study_guide::WorkGenre;
+
+/// Minimum question count required for a generated `Quiz me` bank.
+pub const MIN_QUIZ_QUESTIONS: usize = 20;
+
+/// Question category in a mixed `Quiz me` bank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestionKind {
+    /// Core concept recall.
+    Recall,
+    /// Deeper causal / conceptual explanation.
+    Why,
+    /// Applying the idea to a new case.
+    Apply,
+    /// Diagnosing a planted common slip.
+    SpotTheSlip,
+    /// Near-transfer parallel problem (math sets and problem worksheets).
+    NearTransfer,
+}
+
+impl QuestionKind {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recall => "recall",
+            Self::Why => "why",
+            Self::Apply => "apply",
+            Self::SpotTheSlip => "spot-the-slip",
+            Self::NearTransfer => "near-transfer",
+        }
+    }
+}
+
+/// One quiz question in the generated bank.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuizQuestion {
+    /// Stable question number (`1..=N`).
+    pub number: usize,
+    /// Mixed question kind.
+    pub kind: QuestionKind,
+    /// Prompt text pitched to the bound profile.
+    pub prompt: String,
+    /// Concise model answer.
+    pub expected_answer: String,
+    /// Keywords checked for deterministic local grading in interactive mode.
+    pub key_terms: Vec<String>,
+    /// Explanation citing `[S<n>]` or labeled `[judgment]`.
+    pub explanation: String,
+    /// Which Quick lesson this question maps back to (`"Lesson 1"` or `"Lesson 2"`).
+    pub lesson_ref: String,
+    /// True for the finale boss question.
+    pub is_boss: bool,
+}
+
+/// Complete generated quiz bank for a job.
+#[derive(Clone, Debug)]
+pub struct QuizBank {
+    /// Job identifier.
+    pub job_id: String,
+    /// Assignment title.
+    pub title: String,
+    /// Bound profile level canonical label.
+    pub level: String,
+    /// Tone dial selected for this quiz.
+    pub tone: FunTone,
+    /// Questions (`>= 20`).
+    pub questions: Vec<QuizQuestion>,
+}
+
+/// Grading outcome for one interactive quiz response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerGrade {
+    /// Strong match against expected key terms.
+    Correct,
+    /// Some key terms present; partial credit.
+    Partial,
+    /// Key concept missed.
+    Incorrect,
+    /// User chose to skip this question.
+    Skipped,
+}
+
+impl AnswerGrade {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Correct => "correct",
+            Self::Partial => "partial",
+            Self::Incorrect => "incorrect",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+/// Recorded response to one interactive quiz question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuizAttempt {
+    /// Question number.
+    pub number: usize,
+    /// Question category.
+    pub kind: QuestionKind,
+    /// Grading outcome.
+    pub grade: AnswerGrade,
+    /// Quick lesson reference for review mapping.
+    pub lesson_ref: String,
+}
+
+/// Summary of an interactive `Quiz me` session saved ONLY inside `work/<job-id>/quiz-session.json`.
+#[derive(Clone, Debug)]
+pub struct QuizSessionSummary {
+    /// Job identifier.
+    pub job_id: String,
+    /// Tone dial used.
+    pub tone: FunTone,
+    /// Questions attempted (excluding stopped early).
+    pub attempted: usize,
+    /// Number of full-credit answers.
+    pub correct: usize,
+    /// Number of partial-credit answers.
+    pub partial: usize,
+    /// Number of skipped questions.
+    pub skipped: usize,
+    /// Quick lessons mapped to missed concepts.
+    pub review_lessons: Vec<String>,
+    /// Individual attempts.
+    pub attempts: Vec<QuizAttempt>,
+}
+
+impl QuizSessionSummary {
+    /// Serializes session results to JSON for `work/<job-id>/quiz-session.json`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let attempts_json = self
+            .attempts
+            .iter()
+            .map(|a| {
+                JsonValue::Object(vec![
+                    ("number".into(), JsonValue::u64(a.number as u64)),
+                    ("kind".into(), JsonValue::string(a.kind.as_str())),
+                    ("grade".into(), JsonValue::string(a.grade.as_str())),
+                    ("lesson_ref".into(), JsonValue::string(&a.lesson_ref)),
+                ])
+            })
+            .collect();
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(1)),
+            ("job_id".into(), JsonValue::string(&self.job_id)),
+            (
+                "saved_at_epoch_secs".into(),
+                JsonValue::u64(now_epoch_secs()),
+            ),
+            ("tone".into(), JsonValue::string(self.tone.as_str())),
+            ("attempted".into(), JsonValue::u64(self.attempted as u64)),
+            ("correct".into(), JsonValue::u64(self.correct as u64)),
+            ("partial".into(), JsonValue::u64(self.partial as u64)),
+            ("skipped".into(), JsonValue::u64(self.skipped as u64)),
+            (
+                "review_lessons".into(),
+                JsonValue::Array(self.review_lessons.iter().map(JsonValue::string).collect()),
+            ),
+            ("attempts".into(), JsonValue::Array(attempts_json)),
+            (
+                "scope_notice".into(),
+                JsonValue::string(
+                    "Stored only inside work/<job-id>/quiz-session.json. No cross-job streaks or telemetry.",
+                ),
+            ),
+        ])
+    }
+}
+
+/// Deterministically builds a mixed `QuizBank` of at least 20 questions from a job's
+/// requirements, sources, draft, and bound profile.
+#[must_use]
+pub fn generate_quiz_bank(
+    job_id: &str,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    sources: &[SourceRecord],
+    draft: &str,
+    tone: FunTone,
+) -> QuizBank {
+    let genre = WorkGenre::detect(reqs);
+    let level = profile.effective_level();
+    let is_fr = profile.locale.to_ascii_lowercase().starts_with("fr");
+    let first_src = sources.first().map_or("brief", |s| s.id.as_str());
+    let headings: Vec<String> = draft
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("## ").map(|s| s.trim().to_owned()))
+        .collect();
+    let primary_section = headings
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "the opening section".into());
+    let secondary_section = headings
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| primary_section.clone());
+
+    let mut questions = Vec::with_capacity(22);
+    append_grounded_questions(
+        &mut questions,
+        reqs,
+        sources,
+        level,
+        first_src,
+        &primary_section,
+    );
+
+    let templates = genre_question_templates(
+        genre,
+        reqs,
+        first_src,
+        &primary_section,
+        &secondary_section,
+        is_fr,
+    );
+    for (kind, prompt, expected, terms, explanation, lesson_ref) in templates {
+        let idx = questions.len() + 1;
+        questions.push(QuizQuestion {
+            number: idx,
+            kind,
+            prompt: pitch_prompt(level, &prompt),
+            expected_answer: expected,
+            key_terms: terms,
+            explanation,
+            lesson_ref,
+            is_boss: false,
+        });
+    }
+
+    pad_to_minimum_questions(
+        &mut questions,
+        reqs,
+        level,
+        first_src,
+        &primary_section,
+        &secondary_section,
+    );
+    questions.push(build_boss_question(
+        questions.len() + 1,
+        genre,
+        reqs,
+        level,
+        first_src,
+    ));
+
+    QuizBank {
+        job_id: job_id.to_owned(),
+        title: reqs.title.clone(),
+        level: level.as_canonical().clone(),
+        tone,
+        questions,
+    }
+}
+
+fn append_grounded_questions(
+    questions: &mut Vec<QuizQuestion>,
+    reqs: &Requirements,
+    sources: &[SourceRecord],
+    level: &EducationLevel,
+    first_src: &str,
+    primary_section: &str,
+) {
+    for task in &reqs.tasks {
+        let idx = questions.len() + 1;
+        let kw = extract_keywords(&task.description);
+        questions.push(QuizQuestion {
+            number: idx,
+            kind: QuestionKind::Recall,
+            prompt: pitch_prompt(
+                level,
+                &format!(
+                    "What specific ask does requirement {} ('{}') require your work to cover?",
+                    task.id, task.description
+                ),
+            ),
+            expected_answer: task.description.clone(),
+            key_terms: kw,
+            explanation: format!(
+                "Requirement {} comes directly from the assignment brief [{first_src}].",
+                task.id
+            ),
+            lesson_ref: "Lesson 1".into(),
+            is_boss: false,
+        });
+    }
+
+    for src in sources.iter().take(4) {
+        let idx = questions.len() + 1;
+        let kw = extract_keywords(&src.title);
+        questions.push(QuizQuestion {
+            number: idx,
+            kind: QuestionKind::Why,
+            prompt: pitch_prompt(
+                level,
+                &format!(
+                    "Why is source [{}] ('{}') relevant to '{}'?",
+                    src.id, src.title, reqs.title
+                ),
+            ),
+            expected_answer: format!(
+                "It provides direct evidence ({}) supporting the draft's main claims.",
+                src.title
+            ),
+            key_terms: kw,
+            explanation: format!(
+                "Grounded in source [{}] ({}). Every factual claim in the draft traces back to a stored source.",
+                src.id, src.url_or_citation
+            ),
+            lesson_ref: "Lesson 1".into(),
+            is_boss: false,
+        });
+    }
+
+    for crit in reqs.rubric.iter().take(4) {
+        let idx = questions.len() + 1;
+        let kw = extract_keywords(&format!("{} {}", crit.name, crit.description));
+        questions.push(QuizQuestion {
+            number: idx,
+            kind: QuestionKind::Apply,
+            prompt: pitch_prompt(
+                level,
+                &format!(
+                    "How does your draft satisfy rubric criterion {} ('{}')?",
+                    crit.id, crit.name
+                ),
+            ),
+            expected_answer: format!(
+                "By explicitly addressing '{}' with cited evidence in {primary_section}.",
+                crit.description
+            ),
+            key_terms: kw,
+            explanation: format!(
+                "Rubric criterion {} guides revision and ranks drafts (never a predicted grade) [judgment].",
+                crit.id
+            ),
+            lesson_ref: "Lesson 1".into(),
+            is_boss: false,
+        });
+    }
+}
+
+fn pad_to_minimum_questions(
+    questions: &mut Vec<QuizQuestion>,
+    reqs: &Requirements,
+    level: &EducationLevel,
+    first_src: &str,
+    primary_section: &str,
+    secondary_section: &str,
+) {
+    let mut pad_idx = 1usize;
+    while questions.len() < MIN_QUIZ_QUESTIONS - 1 {
+        let idx = questions.len() + 1;
+        let (kind, prompt, expected, terms, explanation, lesson) = match pad_idx % 4 {
+            1 => (
+                QuestionKind::Recall,
+                format!(
+                    "In your own words, what is the central focus of '{primary_section}' in '{}'?",
+                    reqs.title
+                ),
+                format!(
+                    "'{primary_section}' develops the primary answer to '{}'.",
+                    reqs.title
+                ),
+                extract_keywords(&format!("{primary_section} {}", reqs.title)),
+                format!(
+                    "Check heading '{primary_section}' in your deliverable and anchor it to [{first_src}]."
+                ),
+                "Lesson 1",
+            ),
+            2 => (
+                QuestionKind::SpotTheSlip,
+                format!(
+                    "Spot the slip #{pad_idx}: A draft adds a bold statistic about '{}' with no source tag. What is wrong?",
+                    reqs.title
+                ),
+                "Every factual claim needs a real source citation or must be removed or marked unsourced.".into(),
+                vec!["source".into(), "citation".into(), "unsourced".into()],
+                "Presenting an unsourced statistic as fact violates source discipline [judgment]."
+                    .into(),
+                "Lesson 2",
+            ),
+            3 => (
+                QuestionKind::Why,
+                format!(
+                    "Why should '{secondary_section}' acknowledge a counterargument or boundary condition?"
+                ),
+                "Naming a limit shows balanced reasoning rather than cherry-picking.".into(),
+                vec!["counterargument".into(), "limit".into(), "evidence".into()],
+                "Engaging the strongest objection makes the argument sharper [judgment].".into(),
+                "Lesson 2",
+            ),
+            _ => (
+                QuestionKind::Apply,
+                format!(
+                    "Apply the rubric: If an instructor asks where '{}' proves its claim, which section and source do you point to?",
+                    reqs.title
+                ),
+                format!("Point to '{primary_section}' and source [{first_src}]."),
+                vec![first_src.to_ascii_lowercase(), "evidence".into()],
+                format!("Direct trace from claim in '{primary_section}' back to [{first_src}]."),
+                "Lesson 1",
+            ),
+        };
+        questions.push(QuizQuestion {
+            number: idx,
+            kind,
+            prompt: pitch_prompt(level, &prompt),
+            expected_answer: expected,
+            key_terms: terms,
+            explanation,
+            lesson_ref: lesson.into(),
+            is_boss: false,
+        });
+        pad_idx += 1;
+    }
+}
+
+fn build_boss_question(
+    boss_num: usize,
+    genre: WorkGenre,
+    reqs: &Requirements,
+    level: &EducationLevel,
+    first_src: &str,
+) -> QuizQuestion {
+    let raw_prompt = if genre == WorkGenre::MathSet {
+        "BOSS QUESTION: Solve a fresh two-step problem (8m - 5 = 27, read as: eight m minus five equals twenty seven) and explain how you verify your answer.".to_owned()
+    } else {
+        format!(
+            "BOSS QUESTION: Without looking at the draft, state the main thesis of '{}', cite one backing piece of evidence ([{first_src}]), and name one counterargument or slip to avoid.",
+            reqs.title
+        )
+    };
+    QuizQuestion {
+        number: boss_num,
+        kind: if genre == WorkGenre::MathSet {
+            QuestionKind::NearTransfer
+        } else {
+            QuestionKind::Apply
+        },
+        prompt: pitch_prompt(level, &raw_prompt),
+        expected_answer: if genre == WorkGenre::MathSet {
+            "Add 5 to get 8m = 32, divide by 8 to get m = 4, then substitute 8(4) - 5 = 27 to verify.".into()
+        } else {
+            format!(
+                "State the core answer to '{}', support it with [{first_src}], and explicitly address the main counterargument.",
+                reqs.title
+            )
+        },
+        key_terms: if genre == WorkGenre::MathSet {
+            vec![
+                "4".into(),
+                "32".into(),
+                "substitute".into(),
+                "verify".into(),
+            ]
+        } else {
+            vec![
+                "evidence".into(),
+                "counterargument".into(),
+                first_src.to_ascii_lowercase(),
+            ]
+        },
+        explanation: if genre == WorkGenre::MathSet {
+            "Inverse operations in reverse order plus substitution verification catch sign and arithmetic slips [judgment].".into()
+        } else {
+            format!(
+                "Combines Lesson 1 (claim backed by [{first_src}]) and Lesson 2 (engaging counterarguments) [judgment]."
+            )
+        },
+        lesson_ref: "Lesson 1 and Lesson 2".into(),
+        is_boss: true,
+    }
+}
+
+type TemplateTuple = (QuestionKind, String, String, Vec<String>, String, String);
+
+fn genre_question_templates(
+    genre: WorkGenre,
+    reqs: &Requirements,
+    first_src: &str,
+    primary_section: &str,
+    secondary_section: &str,
+    is_fr: bool,
+) -> Vec<TemplateTuple> {
+    match genre {
+        WorkGenre::MathSet => math_question_templates(is_fr),
+        WorkGenre::BookReport => {
+            book_report_templates(reqs, first_src, primary_section, secondary_section)
+        }
+        _ => essay_question_templates(reqs, first_src, primary_section, secondary_section),
+    }
+}
+
+fn math_question_templates(is_fr: bool) -> Vec<TemplateTuple> {
+    let dec_half = if is_fr { "3,5" } else { "3.5" };
+    vec![
+        (
+            QuestionKind::NearTransfer,
+            "Near-transfer check 1: Solve 5t + 4 = 29, read as: five t plus four equals twenty nine.".into(),
+            "Subtract 4 to get 5t = 25, then divide by 5 to get t = 5.".into(),
+            vec!["5".into(), "25".into(), "subtract".into()],
+            "Undo addition first, then undo multiplication on both sides [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::NearTransfer,
+            "Near-transfer check 2: Solve 4y - 7 = 17, read as: four y minus seven equals seventeen.".into(),
+            "Add 7 to get 4y = 24, then divide by 4 to get y = 6.".into(),
+            vec!["6".into(), "24".into(), "add".into()],
+            "Inverse of subtraction is addition; keep both sides balanced [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::NearTransfer,
+            "Near-transfer check 3: Solve 2z - 3 = 4, read as: two z minus three equals four.".into(),
+            format!("Add 3 to get 2z = 7, then divide by 2 to get z = {dec_half}."),
+            vec![dec_half.into(), "7".into(), "divide".into()],
+            "Non-integer answers are valid when substitution checks out [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A student solves 3k + 9 = 24 by writing 3k = 33 and k = 11. What went wrong?".into(),
+            "They added 9 instead of subtracting 9 from both sides; 3k should equal 15 so k = 5.".into(),
+            vec!["subtract".into(), "15".into(), "5".into()],
+            "Use the inverse operation (subtract 9) and substitute back to catch sign errors [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A student divides only the left side of 6w = 42 by 6 and writes w = 42. What rule was broken?".into(),
+            "Both sides of an equation must be divided by 6, giving w = 7.".into(),
+            vec!["both".into(), "sides".into(), "7".into()],
+            "Balance requires applying the same operation to both sides [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Why,
+            "Why does substituting your final value back into the original equation catch mistakes better than re-reading your algebra lines?".into(),
+            "Because plugging into the original equation tests truth independently of any earlier sign slip.".into(),
+            vec!["original".into(), "sign".into(), "check".into()],
+            "Substitution checks the original statement directly [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::Apply,
+            "Near-transfer word problem: A bus pass costs 12 upfront plus 3 per ride. If you spent 30, how many rides did you take?".into(),
+            "3r + 12 = 30 -> 3r = 18 -> r = 6 rides.".into(),
+            vec!["6".into(), "18".into(), "rides".into()],
+            "Translate fixed cost + rate * quantity = total, then isolate the variable [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::NearTransfer,
+            "Near-transfer check 4: Solve 7a + 2 = 30, read as: seven a plus two equals thirty.".into(),
+            "Subtract 2 to get 7a = 28, divide by 7 to get a = 4.".into(),
+            vec!["4".into(), "28".into()],
+            "Undo +2 first, then divide by 7 [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::NearTransfer,
+            "Near-transfer check 5: Solve 9b - 6 = 21, read as: nine b minus six equals twenty one.".into(),
+            "Add 6 to get 9b = 27, divide by 9 to get b = 3.".into(),
+            vec!["3".into(), "27".into()],
+            "Add 6 to both sides, then divide by 9 [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Recall,
+            "What does 'inverse operation' mean when solving linear equations?".into(),
+            "An operation that undoes another (addition undoes subtraction; division undoes multiplication).".into(),
+            vec!["undo".into(), "addition".into(), "division".into()],
+            "Inverse pairs strip away operations wrapping the variable [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+    ]
+}
+
+fn book_report_templates(
+    reqs: &Requirements,
+    first_src: &str,
+    primary_section: &str,
+    secondary_section: &str,
+) -> Vec<TemplateTuple> {
+    vec![
+        (
+            QuestionKind::Recall,
+            format!("What is the difference between plot summary and thematic analysis in '{}'?", reqs.title),
+            "Plot summary retells what happened; thematic analysis explains why a passage matters and what it reveals.".into(),
+            vec!["plot".into(), "theme".into(), "analysis".into()],
+            format!("Anchored to [{first_src}] and Lesson 1 [judgment]."),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A paragraph drops a 4-line quote from the novel and immediately moves to the next topic. What is missing?".into(),
+            "An explanation (warrant) linking the quote to the book's central theme.".into(),
+            vec!["explain".into(), "theme".into(), "warrant".into()],
+            "Quotes do not speak for themselves; interpret how they prove your claim [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Apply,
+            format!("Pick one turning point discussed in '{primary_section}'. How does it change the main character?"),
+            "It forces the character to make a choice that illustrates the central theme.".into(),
+            vec!["character".into(), "choice".into(), "theme".into()],
+            format!("Connects '{primary_section}' back to textual evidence [{first_src}]."),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Why,
+            format!("Why is '{secondary_section}' stronger when it considers an alternate reading of the character's motives?"),
+            "Considering another reading shows nuance and proves your interpretation fits the text better.".into(),
+            vec!["reading".into(), "evidence".into(), "text".into()],
+            "Addressing alternate readings strengthens literary arguments [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A book report claims a character 'always acted bravely' without checking earlier chapters. How do you fix it?".into(),
+            "Qualify the claim and cite both earlier hesitation and later change from the text.".into(),
+            vec!["qualify".into(), "cite".into(), "chapter".into()],
+            "Absolute claims break quickly against counter-evidence in the text [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::Recall,
+            "Why should every direct quote from the book include a page, chapter, or source tag?".into(),
+            "So any reader can verify the exact passage in the source text.".into(),
+            vec!["verify".into(), "passage".into(), "source".into()],
+            "Verifiable citations protect accuracy [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+    ]
+}
+
+fn essay_question_templates(
+    reqs: &Requirements,
+    first_src: &str,
+    primary_section: &str,
+    secondary_section: &str,
+) -> Vec<TemplateTuple> {
+    vec![
+        (
+            QuestionKind::Recall,
+            format!("What are the three parts of an evidence-backed body paragraph in '{}'?", reqs.title),
+            "A clear claim, cited evidence, and a warrant explaining how the evidence proves the claim.".into(),
+            vec!["claim".into(), "evidence".into(), "warrant".into()],
+            "Claim-evidence-warrant structure anchors every paragraph to the thesis [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A paragraph quotes a fact from [S1] and ends without explaining how it connects to the thesis. What is missing?".into(),
+            "A warrant sentence linking the evidence back to the main argument.".into(),
+            vec!["warrant".into(), "link".into(), "thesis".into()],
+            "Evidence requires explanation to earn rubric credit [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Why,
+            "Why does a strong draft state the best counterargument fairly before answering it?".into(),
+            "Fairly engaging a serious objection proves the thesis withstands scrutiny rather than attacking a straw man.".into(),
+            vec!["objection".into(), "fair".into(), "evidence".into()],
+            "Steel-manning counterarguments improves credibility [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::Apply,
+            format!("If a classmate challenges your claim in '{primary_section}', what specific evidence from [{first_src}] would you point to first?"),
+            format!("Cite the concrete data or passage stored in [{first_src}] and explain why it backs '{primary_section}'."),
+            vec![first_src.to_ascii_lowercase(), "evidence".into()],
+            format!("Direct evidence trace to [{first_src}]."),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::SpotTheSlip,
+            "Spot the slip: A student replaces a cited date during final copy-editing without checking the source. Why is that risky?".into(),
+            "Copy-editing must never change dates, numbers, quotes, or citations without verifying the source.".into(),
+            vec!["date".into(), "source".into(), "verify".into()],
+            "Stage 8 Polish enforces a diff guard specifically to prevent silent factual drift [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::Why,
+            format!("How does '{secondary_section}' build on '{primary_section}' instead of repeating it?"),
+            "It advances the argument with a distinct reason, evidence, or counterargument response.".into(),
+            vec!["distinct".into(), "argument".into(), "evidence".into()],
+            "Each section should advance the thesis rather than repeat earlier paragraphs [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+        (
+            QuestionKind::Apply,
+            "Rewrite this weak opener into a sharp claim: 'In today's fast-paced world, it is important to note that this topic has many sides.'".into(),
+            "Cut the stock throat-clearing and state your exact claim plus primary reason in one concrete sentence.".into(),
+            vec!["claim".into(), "concrete".into(), "direct".into()],
+            "Cutting stock phrases clarifies the thesis immediately [judgment].".into(),
+            "Lesson 1".into(),
+        ),
+        (
+            QuestionKind::Recall,
+            "What does a rubric rating inside homeworky mean, and what does it NOT mean?".into(),
+            "It ranks drafts and highlights gaps to fix; it is never a predicted grade.".into(),
+            vec!["rank".into(), "not".into(), "grade".into()],
+            "Product invariant: rubric ratings guide revision only, never predict grades [judgment].".into(),
+            "Lesson 2".into(),
+        ),
+    ]
+}
+
+fn pitch_prompt(level: &EducationLevel, raw: &str) -> String {
+    match level {
+        EducationLevel::Grade(0..=3) => format!("Quick question: {raw}"),
+        EducationLevel::Masters | EducationLevel::Phd => format!("Seminar check: {raw}"),
+        _ => raw.to_owned(),
+    }
+}
+
+fn extract_keywords(text: &str) -> Vec<String> {
+    let stopwords = [
+        "the", "and", "for", "with", "that", "this", "from", "into", "your", "have", "about",
+        "what", "does", "using", "write", "explain",
+    ];
+    let mut out = Vec::new();
+    for tok in text.split(|c: char| !c.is_alphanumeric()) {
+        let lower = tok.to_ascii_lowercase();
+        if lower.len() >= 4 && !stopwords.contains(&lower.as_str()) && !out.contains(&lower) {
+            out.push(lower);
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    if out.is_empty() {
+        out.push("evidence".into());
+    }
+    out
+}
+
+/// Renders a study-sheet Markdown view of [`QuizBank`] with click-to-show answers.
+///
+/// Never gates answers; every question includes `<details><summary>Show answer</summary>`.
+#[must_use]
+pub fn render_quiz_sheet(bank: &QuizBank, level: &EducationLevel) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(out, "# Quiz Me: {}", bank.title);
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "_Opt-in study sheet ({} questions, level: {}, tone: {}). Skip any question you want._",
+        bank.questions.len(),
+        bank.level,
+        bank.tone
+    );
+    let _ = writeln!(out);
+
+    let card = render_local_meme_card(
+        bank.tone,
+        level,
+        "Optional practice round. Answers open any time.",
+    );
+    if !card.is_empty() {
+        let _ = writeln!(out, "```text");
+        let _ = writeln!(out, "{card}");
+        let _ = writeln!(out, "```");
+        let _ = writeln!(out);
+    }
+
+    for q in &bank.questions {
+        let tag = if q.is_boss {
+            format!("[BOSS / {}]", q.kind.as_str())
+        } else {
+            format!("[{}]", q.kind.as_str())
+        };
+        let _ = writeln!(out, "{}. {} {}", q.number, tag, q.prompt);
+        let _ = writeln!(
+            out,
+            "   <details><summary>Show answer</summary><strong>Answer:</strong> {} - {} (See Quick lessons: {})</details>",
+            q.expected_answer, q.explanation, q.lesson_ref
+        );
+        let _ = writeln!(out);
+    }
+    out
+}
+
+/// Deterministically evaluates a user's free-text response against a [`QuizQuestion`].
+#[must_use]
+pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
+    let trimmed = response.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("skip") || trimmed == "s" {
+        return AnswerGrade::Skipped;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if question.key_terms.is_empty() {
+        return AnswerGrade::Correct;
+    }
+    let hits = question
+        .key_terms
+        .iter()
+        .filter(|kw| lower.contains(kw.as_str()))
+        .count();
+    let total = question.key_terms.len();
+    if hits * 2 >= total || hits >= 2 {
+        AnswerGrade::Correct
+    } else if hits >= 1 {
+        AnswerGrade::Partial
+    } else {
+        AnswerGrade::Incorrect
+    }
+}
+
+/// Runs an interactive one-question-at-a-time quiz session over `stdin`/`stdout`.
+///
+/// Users can type `skip` to skip any question or `stop`/`quit` to end at any point.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if writing to `stdout` fails.
+pub fn run_interactive_quiz<R: BufRead, W: Write>(
+    bank: &QuizBank,
+    level: &EducationLevel,
+    limit: Option<usize>,
+    stdin: &mut R,
+    stdout: &mut W,
+) -> Result<QuizSessionSummary, io::Error> {
+    writeln!(
+        stdout,
+        "Quiz me: {} ({} questions, tone: {}). Type 'skip' to skip or 'stop' to finish early.",
+        bank.title,
+        bank.questions.len(),
+        bank.tone
+    )?;
+    let card = render_local_meme_card(bank.tone, level, "Ready? Skip or stop any time.");
+    if !card.is_empty() {
+        writeln!(stdout, "{card}")?;
+    }
+
+    let max_q = limit
+        .unwrap_or(bank.questions.len())
+        .min(bank.questions.len());
+    let mut attempts = Vec::new();
+    let mut combo = 0usize;
+    let mut correct = 0usize;
+    let mut partial = 0usize;
+    let mut skipped = 0usize;
+    let mut review_lessons = Vec::new();
+
+    for q in bank.questions.iter().take(max_q) {
+        writeln!(stdout)?;
+        writeln!(stdout, "Q{} [{}]: {}", q.number, q.kind.as_str(), q.prompt)?;
+        write!(stdout, "> ")?;
+        stdout.flush()?;
+
+        let mut line = String::new();
+        let read = stdin.read_line(&mut line)?;
+        if read == 0 {
+            break;
+        }
+        let ans = line.trim();
+        if ans.eq_ignore_ascii_case("stop") || ans.eq_ignore_ascii_case("quit") {
+            writeln!(stdout, "Stopping quiz early. Here is your summary:")?;
+            break;
+        }
+
+        let grade = grade_response(q, ans);
+        record_interactive_grade(
+            grade,
+            q,
+            bank.tone,
+            level,
+            &mut combo,
+            &mut correct,
+            &mut partial,
+            &mut skipped,
+            &mut review_lessons,
+            stdout,
+        )?;
+        writeln!(stdout, "  Model answer: {}", q.expected_answer)?;
+        writeln!(stdout, "  Why: {}", q.explanation)?;
+
+        attempts.push(QuizAttempt {
+            number: q.number,
+            kind: q.kind,
+            grade,
+            lesson_ref: q.lesson_ref.clone(),
+        });
+    }
+
+    let summary = QuizSessionSummary {
+        job_id: bank.job_id.clone(),
+        tone: bank.tone,
+        attempted: attempts.len(),
+        correct,
+        partial,
+        skipped,
+        review_lessons,
+        attempts,
+    };
+
+    writeln!(stdout)?;
+    writeln!(
+        stdout,
+        "Quiz summary: {}/{} full credit, {} partial, {} skipped.",
+        summary.correct, summary.attempted, summary.partial, summary.skipped
+    )?;
+    if !summary.review_lessons.is_empty() {
+        writeln!(
+            stdout,
+            "Quick lessons to revisit: {}",
+            summary.review_lessons.join(", ")
+        )?;
+    }
+
+    Ok(summary)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_interactive_grade<W: Write>(
+    grade: AnswerGrade,
+    q: &QuizQuestion,
+    tone: FunTone,
+    level: &EducationLevel,
+    combo: &mut usize,
+    correct: &mut usize,
+    partial: &mut usize,
+    skipped: &mut usize,
+    review_lessons: &mut Vec<String>,
+    stdout: &mut W,
+) -> Result<(), io::Error> {
+    match grade {
+        AnswerGrade::Correct => {
+            *combo += 1;
+            *correct += 1;
+            writeln!(
+                stdout,
+                "{}",
+                quiz_feedback_line(tone, level, true, *combo, q.is_boss)
+            )?;
+        }
+        AnswerGrade::Partial => {
+            *partial += 1;
+            writeln!(
+                stdout,
+                "Partial credit -- you caught part of it! {}",
+                quiz_feedback_line(tone, level, false, 0, q.is_boss)
+            )?;
+            if !review_lessons.contains(&q.lesson_ref) {
+                review_lessons.push(q.lesson_ref.clone());
+            }
+        }
+        AnswerGrade::Incorrect => {
+            *combo = 0;
+            writeln!(
+                stdout,
+                "{}",
+                quiz_feedback_line(tone, level, false, 0, q.is_boss)
+            )?;
+            if !review_lessons.contains(&q.lesson_ref) {
+                review_lessons.push(q.lesson_ref.clone());
+            }
+        }
+        AnswerGrade::Skipped => {
+            *combo = 0;
+            *skipped += 1;
+            writeln!(stdout, "Skipped. No penalty.")?;
+        }
+    }
+    Ok(())
+}
+
+/// Saves optional quiz session results strictly inside `work/<job-id>/quiz-session.json`.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if writing fails.
+pub fn save_quiz_session(
+    layout: &JobLayout,
+    summary: &QuizSessionSummary,
+) -> Result<PathBuf, io::Error> {
+    let path = layout.work_dir().join("quiz-session.json");
+    fs::write(&path, summary.to_json().to_pretty_string())?;
+    Ok(path)
+}
+
+/// Helper formatting error details cleanly for quiz operations.
+#[derive(Debug)]
+pub struct QuizError(pub String);
+
+impl fmt::Display for QuizError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for QuizError {}

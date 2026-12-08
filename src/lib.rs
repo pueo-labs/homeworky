@@ -6,7 +6,9 @@
 use std::fmt;
 
 pub mod cli;
+pub mod deliver;
 pub mod drafting;
+pub mod fun;
 pub mod helpers;
 pub mod http;
 pub mod intake;
@@ -15,11 +17,14 @@ pub mod paths;
 pub mod planner;
 pub mod profile;
 pub mod qa;
+pub mod quiz;
+pub mod read_aloud;
 pub mod retention;
 pub mod retonr;
 pub mod routes;
 pub mod schema;
 pub mod sources;
+pub mod study_guide;
 
 /// One step of the pipeline, in execution order.
 ///
