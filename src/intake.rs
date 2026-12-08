@@ -16,7 +16,10 @@ use crate::helpers::{
     extract_numbered_tasks, parse_rubric_table,
 };
 use crate::json::JsonValue;
-use crate::paths::{DataDir, JobLayout, PathError};
+use crate::paths::{DataDir, JobLayout, PathError, write_atomic};
+
+/// Maximum single intake file size accepted into `brief/` (16 MiB).
+const MAX_INTAKE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileError};
 use crate::retention::{JobMeta, RetentionError, now_epoch_secs};
 use crate::schema::{
@@ -323,13 +326,16 @@ pub fn run_intake(
     let (brief, requirements, profile_bind) =
         build_brief_and_requirements(profile, request, &ingested);
 
+    // Deterministically validate the generated requirements before committing to disk.
+    let _ = Requirements::from_json_str(&requirements.to_json_string())?;
+
     let questions_file = QuestionsFile {
         schema_version: SCHEMA_VERSION,
         job_id: request.job_id.clone(),
         questions: brief.open_gaps.clone(),
     };
 
-    fs::write(layout.framing_brief_path(), brief.to_markdown())?;
+    write_atomic(&layout.framing_brief_path(), brief.to_markdown().as_bytes())?;
     requirements.write_to_file(&layout.requirements_path())?;
     profile_bind.write_to_job(&layout)?;
     questions_file.write_to_file(&layout.questions_path())?;
@@ -349,6 +355,27 @@ struct IngestedSources {
     link_notes: Vec<String>,
 }
 
+fn verify_regular_bounded_file(path: &Path) -> Result<(), IntakeError> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(IntakeError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("intake source '{}' is not a regular file", path.display()),
+        )));
+    }
+    if meta.len() > MAX_INTAKE_FILE_BYTES {
+        return Err(IntakeError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "intake source '{}' exceeds maximum size of {} bytes",
+                path.display(),
+                MAX_INTAKE_FILE_BYTES
+            ),
+        )));
+    }
+    Ok(())
+}
+
 fn ingest_sources(
     layout: &JobLayout,
     sources: &[IntakeSource],
@@ -362,10 +389,11 @@ fn ingest_sources(
     for (idx, src) in sources.iter().enumerate() {
         match src {
             IntakeSource::TextFile(path) => {
+                verify_regular_bounded_file(path)?;
                 let content = fs::read_to_string(path)?;
                 text_index += 1;
                 let file_name = format!("source-{text_index:02}.txt");
-                fs::write(layout.brief_dir().join(&file_name), &content)?;
+                write_atomic(&layout.brief_dir().join(&file_name), content.as_bytes())?;
                 append_source_text(&mut combined_text, &content);
                 manifest_items.push(JsonValue::Object(vec![
                     ("kind".into(), JsonValue::string("text_file")),
@@ -380,7 +408,7 @@ fn ingest_sources(
             IntakeSource::PastedText { label, content } => {
                 text_index += 1;
                 let file_name = format!("source-{text_index:02}.txt");
-                fs::write(layout.brief_dir().join(&file_name), content)?;
+                write_atomic(&layout.brief_dir().join(&file_name), content.as_bytes())?;
                 append_source_text(&mut combined_text, content);
                 manifest_items.push(JsonValue::Object(vec![
                     ("kind".into(), JsonValue::string("pasted_text")),
@@ -390,14 +418,13 @@ fn ingest_sources(
                 ]));
             }
             IntakeSource::UnreadFile { path, kind } => {
+                verify_regular_bounded_file(path)?;
                 let orig_name = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("attachment");
                 let safe_name = sanitize_attachment_name(idx + 1, orig_name);
-                if path.exists() {
-                    fs::copy(path, layout.brief_dir().join(&safe_name))?;
-                }
+                fs::copy(path, layout.brief_dir().join(&safe_name))?;
                 let orig_display = path.to_string_lossy().into_owned();
                 unread_notes.push((safe_name.clone(), *kind, orig_display.clone()));
                 manifest_items.push(JsonValue::Object(vec![
@@ -422,9 +449,9 @@ fn ingest_sources(
         ("schema_version".into(), JsonValue::u64(SCHEMA_VERSION)),
         ("sources".into(), JsonValue::Array(manifest_items)),
     ]);
-    fs::write(
-        layout.brief_dir().join("sources-manifest.json"),
-        manifest.to_pretty_string(),
+    write_atomic(
+        &layout.brief_dir().join("sources-manifest.json"),
+        manifest.to_pretty_string().as_bytes(),
     )?;
 
     Ok(IngestedSources {
@@ -892,9 +919,16 @@ fn sanitize_attachment_name(index: usize, raw: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_start_matches('.');
     if trimmed.is_empty() {
-        format!("attachment-{index:02}.bin")
-    } else {
-        format!("attachment-{index:02}-{trimmed}")
+        return format!("attachment-{index:02}.bin");
+    }
+    let (stem, ext) = match trimmed.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.len() <= 16 => (s, Some(e)),
+        _ => (trimmed, None),
+    };
+    let short_stem: String = stem.chars().take(120).collect();
+    match ext {
+        Some(e) => format!("attachment-{index:02}-{short_stem}.{e}"),
+        None => format!("attachment-{index:02}-{short_stem}"),
     }
 }
 

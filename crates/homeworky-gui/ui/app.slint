@@ -484,6 +484,8 @@ export component MainWindow inherits Window {
                                 background: guide-slice == sidx ? accent : bg-card;
                                 border-width: 1px;
                                 border-color: guide-slice == sidx ? accent : border-subtle;
+                                accessible-role: button;
+                                accessible-label: sl;
                                 TouchArea {
                                     clicked => {
                                         guide-slice = sidx;
@@ -586,6 +588,8 @@ export component MainWindow inherits Window {
                                 background: tone-mode == tidx ? accent : bg-card;
                                 border-width: 1px;
                                 border-color: tone-mode == tidx ? accent : border-subtle;
+                                accessible-role: button;
+                                accessible-label: "Quiz tone " + tn;
                                 TouchArea {
                                     clicked => {
                                         tone-mode = tidx;
@@ -614,54 +618,58 @@ export component MainWindow inherits Window {
                         border-width: 1px;
                         border-color: border-subtle;
 
-                        VerticalLayout {
-                            padding: 18px;
-                            spacing: 14px;
-                            alignment: start;
+                        ScrollView {
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+                                alignment: start;
 
-                            if quiz-card != "" : Rectangle {
-                                height: 76px;
-                                border-radius: 8px;
-                                background: bg-pill;
-                                border-width: 1px;
-                                border-color: accent;
-                                VerticalLayout {
-                                    padding: 12px;
-                                    alignment: center;
-                                    Text {
-                                        text: quiz-card;
-                                        color: accent;
-                                        font-family: "Consolas";
-                                        font-size: 12px;
+                                if quiz-card != "" : Rectangle {
+                                    height: 76px;
+                                    border-radius: 8px;
+                                    background: bg-pill;
+                                    border-width: 1px;
+                                    border-color: accent;
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        alignment: center;
+                                        Text {
+                                            text: quiz-card;
+                                            color: accent;
+                                            font-family: "Consolas";
+                                            font-size: 12px;
+                                        }
                                     }
                                 }
-                            }
 
-                            Text {
-                                text: quiz-prompt;
-                                color: fg-primary;
-                                font-size: 16px;
-                                font-weight: 600;
-                                wrap: word-wrap;
-                            }
+                                Text {
+                                    text: quiz-prompt;
+                                    color: fg-primary;
+                                    font-size: 16px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
 
-                            Rectangle {
-                                height: 42px;
-                                border-radius: 8px;
-                                background: bg-root;
-                                border-width: 1px;
-                                border-color: border-subtle;
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    TextInput {
-                                        text <=> quiz-user-input;
-                                        color: fg-primary;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
+                                Rectangle {
+                                    height: 42px;
+                                    border-radius: 8px;
+                                    background: bg-root;
+                                    border-width: 1px;
+                                    border-color: border-subtle;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        TextInput {
+                                            text <=> quiz-user-input;
+                                            color: fg-primary;
+                                            font-size: 13px;
+                                            vertical-alignment: center;
+                                            accessible-role: text-input;
+                                            accessible-label: "Quiz answer input";
+                                            accepted => { root.check-quiz-answer(quiz-user-input); }
+                                        }
                                     }
                                 }
-                            }
 
                             HorizontalLayout {
                                 spacing: 10px;
@@ -763,6 +771,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        }
                     }
                 }
 
@@ -789,19 +798,26 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 spacing: 4px;
                                 Text { text: "Job ID"; color: fg-secondary; font-size: 12px; }
-                                LineEdit { text <=> intake-job-id; }
+                                LineEdit {
+                                    text <=> intake-job-id;
+                                    accessible-label: "Job identifier";
+                                }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 spacing: 4px;
                                 Text { text: "Profile ID"; color: fg-secondary; font-size: 12px; }
-                                LineEdit { text <=> intake-profile-id; }
+                                LineEdit {
+                                    text <=> intake-profile-id;
+                                    accessible-label: "Profile identifier";
+                                }
                             }
                         }
                         Text { text: "Assignment Prompt / Brief Text"; color: fg-secondary; font-size: 12px; }
                         TextEdit {
                             vertical-stretch: 1;
                             text <=> intake-prompt;
+                            accessible-label: "Assignment prompt or brief text";
                         }
                         HorizontalLayout {
                             alignment: end;
@@ -827,7 +843,6 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 16px;
                             spacing: 12px;
-                            alignment: start;
                             Text {
                                 text: "LOCAL-FIRST ROUTE INVENTORY (Read-Only Probe)";
                                 color: accent;
@@ -836,12 +851,18 @@ export component MainWindow inherits Window {
                                 letter-spacing: 0.8px;
                             }
                             Rectangle { height: 1px; background: border-subtle; }
-                            Text {
-                                text: routes-text;
-                                color: fg-primary;
-                                font-family: "Consolas";
-                                font-size: 12px;
-                                wrap: word-wrap;
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    alignment: start;
+                                    Text {
+                                        text: routes-text;
+                                        color: fg-primary;
+                                        font-family: "Consolas";
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
                         }
                     }
@@ -875,8 +896,17 @@ export component MainWindow inherits Window {
                                 font-size: 12px;
                                 wrap: word-wrap;
                             }
-                            AboutSlint {
-                                preferred-height: 110px;
+                            Rectangle {
+                                border-radius: 8px;
+                                background: #f8fafc;
+                                border-width: 1px;
+                                border-color: border-subtle;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    AboutSlint {
+                                        preferred-height: 110px;
+                                    }
+                                }
                             }
                         }
                     }

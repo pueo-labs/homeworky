@@ -29,8 +29,11 @@ The [agent-plugin note](2026-12-06-agent-plugins.md) also uses `[P]` (primary do
 | [Agent plugins, local routes, refusals, and GUI toolkit](2026-12-06-agent-plugins.md) | Agent Plugins 1.0, MCP 2026-07-28, local loopback path, vendor policy quotes, and a Slint-vs-iced comparison. |
 | [Provider rules and refusals](2026-12-06-provider-rules.md) | Hosted usage-policy pointers, and a short factual note on EU AI Act Article 50(2) as a provider-side marking duty. |
 | [Tutoring and Quick lessons](2026-12-06-tutoring-quick-lessons.md) | How expert tutors use a short session, and what that means for a focused key-concept dump. The later design, including Quiz me, is in [docs/design/quick-lessons.md](../design/quick-lessons.md). |
+| [Adapter conformance](adapter-conformance.md) | Wave 2 measured CLI flags, JSON envelopes, and `retonr 0.1.0` conformance against installed binaries. |
+| [Multi-model survey](multi-model-survey.md) | Wave 8 survey of multi-model drafting and blind-evaluation tooling prior to novelty claims. |
+| [GUI spike](gui-spike.md) | Wave 10 evaluation of Slint 1.19.1 vs iced 0.14.0 (accessibility, binary footprint, system fonts, license). |
 
 
-## What is not covered
+## Measured verification
 
-No model was called and no vendor CLI was run for these notes. Every CLI flag below comes from vendor documentation, not from an installed binary on this machine. Wave 2 in the [roadmap](../../ROADMAP.md) turns each one into a conformance test against the real binary.
+The dated notes from 2026-12-05 and 2026-12-06 were compiled from primary documentation before model calls ran. Wave 2 verified installed binaries in [adapter-conformance.md](adapter-conformance.md), Wave 8 ran live local `$0` multi-family blind evaluation in [../eval/wave8-local-eval.md](../eval/wave8-local-eval.md), and Wave 10 verified the native Slint GUI in [gui-spike.md](gui-spike.md).

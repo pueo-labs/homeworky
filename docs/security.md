@@ -1,0 +1,57 @@
+# Security and Privacy Architecture
+
+This document summarizes the concrete security, privacy, and trust-boundary controls enforced in the `homeworky` workspace. Binding project invariants live in [AGENTS.md](../AGENTS.md) and [non-goals.md](non-goals.md).
+
+## 1. Local-First Network and Loopback Controls
+
+- **Zero telemetry and zero phone-home**: `homeworky` makes no analytics, update-check, crash-report, or background network calls.
+- **Strict loopback HTTP client (`src/http.rs`)**:
+  - Accepts only `http://127.0.0.1`, `http://localhost`, and `http://[::1]`.
+  - Resolves target hostnames and verifies `addr.ip().is_loopback()` before connecting (DNS-rebinding defense).
+  - Rejects URL authority credentials (`user:pass@`), redacts any userinfo before formatting error strings, and rejects control characters, whitespace, `?`, `#`, `\`, or `..` segments in `base_path` (prevents CRLF HTTP request smuggling).
+  - Enforces a 16 MiB response cap (`MAX_RESPONSE_BYTES`), checked integer addition on `Content-Length` and chunk sizes, strict rejection of conflicting `Content-Length` + `Transfer-Encoding` headers, and a total wall-clock request deadline (anti-Slowloris).
+  - Never follows HTTP redirects.
+- **MCP Streamable HTTP hardening (`crates/homeworky-mcp`)**:
+  - Refuses non-loopback bind addresses (`!addr.ip().is_loopback()`).
+  - Enforces loopback `Host` allowlist (`localhost`, `127.0.0.1`, `::1`) and `Origin` header validation (HTTP `403 Forbidden` on cross-origin browser requests).
+  - Caps request prompt size (`1 MiB`), `versions` (`1..=5`), and `max_loops` (`0..=10`), and serializes concurrent mutations per `job_id`.
+  - Advertises neither `sampling` nor `roots` capabilities and keeps all diagnostics strictly on `stderr`.
+
+## 2. Filesystem, Symlink, and Retention Boundaries
+
+- **Identifier validation (`src/paths.rs`)**: `validate_id` restricts job and profile IDs to `[A-Za-z0-9_-]{1,64}`, rejects leading `.` and `-`, rejects separators and non-ASCII, and rejects Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`) case-insensitively on all platforms.
+- **Atomic and user-private writes (`src/paths.rs`, `src/profile.rs`, `src/retention.rs`)**:
+  - State, schema, draft, and output files are written via sibling temporary files + `sync_all` + rename (`write_atomic`) to prevent crash truncation.
+  - Local profiles (`profiles/<id>.json`) and `config.json` use `0o600` file permissions and `0o700` on `profiles/` on Unix.
+- **`output/` and `profiles/` protection (`src/paths.rs`, `src/retention.rs`)**:
+  - `DataDir::with_output_root` resolves relative paths against CWD, canonicalizes the deepest existing ancestor, and compares case-insensitively on Windows to block any `output/` overlapping `work/`.
+  - `homeworky prune` is dry-run by default and deletes only under `--apply`.
+  - `validate_prunable_target` rejects `work/` if `work/` itself is a symlink, rejects any symlink job folder, rejects any canonical overlap with `output/` or `profiles/`, and rejects any nested symlink inside a candidate job directory.
+
+## 3. Credentials, Subprocesses, and Spend Caps
+
+- **Zero credential harvesting (`src/routes.rs`)**: `homeworky` never reads, copies, stores, proxies, or forwards subscription login tokens or session cookies. API keys are checked for presence in the environment only and are never written to `work/`, `output/`, logs, or `receipt.json`.
+- **Subprocess isolation (`src/routes.rs`, `src/retonr.rs`, `src/sources.rs`, `src/deliver.rs`, `src/read_aloud.rs`)**:
+  - `strip_api_key_env` removes metered API key environment variables (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `GROK_API_KEY`, `COHERE_API_KEY`, `MISTRAL_API_KEY`, `AZURE_OPENAI_API_KEY`, `HF_TOKEN`) from child processes (`codex`, `claude`, `gemini`, `grok`, `retonr`, `pandoc`, `nemalo`, and OS TTS helpers).
+  - Official CLI harnesses receive untrusted prompts strictly via `stdin` (never argv), validate model identifiers (`is_safe_model_id`), apply least-privilege read-only/tool-disabled flags (`codex --ephemeral --sandbox read-only`, `claude --tools "" --no-session-persistence`, `gemini --approval-mode plan`, `grok --tools "" --disable-web-search`), and pass documented telemetry opt-outs (`DISABLE_TELEMETRY=1`).
+  - `pandoc` `.docx` export runs strictly with `--sandbox --from=markdown-raw_html --output=<path> -- <markdown_path>` to prevent SSRF and arbitrary local file inclusion via Markdown image tags.
+  - Local OS TTS (`speak_local`) uses `--` option terminators on macOS `say` / Linux `spd-say`, pipes text via `stdin` on Windows PowerShell SAPI (`-NoProfile -NonInteractive`), and strips NUL/control characters.
+  - `nemalo` lookups pass `--root=<path>`, `--query=<query>`, `--asset=<asset_id>` and validate `asset_id` before invoking `content read`.
+  - `find_in_path` skips empty `PATH` segments (no CWD hijack) and checks Unix executable permission bits.
+- **Spend caps and terminal refusals (`src/planner.rs`, `src/deliver.rs`)**:
+  - Hosted APIs and subscription CLIs stay disabled until explicit per-route opt-in (`homeworky routes enable <route> --accept-policy`).
+  - Metered routes require both `paid_cap_per_run_cents` and `paid_cap_per_week_cents` plus positive known pricing (`pricing_cents_per_1k_tokens > 0`). Weekly spend aggregates across all `work/*/ledger.jsonl` files in the trailing 7-day window.
+  - Policy refusals are terminal logged end states in `ledger.jsonl` and `receipt.json` (`auto_rerouted: false`); subsequent `resume` or `retune` calls halt cleanly rather than silently rerouting.
+
+## 4. Untrusted Input, Prompt Injection, and Output Integrity
+
+- **Untrusted data boundaries**:
+  - Untrusted assignment text, section titles, and source excerpts are kept out of system instructions and delimited as data.
+  - `ProvidedReading` records store only sanitized file basenames in `url_or_citation` (never leaking local user home paths into model prompts), and Fill mode `original.txt` copies only regular `source-*.txt` files (never `sources-manifest.json`).
+  - HTML-escaping is applied to untrusted fields interpolated inside `<details><summary>Show answer</summary>...</details>` blocks in `study-guide.md` and `quiz` sheets.
+  - Terminal stdout output strips ANSI/OSC control characters from untrusted intake/quiz/read-aloud strings.
+- **Deterministic guards**:
+  - Stage 8 Polish diff guard (`verify_polish_diff_guard`) rejects empty outputs, altered/swapped/duplicated numeric facts (including negative signs and `[S10+]` multi-digit citation separation), altered direct quotes (ASCII, curly, guillemets), and altered `[S<n>]` citation counts.
+  - Stage 7 QA fix rewrites strip unknown citations through `filter_citations_to_known_sources` before saving.
+  - Video platform scraping (`refuse_video_scrape`) is unconditionally refused.
+  - Memory safety: `#![forbid(unsafe_code)]` across `homeworky`, `homeworky-mcp`, and `homeworky-tui` (`deny` in `homeworky-gui` due to Slint's generated `ItemTreeVTable_static!` macro).

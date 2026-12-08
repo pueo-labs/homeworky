@@ -68,7 +68,12 @@ pub fn render_local_meme_card(tone: FunTone, level: &EducationLevel, caption: &s
     if tone == FunTone::Plain {
         return String::new();
     }
-    let clean = caption.trim();
+    let clean_owned: String = caption
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(60)
+        .collect();
     let header = match (tone, level) {
         (FunTone::Chill, EducationLevel::Grade(0..=3)) => "[ BUDDY CARD ]",
         (FunTone::Chill, EducationLevel::Masters | EducationLevel::Phd) => "[ MARGINALIA ]",
@@ -77,9 +82,13 @@ pub fn render_local_meme_card(tone: FunTone, level: &EducationLevel, caption: &s
         (FunTone::Unhinged, _) => "[ CHAOS BONUS ROUND ]",
         (FunTone::Plain, _) => "",
     };
-    let width = clean.len().clamp(24, 60);
+    let cap_chars = clean_owned.chars().count();
+    let hdr_chars = header.chars().count();
+    let width = cap_chars.max(hdr_chars).clamp(24, 60);
+    let hdr_pad = " ".repeat(width.saturating_sub(hdr_chars));
+    let cap_pad = " ".repeat(width.saturating_sub(cap_chars));
     let border = "+".to_owned() + &"-".repeat(width + 2) + "+";
-    format!("{border}\n| {header:<width$} |\n| {clean:<width$} |\n{border}")
+    format!("{border}\n| {header}{hdr_pad} |\n| {clean_owned}{cap_pad} |\n{border}")
 }
 
 /// Returns kind, level-scaled feedback for a quiz answer, roasting the mistake (never the person).

@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Maximum response body size accepted from a loopback HTTP endpoint (16 MiB).
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -35,8 +35,9 @@ impl LoopbackEndpoint {
     pub fn parse(raw: &str) -> Result<Self, HttpError> {
         let trimmed = raw.trim();
         let Some(without_scheme) = trimmed.strip_prefix("http://") else {
+            let safe = redact_url_for_error(trimmed);
             return Err(HttpError::InvalidUrl(format!(
-                "loopback endpoint must start with http:// (got '{trimmed}')"
+                "loopback endpoint must start with http:// (got '{safe}')"
             )));
         };
 
@@ -56,6 +57,7 @@ impl LoopbackEndpoint {
             return Err(HttpError::NonLoopback(host));
         }
 
+        validate_base_path(path_raw)?;
         let base_path = path_raw.trim_end_matches('/').to_owned();
         Ok(Self {
             host,
@@ -108,6 +110,9 @@ fn parse_host_port(authority: &str) -> Result<(String, u16), HttpError> {
             return Err(HttpError::InvalidUrl("unclosed IPv6 bracket".into()));
         };
         let host = &rest[..end];
+        if host != "::1" {
+            return Err(HttpError::NonLoopback(format!("[{host}]")));
+        }
         let after = &rest[end + 1..];
         let port = if after.is_empty() {
             80
@@ -136,6 +141,83 @@ fn parse_host_port(authority: &str) -> Result<(String, u16), HttpError> {
 fn is_loopback_host(host: &str) -> bool {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     bare.eq_ignore_ascii_case("localhost") || bare == "127.0.0.1" || bare == "::1"
+}
+
+/// Redacts any embedded `userinfo@` credentials before formatting a URL in error messages.
+#[must_use]
+pub fn redact_url_for_error(raw: &str) -> String {
+    let redacted = if let Some((scheme, rest)) = raw.split_once("://") {
+        let (authority, tail) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, ""),
+        };
+        if let Some((_, host_port)) = authority.rsplit_once('@') {
+            format!("{scheme}://<redacted>@{host_port}{tail}")
+        } else {
+            raw.to_owned()
+        }
+    } else {
+        raw.to_owned()
+    };
+    redacted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(160)
+        .collect()
+}
+
+fn validate_base_path(path_raw: &str) -> Result<(), HttpError> {
+    if path_raw.is_empty() {
+        return Ok(());
+    }
+    if !path_raw.starts_with('/') {
+        return Err(HttpError::InvalidUrl(
+            "loopback URL path must start with '/'".into(),
+        ));
+    }
+    if path_raw.contains('?') || path_raw.contains('#') || path_raw.contains('\\') {
+        return Err(HttpError::InvalidUrl(
+            "loopback URL base path cannot contain query, fragment, or backslash".into(),
+        ));
+    }
+    if path_raw
+        .bytes()
+        .any(|b| b <= 0x20 || b == 0x7F || !is_allowed_path_byte(b))
+    {
+        return Err(HttpError::InvalidUrl(
+            "loopback URL base path contains forbidden or control characters".into(),
+        ));
+    }
+    if path_raw.split('/').any(|seg| seg == "..") {
+        return Err(HttpError::InvalidUrl(
+            "loopback URL base path cannot contain '..' segments".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_allowed_path_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'/' | b'-'
+                | b'.'
+                | b'_'
+                | b'~'
+                | b':'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b'%'
+        )
+}
+
+fn has_header_unsafe_bytes(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x20 || b == 0x7F)
 }
 
 /// Decoded HTTP/1.1 response from a loopback server.
@@ -174,6 +256,58 @@ pub fn post_json(
     send_request(endpoint, "POST", path, Some(json_body), timeout)
 }
 
+fn inspect_response_headers(raw: &[u8], pos: usize) -> Result<(Option<usize>, bool), HttpError> {
+    let mut content_len: Option<usize> = None;
+    let mut saw_transfer_encoding = false;
+    let mut is_chunked = false;
+    if let Ok(head) = std::str::from_utf8(&raw[..pos]) {
+        for line in head.lines().skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    let len = v
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|_| HttpError::Protocol("invalid Content-Length header".into()))?;
+                    if len > MAX_RESPONSE_BYTES {
+                        return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+                    }
+                    if let Some(prev) = content_len
+                        && prev != len
+                    {
+                        return Err(HttpError::Protocol(
+                            "conflicting duplicate Content-Length headers".into(),
+                        ));
+                    }
+                    content_len = Some(len);
+                } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                    saw_transfer_encoding = true;
+                    if v.to_ascii_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    }
+                }
+            }
+        }
+    }
+    if content_len.is_some() && saw_transfer_encoding {
+        return Err(HttpError::Protocol(
+            "response cannot set both Content-Length and Transfer-Encoding".into(),
+        ));
+    }
+    let expected_total = if let Some(len) = content_len {
+        let total = pos
+            .checked_add(4)
+            .and_then(|v| v.checked_add(len))
+            .ok_or(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES))?;
+        if total > MAX_RESPONSE_BYTES {
+            return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+        }
+        Some(total)
+    } else {
+        None
+    };
+    Ok((expected_total, is_chunked))
+}
+
 fn send_request(
     endpoint: &LoopbackEndpoint,
     method: &str,
@@ -181,19 +315,26 @@ fn send_request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<HttpResponse, HttpError> {
-    if path.contains('\r') || path.contains('\n') {
+    if has_header_unsafe_bytes(path) || path.contains('?') || path.contains('#') {
         return Err(HttpError::InvalidUrl(
-            "request path contains CR/LF characters".into(),
+            "request path contains forbidden control or delimiter characters".into(),
         ));
     }
 
+    let target = endpoint.request_path(path);
+    let host_header = endpoint.host_label();
+    if has_header_unsafe_bytes(&target) || has_header_unsafe_bytes(&host_header) {
+        return Err(HttpError::InvalidUrl(
+            "computed HTTP request target or Host header contains unsafe characters".into(),
+        ));
+    }
+
+    let deadline = Instant::now() + timeout;
     let addr = endpoint.resolve_loopback_addr()?;
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 
-    let target = endpoint.request_path(path);
-    let host_header = endpoint.host_label();
     let payload = body.unwrap_or("");
     let request = if body.is_some() {
         format!(
@@ -216,6 +357,15 @@ fn send_request(
     let mut is_chunked = false;
 
     loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(HttpError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "loopback HTTP request exceeded overall timeout deadline",
+            )));
+        }
+        let _ = stream.set_read_timeout(Some(deadline.saturating_duration_since(now)));
+
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -227,30 +377,16 @@ fn send_request(
                     && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
                 {
                     header_end = Some(pos);
-                    if let Ok(head) = std::str::from_utf8(&raw[..pos]) {
-                        for line in head.lines().skip(1) {
-                            if let Some((k, v)) = line.split_once(':') {
-                                if k.trim().eq_ignore_ascii_case("content-length")
-                                    && let Ok(len) = v.trim().parse::<usize>()
-                                {
-                                    expected_total = Some(pos + 4 + len);
-                                } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
-                                    && v.to_ascii_lowercase().contains("chunked")
-                                {
-                                    is_chunked = true;
-                                }
-                            }
-                        }
-                    }
+                    let (total, chunked) = inspect_response_headers(&raw, pos)?;
+                    expected_total = total;
+                    is_chunked = chunked;
                 }
-                if let Some(total) = expected_total
-                    && raw.len() >= total
-                {
+                if expected_total.is_some_and(|total| raw.len() >= total) {
                     break;
                 }
                 if is_chunked
                     && let Some(pos) = header_end
-                    && raw[pos + 4..].ends_with(b"0\r\n\r\n")
+                    && chunked_stream_complete(&raw[pos + 4..])?
                 {
                     break;
                 }
@@ -290,17 +426,47 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
         .ok_or_else(|| HttpError::Protocol(format!("malformed status line '{status_line}'")))?;
 
     let mut is_chunked = false;
+    let mut saw_transfer_encoding = false;
+    let mut content_len: Option<usize> = None;
     for line in lines {
-        if let Some((name, val)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("transfer-encoding")
-            && val.to_ascii_lowercase().contains("chunked")
-        {
-            is_chunked = true;
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+                saw_transfer_encoding = true;
+                if val.to_ascii_lowercase().contains("chunked") {
+                    is_chunked = true;
+                }
+            } else if name.trim().eq_ignore_ascii_case("content-length") {
+                let len = val
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| HttpError::Protocol("invalid Content-Length header".into()))?;
+                if len > MAX_RESPONSE_BYTES {
+                    return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+                }
+                if let Some(prev) = content_len
+                    && prev != len
+                {
+                    return Err(HttpError::Protocol(
+                        "conflicting duplicate Content-Length headers".into(),
+                    ));
+                }
+                content_len = Some(len);
+            }
         }
+    }
+    if content_len.is_some() && saw_transfer_encoding {
+        return Err(HttpError::Protocol(
+            "response cannot set both Content-Length and Transfer-Encoding".into(),
+        ));
     }
 
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
+    } else if let Some(len) = content_len {
+        if body_bytes.len() < len {
+            return Err(HttpError::Protocol("truncated HTTP response body".into()));
+        }
+        body_bytes[..len].to_vec()
     } else {
         body_bytes.to_vec()
     };
@@ -308,6 +474,38 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
     let body = String::from_utf8(decoded)
         .map_err(|_| HttpError::Protocol("non-UTF-8 HTTP response body".into()))?;
     Ok(HttpResponse { status, body })
+}
+
+fn chunked_stream_complete(mut input: &[u8]) -> Result<bool, HttpError> {
+    let mut total: usize = 0;
+    loop {
+        let Some(crlf) = input.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(false);
+        };
+        let size_line = std::str::from_utf8(&input[..crlf])
+            .map_err(|_| HttpError::Protocol("non-UTF-8 chunk size".into()))?;
+        let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex_part, 16)
+            .map_err(|_| HttpError::Protocol(format!("invalid chunk size '{hex_part}'")))?;
+        if size > MAX_RESPONSE_BYTES || total.saturating_add(size) > MAX_RESPONSE_BYTES {
+            return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+        }
+        input = &input[crlf + 2..];
+        if size == 0 {
+            return Ok(input.starts_with(b"\r\n") || input.windows(4).any(|w| w == b"\r\n\r\n"));
+        }
+        let need = size
+            .checked_add(2)
+            .ok_or(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES))?;
+        if input.len() < need {
+            return Ok(false);
+        }
+        if &input[size..need] != b"\r\n" {
+            return Err(HttpError::Protocol("missing CRLF after chunk".into()));
+        }
+        total = total.saturating_add(size);
+        input = &input[need..];
+    }
 }
 
 fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, HttpError> {
@@ -321,21 +519,24 @@ fn decode_chunked_body(mut input: &[u8]) -> Result<Vec<u8>, HttpError> {
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(hex_part, 16)
             .map_err(|_| HttpError::Protocol(format!("invalid chunk size '{hex_part}'")))?;
+        if size > MAX_RESPONSE_BYTES || out.len().saturating_add(size) > MAX_RESPONSE_BYTES {
+            return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+        }
         input = &input[crlf + 2..];
         if size == 0 {
             break;
         }
-        if input.len() < size + 2 {
+        let need = size
+            .checked_add(2)
+            .ok_or(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES))?;
+        if input.len() < need {
             return Err(HttpError::Protocol("truncated chunk data".into()));
         }
-        if out.len().saturating_add(size) > MAX_RESPONSE_BYTES {
-            return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
-        }
         out.extend_from_slice(&input[..size]);
-        if &input[size..size + 2] != b"\r\n" {
+        if &input[size..need] != b"\r\n" {
             return Err(HttpError::Protocol("missing CRLF after chunk".into()));
         }
-        input = &input[size + 2..];
+        input = &input[need..];
     }
     Ok(out)
 }

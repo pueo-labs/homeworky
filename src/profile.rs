@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, JsonError, JsonValue};
-use crate::paths::{DataDir, JobLayout, PathError, validate_id};
+use crate::paths::{
+    DataDir, JobLayout, PathError, validate_id, write_atomic, write_private_atomic,
+};
 
 /// Current profile and profile-bind schema version.
 pub const PROFILE_SCHEMA_VERSION: u64 = 1;
@@ -418,7 +420,10 @@ impl ProfileBind {
     ///
     /// Returns [`ProfileError::Io`] on write failure.
     pub fn write_to_job(&self, job: &JobLayout) -> Result<(), ProfileError> {
-        fs::write(job.profile_bind_path(), self.to_json().to_pretty_string())?;
+        write_atomic(
+            &job.profile_bind_path(),
+            self.to_json().to_pretty_string().as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -472,7 +477,12 @@ impl ProfileStore {
     pub fn save(&self, profile: &Profile) -> Result<PathBuf, ProfileError> {
         let path = self.profile_path(&profile.id)?;
         fs::create_dir_all(&self.dir)?;
-        fs::write(&path, profile.to_json().to_pretty_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
+        }
+        write_private_atomic(&path, profile.to_json().to_pretty_string().as_bytes())?;
         Ok(path)
     }
 

@@ -7,15 +7,15 @@
 //! - Stage 8 Polish: editorial refinement guarded by a deterministic diff guard that rejects
 //!   changes to facts (numbers/dates), quoted spans, or `[S<n>]` citations.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
 
-use crate::drafting::DraftError;
+use crate::drafting::{DraftError, filter_citations_to_known_sources};
 use crate::helpers::{count_words, estimate_pages_ceil, extract_headings};
 use crate::json::JsonValue;
-use crate::paths::JobLayout;
+use crate::paths::{JobLayout, write_atomic};
 use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry};
 use crate::profile::ProfileBind;
 use crate::retention::now_epoch_secs;
@@ -334,11 +334,16 @@ pub fn extract_claims_to_verify(text: &str) -> Vec<ClaimCheck> {
     claims
 }
 
-/// Deterministic polish diff guard: rejects any polished candidate that alters, removes,
-/// or fabricates numbers/dates, direct quoted strings, or `[S<n>]` citation tags.
+/// Deterministic polish diff guard: rejects any polished candidate that is empty or
+/// alters, removes, swaps, or fabricates numbers/dates, direct quoted strings, or `[S<n>]` citation tags.
 #[must_use]
 pub fn verify_polish_diff_guard(before: &str, after: &str) -> Vec<String> {
     let mut violations = Vec::new();
+
+    if !before.trim().is_empty() && after.trim().is_empty() {
+        violations.push("polish produced empty draft".into());
+        return violations;
+    }
 
     let nums_before = extract_numeric_tokens(before);
     let nums_after = extract_numeric_tokens(after);
@@ -354,8 +359,8 @@ pub fn verify_polish_diff_guard(before: &str, after: &str) -> Vec<String> {
         violations.push("polish altered direct quoted text".into());
     }
 
-    let cites_before: BTreeSet<String> = extract_cited_source_ids(before).into_iter().collect();
-    let cites_after: BTreeSet<String> = extract_cited_source_ids(after).into_iter().collect();
+    let cites_before = count_citation_occurrences(before);
+    let cites_after = count_citation_occurrences(after);
     if cites_before != cites_after {
         violations.push(format!(
             "polish altered citation tags (before={cites_before:?}, after={cites_after:?})"
@@ -365,45 +370,102 @@ pub fn verify_polish_diff_guard(before: &str, after: &str) -> Vec<String> {
     violations
 }
 
-fn extract_numeric_tokens(text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let mut current = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    for (idx, &ch) in chars.iter().enumerate() {
-        if ch.is_ascii_digit() {
-            // Skip digits that are part of `[S1]` citation tags (handled separately).
-            if current.is_empty() && idx >= 2 && chars[idx - 1] == 'S' && chars[idx - 2] == '[' {
-                continue;
+fn strip_source_citation_tags(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'S') {
+            let search_end = (i + 2 + 12).min(bytes.len());
+            if let Some(end_rel) = bytes[i + 2..search_end].iter().position(|&b| b == b']') {
+                let digits = &text[i + 2..i + 2 + end_rel];
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    out.push(' ');
+                    i += 3 + end_rel;
+                    continue;
+                }
             }
-            current.push(ch);
-        } else if (ch == '.' || ch == ',')
-            && !current.is_empty()
-            && chars.get(idx + 1).is_some_and(char::is_ascii_digit)
-        {
-            current.push(ch);
-        } else if !current.is_empty() {
-            out.insert(std::mem::take(&mut current));
         }
-    }
-    if !current.is_empty() {
-        out.insert(current);
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }
 
-fn extract_quoted_spans(text: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('"') {
-        let after_start = &rest[start + 1..];
-        let Some(end) = after_start.find('"') else {
-            break;
-        };
-        let span = after_start[..end].trim();
-        if !span.is_empty() {
-            out.insert(span.to_owned());
+fn count_citation_occurrences(text: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'S') {
+            let search_end = (i + 2 + 12).min(bytes.len());
+            if let Some(end_rel) = bytes[i + 2..search_end].iter().position(|&b| b == b']') {
+                let digits = &text[i + 2..i + 2 + end_rel];
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    *counts.entry(format!("S{digits}")).or_insert(0) += 1;
+                    i += 3 + end_rel;
+                    continue;
+                }
+            }
         }
-        rest = &after_start[end + 1..];
+        i += 1;
+    }
+    counts
+}
+
+fn extract_numeric_tokens(text: &str) -> Vec<String> {
+    let cleaned = strip_source_citation_tags(text);
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = cleaned.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '-'
+            && current.is_empty()
+            && chars.get(idx + 1).is_some_and(char::is_ascii_digit)
+            && (idx == 0 || !chars[idx - 1].is_alphanumeric())
+        {
+            current.push('-');
+        } else if ch.is_ascii_digit()
+            || ((ch == '.' || ch == ',')
+                && !current.is_empty()
+                && current != "-"
+                && chars.get(idx + 1).is_some_and(char::is_ascii_digit))
+        {
+            current.push(ch);
+        } else if !current.is_empty() {
+            if current == "-" {
+                current.clear();
+            } else {
+                out.push(std::mem::take(&mut current));
+            }
+        }
+    }
+    if !current.is_empty() && current != "-" {
+        out.push(current);
+    }
+    out
+}
+
+fn extract_quoted_spans(text: &str) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for (open, close) in [
+        ('"', '"'),
+        ('\u{201C}', '\u{201D}'),
+        ('\u{00AB}', '\u{00BB}'),
+    ] {
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            let after_start = &rest[start + open.len_utf8()..];
+            let Some(end) = after_start.find(close) else {
+                break;
+            };
+            let span = after_start[..end].trim();
+            if !span.is_empty() {
+                *out.entry(span.to_owned()).or_insert(0) += 1;
+            }
+            rest = &after_start[end + close.len_utf8()..];
+        }
     }
     out
 }
@@ -461,6 +523,23 @@ pub fn detect_draft_gaps<S: std::hash::BuildHasher>(
             format!("Draft has {words} words, above required maximum of {max} words."),
         );
     }
+    let pages = estimate_pages_ceil(count_words(draft), 250) as u64;
+    if let Some(min_p) = reqs.format_rules.page_count_min
+        && pages < min_p
+    {
+        push(
+            "length",
+            format!("Draft is ~{pages} pages, below required minimum of {min_p} pages."),
+        );
+    }
+    if let Some(max_p) = reqs.format_rules.page_count_max
+        && pages > max_p
+    {
+        push(
+            "length",
+            format!("Draft is ~{pages} pages, above required maximum of {max_p} pages."),
+        );
+    }
 
     let headings_lower: Vec<String> = extract_headings(draft)
         .into_iter()
@@ -468,10 +547,9 @@ pub fn detect_draft_gaps<S: std::hash::BuildHasher>(
         .collect();
     for req_h in &reqs.format_rules.required_headings {
         let needle = req_h.to_ascii_lowercase();
-        if !headings_lower
-            .iter()
-            .any(|h| h.contains(&needle) || needle.contains(h.as_str()))
-        {
+        if !headings_lower.iter().any(|h| {
+            h == &needle || h.contains(&needle) || (h.len() >= 3 && needle.contains(h.as_str()))
+        }) {
             push("heading", format!("Required heading '{req_h}' is missing."));
         }
     }
@@ -484,6 +562,34 @@ pub fn detect_draft_gaps<S: std::hash::BuildHasher>(
     }
 
     gaps
+}
+
+fn gap_stable_key(gap: &GapItem) -> String {
+    if gap.kind == "length" {
+        if gap.description.contains("below required minimum") && gap.description.contains("words") {
+            return "length:word_min".into();
+        }
+        if gap.description.contains("above required maximum") && gap.description.contains("words") {
+            return "length:word_max".into();
+        }
+        if gap.description.contains("below required minimum") && gap.description.contains("pages") {
+            return "length:page_min".into();
+        }
+        if gap.description.contains("above required maximum") && gap.description.contains("pages") {
+            return "length:page_max".into();
+        }
+    }
+    format!("{}:{}", gap.kind, gap.description)
+}
+
+fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
+    let raw = fs::read_to_string(layout.notes_dir().join("retune-feedback.md")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 /// Runs Stage 5 (`Refine`): full read-through pass + gap list written into `notes/readthrough.md`.
@@ -509,9 +615,21 @@ pub fn run_refine_stage(
         profile.language,
         profile.locale
     );
-    let reply = invoke_stage(layout, "refine", adapter, model, &sys, &draft, 0.2, 1600)?;
-    let refined = reply.text.trim().to_owned() + "\n";
-    fs::write(&draft_path, &refined)?;
+    let user = if let Some(fb) = load_retune_feedback(layout) {
+        format!(
+            "User retune feedback (apply carefully without altering verified facts):\n{fb}\n\nDraft:\n{draft}"
+        )
+    } else {
+        draft.clone()
+    };
+    let reply = invoke_stage(layout, "refine", adapter, model, &sys, &user, 0.2, 1600)?;
+    let refined = if reply.text.trim().is_empty() {
+        draft
+    } else {
+        let candidate = reply.text.trim().to_owned() + "\n";
+        write_atomic(&draft_path, candidate.as_bytes())?;
+        candidate
+    };
 
     let gaps = detect_draft_gaps(&refined, reqs, &valid_ids);
     let notes_path = layout.notes_dir().join("readthrough.md");
@@ -524,7 +642,7 @@ pub fn run_refine_stage(
             let _ = writeln!(notes, "- [{}] ({}) {}", g.id, g.kind, g.description);
         }
     }
-    fs::write(&notes_path, notes)?;
+    write_atomic(&notes_path, notes.as_bytes())?;
 
     Ok(RefineResult { notes_path, gaps })
 }
@@ -551,6 +669,7 @@ pub fn run_loop_stage(
     let mut current_gaps = initial_gaps.to_vec();
     let mut resolved_gaps = Vec::new();
     let mut loops_executed = 0_u64;
+    let feedback_block = load_retune_feedback(layout);
 
     while loops_executed < max_loops && !current_gaps.is_empty() {
         loops_executed += 1;
@@ -564,16 +683,26 @@ pub fn run_loop_stage(
             "Close the listed gaps in this {} draft without inventing sources. Cite only real [S<n>] IDs and keep all required headings.",
             profile.effective_level().as_canonical()
         );
-        let user = format!("Open gaps:\n{gap_summary}\n\nCurrent draft:\n{draft}");
+        let user = if let Some(ref fb) = feedback_block {
+            format!(
+                "User retune feedback:\n{fb}\n\nOpen gaps:\n{gap_summary}\n\nCurrent draft:\n{draft}"
+            )
+        } else {
+            format!("Open gaps:\n{gap_summary}\n\nCurrent draft:\n{draft}")
+        };
         let reply = invoke_stage(layout, "loop", adapter, model, &sys, &user, 0.2, 1600)?;
-        let updated = reply.text.trim().to_owned() + "\n";
-        fs::write(&draft_path, &updated)?;
+        let updated = if reply.text.trim().is_empty() {
+            draft
+        } else {
+            let candidate = reply.text.trim().to_owned() + "\n";
+            write_atomic(&draft_path, candidate.as_bytes())?;
+            candidate
+        };
 
         let after_gaps = detect_draft_gaps(&updated, reqs, &valid_ids);
-        let after_descs: HashSet<String> =
-            after_gaps.iter().map(|g| g.description.clone()).collect();
+        let after_keys: HashSet<String> = after_gaps.iter().map(gap_stable_key).collect();
         for mut g in current_gaps {
-            if !after_descs.contains(&g.description) {
+            if !after_keys.contains(&gap_stable_key(&g)) {
                 g.resolved = true;
                 resolved_gaps.push(g);
             }
@@ -623,7 +752,11 @@ pub fn run_qa_stage(
         profile.language,
         profile.locale
     );
-    let qa_user = format!("Rubric:\n{rubric_lines}\n\nDraft:\n{draft}");
+    let qa_user = if let Some(fb) = load_retune_feedback(layout) {
+        format!("User retune feedback:\n{fb}\n\nRubric:\n{rubric_lines}\n\nDraft:\n{draft}")
+    } else {
+        format!("Rubric:\n{rubric_lines}\n\nDraft:\n{draft}")
+    };
     let critique_reply = invoke_stage(
         layout,
         "qa",
@@ -649,10 +782,14 @@ pub fn run_qa_stage(
             0.2,
             1600,
         )?;
-        let candidate = fixed.text.trim().to_owned() + "\n";
-        if !candidate.trim().is_empty() {
-            draft = candidate;
-            fs::write(&draft_path, &draft)?;
+        let candidate_raw = fixed.text.trim();
+        if !candidate_raw.is_empty() {
+            let (filtered, _, _) = filter_citations_to_known_sources(candidate_raw, &valid_ids);
+            let candidate = filtered.trim().to_owned() + "\n";
+            if !candidate.trim().is_empty() {
+                draft = candidate;
+                write_atomic(&draft_path, draft.as_bytes())?;
+            }
         }
     }
 
@@ -664,7 +801,10 @@ pub fn run_qa_stage(
         &valid_ids,
         &critique_reply.text,
     );
-    fs::write(layout.qa_report_path(), report.to_json().to_pretty_string())?;
+    write_atomic(
+        &layout.qa_report_path(),
+        report.to_json().to_pretty_string().as_bytes(),
+    )?;
 
     // Draft initial study guide notes during QA (finalized in Wave 7 Stage 9).
     let sg_draft = format!(
@@ -675,7 +815,10 @@ pub fn run_qa_stage(
         profile.locale,
         critique_reply.text.trim()
     );
-    fs::write(layout.notes_dir().join("study-guide-draft.md"), sg_draft)?;
+    write_atomic(
+        &layout.notes_dir().join("study-guide-draft.md"),
+        sg_draft.as_bytes(),
+    )?;
 
     Ok(report)
 }
@@ -725,9 +868,9 @@ fn build_deterministic_qa_report(
         .iter()
         .filter(|req_h| {
             let needle = req_h.to_ascii_lowercase();
-            !headings_lower
-                .iter()
-                .any(|h| h.contains(&needle) || needle.contains(h.as_str()))
+            !headings_lower.iter().any(|h| {
+                h == &needle || h.contains(&needle) || (h.len() >= 3 && needle.contains(h.as_str()))
+            })
         })
         .cloned()
         .collect();
@@ -739,7 +882,11 @@ fn build_deterministic_qa_report(
     let header_fields_ok = !reqs.format_rules.header_required
         || (!profile.display_name.is_empty() && !profile.resolved_date.is_empty());
 
-    let deterministic_ok = unresolved_citations.is_empty()
+    let has_unsourced_markers =
+        draft.contains("[unsourced]") || draft.contains("[citation-unverified]");
+    let deterministic_ok = length_ok
+        && !has_unsourced_markers
+        && unresolved_citations.is_empty()
         && missing_headings.is_empty()
         && stock_phrasing_hits.is_empty()
         && header_fields_ok;
@@ -777,11 +924,15 @@ fn evaluate_rubric_criteria(
     reqs.rubric
         .iter()
         .map(|criterion| {
-            let kw: Vec<String> = criterion
-                .name
+            const RUBRIC_STOP: &[&str] = &[
+                "the", "and", "for", "with", "of", "to", "in", "on", "or", "is", "be", "an", "as",
+                "by", "at",
+            ];
+            let combined = format!("{} {}", criterion.name, criterion.description);
+            let kw: Vec<String> = combined
                 .split(|c: char| !c.is_alphanumeric())
                 .map(str::to_ascii_lowercase)
-                .filter(|w| w.len() >= 4)
+                .filter(|w| w.len() >= 2 && !RUBRIC_STOP.contains(&w.as_str()))
                 .collect();
             let hit = kw.iter().any(|w| lower_draft.contains(w.as_str()));
             let rating = if hit && unresolved_citations.is_empty() {
@@ -832,12 +983,23 @@ pub fn run_polish_stage(
         profile.language,
         profile.locale
     );
-    let reply = invoke_stage(layout, "polish", adapter, model, &sys, &before, 0.1, 1600)?;
-    let candidate = reply.text.trim().to_owned() + "\n";
+    let user = if let Some(fb) = load_retune_feedback(layout) {
+        format!(
+            "User retune feedback (apply only where facts, numbers, quotes, and citations remain unchanged):\n{fb}\n\nDraft:\n{before}"
+        )
+    } else {
+        before.clone()
+    };
+    let reply = invoke_stage(layout, "polish", adapter, model, &sys, &user, 0.1, 1600)?;
+    let candidate = if reply.text.trim().is_empty() {
+        String::new()
+    } else {
+        reply.text.trim().to_owned() + "\n"
+    };
 
     let violations = verify_polish_diff_guard(&before, &candidate);
     if violations.is_empty() {
-        fs::write(&draft_path, &candidate)?;
+        write_atomic(&draft_path, candidate.as_bytes())?;
         let remaining_stock = detect_stock_phrasing(&candidate);
         Ok(PolishResult {
             accepted: true,
@@ -1007,7 +1169,7 @@ pub fn write_receipt(
     ]);
 
     let path = layout.receipt_path();
-    fs::write(&path, receipt.to_pretty_string())?;
+    write_atomic(&path, receipt.to_pretty_string().as_bytes())?;
     Ok(path)
 }
 

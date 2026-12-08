@@ -1,9 +1,9 @@
 [package]
 name = "homeworky-tui"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.100.1"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Keyboard-first native terminal UI over the local homeworky engine."
 publish = false
 

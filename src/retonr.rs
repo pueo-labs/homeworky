@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::json::{self, JsonError, JsonValue};
+use crate::routes::strip_api_key_env;
 
 /// Pinned `retonr` snapshot verified during Wave 2 conformance testing.
 pub const PINNED_RETONR_SNAPSHOT: &str = "snapshot-2026-10-20.2";
@@ -167,8 +168,10 @@ impl RetonrAdapter {
     ///
     /// Returns [`RetonrError`] if invocation or JSON parsing fails.
     pub fn inspect(&self, source: &Path) -> Result<RetonrInspectReport, RetonrError> {
-        let out = Command::new(&self.binary)
-            .args(["-f", "json", "inspect"])
+        let mut cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut cmd);
+        let out = cmd
+            .args(["-f", "json", "inspect", "--"])
             .arg(source)
             .output()?;
         if !out.status.success() {
@@ -187,8 +190,10 @@ impl RetonrAdapter {
     ///
     /// Returns [`RetonrError`] if invocation or JSON parsing fails.
     pub fn lint(&self, source: &Path) -> Result<RetonrLintReport, RetonrError> {
-        let out = Command::new(&self.binary)
-            .args(["-f", "json", "lint"])
+        let mut cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut cmd);
+        let out = cmd
+            .args(["-f", "json", "lint", "--"])
             .arg(source)
             .output()?;
         let code = out.status.code().unwrap_or(-1);
@@ -217,11 +222,14 @@ impl RetonrAdapter {
         source: &Path,
         output_path: &Path,
     ) -> Result<RetonrRewriteOutcome, RetonrError> {
-        let out = Command::new(&self.binary)
+        let mut cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut cmd);
+        let out = cmd
             .args(["-f", "json", "rewrite"])
-            .arg(source)
             .arg("-o")
             .arg(output_path)
+            .arg("--")
+            .arg(source)
             .output()?;
         let code = out.status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&out.stdout);

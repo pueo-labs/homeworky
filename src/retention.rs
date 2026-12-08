@@ -5,6 +5,7 @@
 //! follows symlinks out of `work/` and refuses any path that would touch `output/`
 //! or `profiles/`.
 
+use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -12,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, JsonError, JsonValue};
-use crate::paths::{DataDir, JobLayout, PathError, is_same_or_nested, validate_id};
+use crate::paths::{
+    DataDir, JobLayout, PathError, default_data_dir, is_same_or_nested, validate_id, write_atomic,
+    write_private_atomic,
+};
 
 /// Default retention window for job working folders, in days.
 pub const DEFAULT_RETENTION_DAYS: u64 = 180;
@@ -116,9 +120,12 @@ impl Config {
                 "unsupported config schema_version",
             ));
         }
-        let retention_days = val
-            .get_u64("retention_days")
-            .unwrap_or(DEFAULT_RETENTION_DAYS);
+        let retention_days = match val.get("retention_days") {
+            None | Some(JsonValue::Null) => DEFAULT_RETENTION_DAYS,
+            Some(_) => val
+                .get_u64("retention_days")
+                .ok_or(RetentionError::InvalidMetadata("invalid retention_days"))?,
+        };
         let output_dir = match val.get("output_dir") {
             Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s)),
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
@@ -137,8 +144,18 @@ impl Config {
                 }
             }
         }
-        let paid_cap_per_run_cents = val.get_u64("paid_cap_per_run_cents");
-        let paid_cap_per_week_cents = val.get_u64("paid_cap_per_week_cents");
+        let paid_cap_per_run_cents = match val.get("paid_cap_per_run_cents") {
+            None | Some(JsonValue::Null) => None,
+            Some(_) => Some(val.get_u64("paid_cap_per_run_cents").ok_or(
+                RetentionError::InvalidMetadata("invalid paid_cap_per_run_cents"),
+            )?),
+        };
+        let paid_cap_per_week_cents = match val.get("paid_cap_per_week_cents") {
+            None | Some(JsonValue::Null) => None,
+            Some(_) => Some(val.get_u64("paid_cap_per_week_cents").ok_or(
+                RetentionError::InvalidMetadata("invalid paid_cap_per_week_cents"),
+            )?),
+        };
         Ok(Self {
             schema_version: version,
             retention_days,
@@ -171,9 +188,52 @@ impl Config {
     /// Returns [`RetentionError::Io`] if writing fails.
     pub fn save(&self, data_dir: &DataDir) -> Result<(), RetentionError> {
         fs::create_dir_all(data_dir.root())?;
-        fs::write(data_dir.config_path(), self.to_json().to_pretty_string())?;
+        write_private_atomic(
+            &data_dir.config_path(),
+            self.to_json().to_pretty_string().as_bytes(),
+        )?;
         Ok(())
     }
+}
+
+/// Resolves the [`DataDir`] from an explicit override or platform default, honoring any
+/// custom `output_dir` in `config.json` and enforcing the `output/` outside `work/` guard.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if `config.json` is invalid or `output_dir` overlaps `work/`.
+pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<DataDir, RetentionError> {
+    let root = explicit.unwrap_or_else(default_data_dir);
+    let base = DataDir::new(&root);
+    let config = Config::load_or_default(&base)?;
+    if let Some(output_dir) = config.output_dir {
+        Ok(DataDir::with_output_root(root, output_dir)?)
+    } else {
+        Ok(base)
+    }
+}
+
+/// Resolves the local OpenAI-compatible loopback URL in strict precedence order:
+/// explicit CLI/caller override -> `HOMEWORKY_LOCAL_URL` -> `config.local_endpoint` ->
+/// `http://127.0.0.1:11434`.
+#[must_use]
+pub fn resolve_local_url(explicit: Option<&str>, config: &Config) -> String {
+    if let Some(url) = explicit
+        && !url.trim().is_empty()
+    {
+        return url.trim().to_owned();
+    }
+    if let Ok(env_url) = env::var("HOMEWORKY_LOCAL_URL")
+        && !env_url.trim().is_empty()
+    {
+        return env_url.trim().to_owned();
+    }
+    if let Some(cfg_url) = config.local_endpoint.as_deref()
+        && !cfg_url.trim().is_empty()
+    {
+        return cfg_url.trim().to_owned();
+    }
+    "http://127.0.0.1:11434".into()
 }
 
 /// Retention metadata recorded in `work/<job-id>/meta.json`.
@@ -285,7 +345,10 @@ impl JobMeta {
     ///
     /// Returns [`RetentionError::Io`] on write failure.
     pub fn write_to_job(&self, job: &JobLayout) -> Result<(), RetentionError> {
-        fs::write(job.meta_path(), self.to_json().to_pretty_string())?;
+        write_atomic(
+            &job.meta_path(),
+            self.to_json().to_pretty_string().as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -394,10 +457,18 @@ pub fn validate_prunable_target(
             reason: "refusing path inside protected profiles/ directory".into(),
         });
     }
-    if !is_same_or_nested(candidate, &work_root) || candidate == work_root {
+    if !is_same_or_nested(candidate, &work_root) || is_same_or_nested(&work_root, candidate) {
         return Err(RetentionError::UnsafePath {
             path: candidate.to_path_buf(),
             reason: "refusing path outside work/ directory".into(),
+        });
+    }
+
+    let work_meta = fs::symlink_metadata(&work_root)?;
+    if work_meta.file_type().is_symlink() {
+        return Err(RetentionError::UnsafePath {
+            path: work_root,
+            reason: "work/ root itself is a symlink".into(),
         });
     }
 
@@ -418,28 +489,43 @@ pub fn validate_prunable_target(
         });
     }
 
-    // Verify no symlinked directory inside the job folder escapes work/.
-    if contains_escaping_symlink(&canon_cand, &canon_work)? {
+    if let Ok(canon_out) = fs::canonicalize(data_dir.output_root())
+        && (canon_cand.starts_with(&canon_out) || canon_out.starts_with(&canon_cand))
+    {
         return Err(RetentionError::UnsafePath {
             path: candidate.to_path_buf(),
-            reason: "nested symlink escapes work/ boundary".into(),
+            reason: "canonical path overlaps protected output/ directory".into(),
+        });
+    }
+    if let Ok(canon_prof) = fs::canonicalize(data_dir.profiles_dir())
+        && (canon_cand.starts_with(&canon_prof) || canon_prof.starts_with(&canon_cand))
+    {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "canonical path overlaps protected profiles/ directory".into(),
+        });
+    }
+
+    // Refuse any nested symlink inside the job folder (including symlinks to sibling jobs).
+    if contains_any_symlink(&canon_cand)? {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "nested symlink found inside work/ job directory".into(),
         });
     }
 
     Ok(canon_cand)
 }
 
-fn contains_escaping_symlink(dir: &Path, canon_work: &Path) -> Result<bool, io::Error> {
+fn contains_any_symlink(dir: &Path) -> Result<bool, io::Error> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_symlink() {
-            match fs::canonicalize(&path) {
-                Ok(target) if target.starts_with(canon_work) => {}
-                _ => return Ok(true),
-            }
-        } else if meta.is_dir() && contains_escaping_symlink(&path, canon_work)? {
+            return Ok(true);
+        }
+        if meta.is_dir() && contains_any_symlink(&path)? {
             return Ok(true);
         }
     }

@@ -12,27 +12,32 @@
 //! - `retune` reruns only affected stages and archives earlier drafts, guides, and handoffs
 //!   under `work/<job-id>/versions/retune-NN/`.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use crate::drafting::{DraftError, WriterRoute, run_build_stage, run_outline_stage};
+use crate::drafting::{
+    DraftError, WriterRoute, contains_whole_task_id, run_build_stage, run_outline_stage,
+};
 use crate::fun::FunTone;
+use crate::helpers::count_words;
 use crate::json::JsonValue;
-use crate::paths::{DataDir, JobLayout};
-use crate::planner::{PlanInput, compute_plan, read_ledger};
+use crate::paths::{DataDir, JobLayout, write_atomic};
+use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
 use crate::profile::ProfileBind;
 use crate::qa::{
-    QaReport, run_loop_stage, run_polish_stage, run_qa_stage, run_refine_stage, write_receipt,
+    GapItem, QaReport, run_loop_stage, run_polish_stage, run_qa_stage, run_refine_stage,
+    write_receipt,
 };
 use crate::retention::{Config, now_epoch_secs};
 use crate::retonr::{
     RETONR_LIMITS_QUOTE, RetonrAdapter, RetonrInspectReport, RetonrLintReport, RetonrRewriteOutcome,
 };
-use crate::routes::{RouteAdapter, SystemProbeEnv, detect_routes, find_in_path};
+use crate::routes::{RouteAdapter, SystemProbeEnv, detect_routes, find_in_path, strip_api_key_env};
 use crate::schema::{OutputMode, Requirements};
-use crate::sources::{ResearchRequest, read_source_records, run_research_stage};
+use crate::sources::{ResearchRequest, SourceError, read_source_records, run_research_stage};
 use crate::study_guide::{LessonLintIssue, generate_study_guide, lint_quick_lessons};
 
 /// Options controlling Stage 9 (`Voice`) and final delivery.
@@ -88,48 +93,80 @@ pub fn run_voice_and_deliver(
     loops_executed: u64,
     options: &VoiceOptions,
 ) -> Result<DeliveryResult, DraftError> {
+    run_voice_and_deliver_with_gaps(
+        layout,
+        reqs,
+        profile,
+        qa_report,
+        loops_executed,
+        &[],
+        options,
+    )
+}
+
+fn run_optional_retonr(
+    layout: &JobLayout,
+    staged_path: &Path,
+    retonr_bin: Option<&Path>,
+    final_body: &mut String,
+) -> (
+    Option<RetonrInspectReport>,
+    Option<RetonrLintReport>,
+    Option<RetonrRewriteOutcome>,
+) {
+    let Some(bin) = retonr_bin else {
+        return (None, None, None);
+    };
+    let adapter = RetonrAdapter::new(bin);
+    let inspect = adapter.inspect(staged_path).ok();
+    let lint = adapter.lint(staged_path).ok();
+    let rewritten_path = layout.staging_dir().join("draft.retonr.md");
+    let outcome = match adapter.rewrite(staged_path, &rewritten_path) {
+        Ok(outcome @ RetonrRewriteOutcome::Accepted { .. }) => {
+            if let Ok(rewritten) = fs::read_to_string(&rewritten_path)
+                && !rewritten.trim().is_empty()
+            {
+                *final_body = rewritten;
+            }
+            Some(outcome)
+        }
+        Ok(outcome @ RetonrRewriteOutcome::PolicyRefusal { .. }) => Some(outcome),
+        Err(err) => Some(RetonrRewriteOutcome::PolicyRefusal {
+            exit_code: -1,
+            code: "retonr_invocation_error".into(),
+            reason: sanitize_error_preview(&err.to_string(), 240),
+        }),
+    };
+    (inspect, lint, outcome)
+}
+
+/// Runs Stage 9 (`Voice` + delivery) while recording any unresolved `remaining_gaps` in `receipt.json`.
+///
+/// # Errors
+///
+/// Returns [`DraftError`] on missing draft or filesystem I/O failure.
+pub fn run_voice_and_deliver_with_gaps(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    qa_report: Option<&QaReport>,
+    loops_executed: u64,
+    remaining_gaps: &[GapItem],
+    options: &VoiceOptions,
+) -> Result<DeliveryResult, DraftError> {
     let draft_path = layout.draft_dir().join("full-draft.md");
     let polished = fs::read_to_string(&draft_path)?;
     fs::create_dir_all(layout.staging_dir())?;
     let staged_path = layout.staging_dir().join("draft.md");
-    fs::write(&staged_path, &polished)?;
+    write_atomic(&staged_path, polished.as_bytes())?;
 
-    let mut retonr_inspect = None;
-    let mut retonr_lint = None;
-    let mut retonr_outcome = None;
     let mut final_body = polished;
-
-    if let Some(bin) = &options.retonr_binary {
-        let adapter = RetonrAdapter::new(bin);
-        if let Ok(ins) = adapter.inspect(&staged_path) {
-            retonr_inspect = Some(ins);
-        }
-        if let Ok(lnt) = adapter.lint(&staged_path) {
-            retonr_lint = Some(lnt);
-        }
-        let rewritten_path = layout.staging_dir().join("draft.retonr.md");
-        match adapter.rewrite(&staged_path, &rewritten_path) {
-            Ok(outcome @ RetonrRewriteOutcome::Accepted { .. }) => {
-                if let Ok(rewritten) = fs::read_to_string(&rewritten_path)
-                    && !rewritten.trim().is_empty()
-                {
-                    final_body = rewritten;
-                }
-                retonr_outcome = Some(outcome);
-            }
-            Ok(outcome @ RetonrRewriteOutcome::PolicyRefusal { .. }) => {
-                // Verbatim refusal recorded; fall back to slow path without altering draft.
-                retonr_outcome = Some(outcome);
-            }
-            Err(err) => {
-                retonr_outcome = Some(RetonrRewriteOutcome::PolicyRefusal {
-                    exit_code: -1,
-                    code: "retonr_invocation_error".into(),
-                    reason: err.to_string(),
-                });
-            }
-        }
-    }
+    let (retonr_inspect, retonr_lint, retonr_outcome) = run_optional_retonr(
+        layout,
+        &staged_path,
+        options.retonr_binary.as_deref(),
+        &mut final_body,
+    );
 
     // 1. Write finished deliverable FIRST into sibling output/<job-id>/.
     layout
@@ -165,7 +202,7 @@ pub fn run_voice_and_deliver(
     );
     let quick_lessons_lint = lint_quick_lessons(&study_guide_md, profile, reqs);
     let study_guide_path = layout.study_guide_path();
-    fs::write(&study_guide_path, &study_guide_md)?;
+    write_atomic(&study_guide_path, study_guide_md.as_bytes())?;
 
     // 3. Write concise operator handoff.md.
     let handoff_md = build_handoff_md(
@@ -173,11 +210,12 @@ pub fn run_voice_and_deliver(
         reqs,
         profile,
         &deliverable_path,
+        &final_body,
         qa_report,
         retonr_outcome.as_ref(),
     );
     let handoff_path = layout.handoff_path();
-    fs::write(&handoff_path, &handoff_md)?;
+    write_atomic(&handoff_path, handoff_md.as_bytes())?;
 
     // 4. Write receipt.json in work/<job-id>/.
     let ledger = read_ledger(&layout.ledger_path())?;
@@ -185,7 +223,7 @@ pub fn run_voice_and_deliver(
         layout,
         &ledger,
         loops_executed,
-        &[],
+        remaining_gaps,
         qa_report,
         retonr_outcome.as_ref(),
     )?;
@@ -234,7 +272,7 @@ fn write_compose_deliverable(
     );
 
     let path = layout.output_dir().join("deliverable.md");
-    fs::write(&path, out)?;
+    write_atomic(&path, out.as_bytes())?;
     Ok(path)
 }
 
@@ -246,13 +284,24 @@ fn write_fill_deliverable(
 ) -> Result<PathBuf, io::Error> {
     use std::fmt::Write as _;
 
-    // Copy unmodified original brief source(s) to output/<job-id>/original.txt.
+    // Copy ONLY unmodified user text sources (`source-*.txt`, regular non-symlink files)
+    // to `output/<job-id>/original.txt`, never leaking internal `sources-manifest.json`.
     let mut original_text = String::new();
     if let Ok(entries) = fs::read_dir(layout.brief_dir()) {
         let mut files: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.is_file())
+            .filter(|p| {
+                let name_ok = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("source-")
+                        && Path::new(n)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+                });
+                let safe_regular = fs::symlink_metadata(p)
+                    .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file());
+                name_ok && safe_regular
+            })
             .collect();
         files.sort();
         for f in files {
@@ -262,7 +311,10 @@ fn write_fill_deliverable(
             }
         }
     }
-    fs::write(layout.output_dir().join("original.txt"), &original_text)?;
+    write_atomic(
+        &layout.output_dir().join("original.txt"),
+        original_text.as_bytes(),
+    )?;
 
     // Structured answers.json keyed to task IDs.
     let mut answer_items = Vec::new();
@@ -282,9 +334,9 @@ fn write_fill_deliverable(
         ("date".into(), JsonValue::string(&profile.resolved_date)),
         ("answers".into(), JsonValue::Array(answer_items)),
     ]);
-    fs::write(
-        layout.output_dir().join("answers.json"),
-        answers_json.to_pretty_string(),
+    write_atomic(
+        &layout.output_dir().join("answers.json"),
+        answers_json.to_pretty_string().as_bytes(),
     )?;
 
     // Human-readable filled-draft.md matching original structure + header.
@@ -306,14 +358,14 @@ fn write_fill_deliverable(
     );
 
     let path = layout.output_dir().join("filled-draft.md");
-    fs::write(&path, filled)?;
+    write_atomic(&path, filled.as_bytes())?;
     Ok(path)
 }
 
 fn extract_task_answer(body: &str, task_id: &str) -> Option<String> {
     let lines: Vec<&str> = body.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
-        if line.contains(task_id) {
+        if contains_whole_task_id(line, task_id) {
             let chunk = lines[idx..lines.len().min(idx + 4)].join(" ");
             return Some(chunk.trim().to_owned());
         }
@@ -324,17 +376,35 @@ fn extract_task_answer(body: &str, task_id: &str) -> Option<String> {
 fn try_export_docx(markdown_path: &Path) -> Option<PathBuf> {
     let pandoc = find_in_path("pandoc")?;
     let docx_path = markdown_path.with_extension("docx");
-    let status = Command::new(pandoc)
+    let mut out_arg = OsString::from("--output=");
+    out_arg.push(&docx_path);
+
+    let mut cmd = Command::new(pandoc);
+    strip_api_key_env(&mut cmd);
+    let out = cmd
+        .args(["--sandbox", "--from=markdown-raw_html"])
+        .arg(&out_arg)
+        .arg("--")
         .arg(markdown_path)
-        .arg("-o")
-        .arg(&docx_path)
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
         .ok()?;
-    if status.success() && docx_path.is_file() {
+    if out.status.success() && docx_path.is_file() {
         Some(docx_path)
     } else {
         None
     }
+}
+
+fn sanitize_error_preview(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 fn write_deliverable_meta(
@@ -367,7 +437,7 @@ fn write_deliverable_meta(
         ),
     ]);
     let path = layout.output_dir().join("deliverable-meta.json");
-    fs::write(&path, meta.to_pretty_string())?;
+    write_atomic(&path, meta.to_pretty_string().as_bytes())?;
     Ok(path)
 }
 
@@ -376,6 +446,7 @@ fn build_handoff_md(
     reqs: &Requirements,
     profile: &ProfileBind,
     deliverable_path: &Path,
+    draft_text: &str,
     qa_report: Option<&QaReport>,
     retonr_outcome: Option<&RetonrRewriteOutcome>,
 ) -> String {
@@ -385,7 +456,7 @@ fn build_handoff_md(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("deliverable.md");
-    let words = qa_report.map_or(0, |q| q.word_count);
+    let words = qa_report.map_or_else(|| count_words(draft_text), |q| q.word_count);
 
     let mut out = String::new();
     let _ = writeln!(out, "# Handoff: {}", reqs.title);
@@ -526,6 +597,105 @@ pub struct PipelineRunResult {
     pub resumed_skipped_stages: Vec<&'static str>,
 }
 
+fn file_non_empty(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn check_prior_terminal_refusal(layout: &JobLayout) -> Result<(), DraftError> {
+    if let Ok(entries) = read_ledger(&layout.ledger_path())
+        && let Some(refusal) = entries
+            .iter()
+            .find(|e| e.job_id == layout.job_id() && e.outcome == CallOutcome::Refusal)
+    {
+        return Err(DraftError::Refusal {
+            host: refusal.host.clone(),
+            model: refusal.model.clone(),
+            reason:
+                "halted by prior recorded policy refusal in ledger.jsonl (no automatic reroute)"
+                    .into(),
+        });
+    }
+    Ok(())
+}
+
+fn map_source_error(err: SourceError) -> DraftError {
+    match err {
+        SourceError::RouteRefusal {
+            host,
+            model,
+            reason,
+        } => DraftError::Refusal {
+            host,
+            model,
+            reason,
+        },
+        other => DraftError::Io(io::Error::other(other.to_string())),
+    }
+}
+
+fn run_early_stages(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    options: &PipelineRunOptions<'_>,
+) -> Result<Vec<&'static str>, DraftError> {
+    let mut skipped = Vec::new();
+    let (writer_adapter, ref writer_model) = options.writer;
+    let (judge_adapter, ref judge_model) = options.judge;
+
+    if options.resume && file_non_empty(&layout.sources_path()) {
+        skipped.push("research");
+    } else if let Err(err) = run_research_stage(
+        layout,
+        reqs,
+        profile,
+        &ResearchRequest {
+            readings: Vec::new(),
+            transcripts: Vec::new(),
+            nemalo_queries: Vec::new(),
+            nemalo_enabled: false,
+            nemalo: None,
+            routes: vec![(writer_adapter, writer_model.clone())],
+        },
+    ) {
+        return Err(handle_stage_error(layout, map_source_error(err)));
+    }
+
+    if options.resume
+        && file_non_empty(&layout.outline_path())
+        && file_non_empty(&layout.outline_check_path())
+    {
+        skipped.push("outline");
+    } else if let Err(err) =
+        run_outline_stage(layout, reqs, profile, writer_adapter, writer_model, &[])
+    {
+        return Err(handle_stage_error(layout, err));
+    }
+
+    let full_draft_path = layout.draft_dir().join("full-draft.md");
+    if options.resume && file_non_empty(&full_draft_path) {
+        skipped.push("build");
+    } else {
+        let writers: Vec<WriterRoute<'_>> = (1..=options.versions.max(1))
+            .map(|n| WriterRoute {
+                version_label: format!("v{n}"),
+                adapter: writer_adapter,
+                model: writer_model.clone(),
+            })
+            .collect();
+        if let Err(err) = run_build_stage(
+            layout,
+            reqs,
+            profile,
+            &writers,
+            Some((judge_adapter, judge_model.as_str())),
+        ) {
+            return Err(handle_stage_error(layout, err));
+        }
+    }
+    Ok(skipped)
+}
+
 /// Runs Stages 2..=9 end-to-end (or resumes cleanly from the first unfinished stage).
 ///
 /// On a terminal route refusal (`DraftError::Refusal`), writes `receipt.json` with
@@ -544,65 +714,12 @@ pub fn run_full_pipeline(
     let profile = ProfileBind::read_from_job(layout)
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
 
+    check_prior_terminal_refusal(layout)?;
     ensure_plan_written(data_dir, layout, &reqs)?;
 
-    let mut skipped = Vec::new();
+    let skipped = run_early_stages(layout, &reqs, &profile, options)?;
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
-
-    // Stage 2: Research
-    if options.resume && layout.sources_path().is_file() {
-        skipped.push("research");
-    } else if let Err(err) = run_research_stage(
-        layout,
-        &reqs,
-        &profile,
-        &ResearchRequest {
-            readings: Vec::new(),
-            transcripts: Vec::new(),
-            nemalo_queries: Vec::new(),
-            nemalo_enabled: false,
-            nemalo: None,
-            routes: vec![(writer_adapter, writer_model.clone())],
-        },
-    ) {
-        return Err(handle_stage_error(
-            layout,
-            DraftError::Io(io::Error::other(err.to_string())),
-        ));
-    }
-
-    // Stage 3: Outline
-    if options.resume && layout.outline_path().is_file() && layout.outline_check_path().is_file() {
-        skipped.push("outline");
-    } else if let Err(err) =
-        run_outline_stage(layout, &reqs, &profile, writer_adapter, writer_model, &[])
-    {
-        return Err(handle_stage_error(layout, err));
-    }
-
-    // Stage 4: Build
-    let full_draft_path = layout.draft_dir().join("full-draft.md");
-    if options.resume && full_draft_path.is_file() {
-        skipped.push("build");
-    } else {
-        let writers: Vec<WriterRoute<'_>> = (1..=options.versions.max(1))
-            .map(|n| WriterRoute {
-                version_label: format!("v{n}"),
-                adapter: writer_adapter,
-                model: writer_model.clone(),
-            })
-            .collect();
-        if let Err(err) = run_build_stage(
-            layout,
-            &reqs,
-            &profile,
-            &writers,
-            Some((judge_adapter, judge_model.as_str())),
-        ) {
-            return Err(handle_stage_error(layout, err));
-        }
-    }
 
     // Stage 5: Refine
     let refine = match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
@@ -636,12 +753,13 @@ pub fn run_full_pipeline(
     }
 
     // Stage 9: Voice + Deliver (deliverable FIRST, then study-guide.md + handoff.md)
-    let delivery = run_voice_and_deliver(
+    let delivery = run_voice_and_deliver_with_gaps(
         layout,
         &reqs,
         &profile,
         Some(&qa_report),
         loop_res.loops_executed,
+        &loop_res.remaining_gaps,
         &options.voice,
     )?;
 
@@ -661,7 +779,7 @@ fn ensure_plan_written(
     if !layout.plan_path().is_file() {
         let config = Config::load_or_default(data_dir)
             .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
-        let ledger = read_ledger(&layout.ledger_path())?;
+        let ledger = read_workspace_ledger(data_dir);
         let env = SystemProbeEnv;
         let inv = detect_routes(&env, &config, None, std::time::Duration::from_secs(1));
         let input = PlanInput::from_job(reqs, &inv, config, ledger, now_epoch_secs());
@@ -747,6 +865,43 @@ pub struct RetuneResult {
     pub handoff_path: PathBuf,
 }
 
+fn rerun_study_guide_only(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    voice_options: &VoiceOptions,
+) -> Result<(), DraftError> {
+    let sources = read_source_records(&layout.sources_path())?;
+    let draft_text = fs::read_to_string(layout.draft_dir().join("full-draft.md"))
+        .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
+        .unwrap_or_default();
+    let guide = generate_study_guide(
+        reqs,
+        profile,
+        &sources,
+        &draft_text,
+        None,
+        voice_options.fun_tone,
+    );
+    write_atomic(&layout.study_guide_path(), guide.as_bytes())?;
+    let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
+    let deliverable_path = match mode {
+        OutputMode::Fill => layout.output_dir().join("filled-draft.md"),
+        OutputMode::Compose | OutputMode::Both => layout.output_dir().join("deliverable.md"),
+    };
+    let handoff = build_handoff_md(
+        layout,
+        reqs,
+        profile,
+        &deliverable_path,
+        &draft_text,
+        None,
+        None,
+    );
+    write_atomic(&layout.handoff_path(), handoff.as_bytes())?;
+    Ok(())
+}
+
 /// Reruns only the stages affected by one-line user feedback, archiving earlier drafts,
 /// guides, and handoffs under `work/<job-id>/versions/retune-NN/` and appending `retune.jsonl`.
 ///
@@ -765,6 +920,7 @@ pub fn run_retune(
     let profile = ProfileBind::read_from_job(layout)
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
 
+    check_prior_terminal_refusal(layout)?;
     let scope = RetuneScope::classify(feedback);
     let archive_dir = archive_previous_outputs(layout)?;
 
@@ -775,32 +931,12 @@ pub fn run_retune(
     existing_notes.push_str("- ");
     existing_notes.push_str(feedback.trim());
     existing_notes.push('\n');
-    fs::write(&feedback_note, existing_notes)?;
+    write_atomic(&feedback_note, existing_notes.as_bytes())?;
 
     let mut rerun_stages = Vec::new();
     match scope {
         RetuneScope::StudyGuideOnly => {
-            // Leave primary deliverable untouched; regenerate study-guide.md + handoff.md only.
-            let sources = read_source_records(&layout.sources_path())?;
-            let draft_text = fs::read_to_string(layout.draft_dir().join("full-draft.md"))
-                .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
-                .unwrap_or_default();
-            let guide = generate_study_guide(
-                &reqs,
-                &profile,
-                &sources,
-                &draft_text,
-                None,
-                voice_options.fun_tone,
-            );
-            fs::write(layout.study_guide_path(), guide)?;
-            let deliverable_path = if layout.output_dir().join("filled-draft.md").is_file() {
-                layout.output_dir().join("filled-draft.md")
-            } else {
-                layout.output_dir().join("deliverable.md")
-            };
-            let handoff = build_handoff_md(layout, &reqs, &profile, &deliverable_path, None, None);
-            fs::write(layout.handoff_path(), handoff)?;
+            rerun_study_guide_only(layout, &reqs, &profile, voice_options)?;
             rerun_stages.push("study-guide");
             rerun_stages.push("handoff");
         }
@@ -818,7 +954,15 @@ pub fn run_retune(
                 let _ = run_polish_stage(layout, &profile, w_adapter, w_model)?;
             }
             rerun_stages.push("voice");
-            let _ = run_voice_and_deliver(layout, &reqs, &profile, qa.as_ref(), 0, voice_options)?;
+            let _ = run_voice_and_deliver_with_gaps(
+                layout,
+                &reqs,
+                &profile,
+                qa.as_ref(),
+                0,
+                &[],
+                voice_options,
+            )?;
         }
         RetuneScope::DraftAndQa => {
             let (w_adapter, w_model) = writer.ok_or_else(|| {
@@ -837,12 +981,13 @@ pub fn run_retune(
             rerun_stages.push("polish");
             let _ = run_polish_stage(layout, &profile, w_adapter, w_model)?;
             rerun_stages.push("voice");
-            let _ = run_voice_and_deliver(
+            let _ = run_voice_and_deliver_with_gaps(
                 layout,
                 &reqs,
                 &profile,
                 Some(&qa),
                 loop_res.loops_executed,
+                &loop_res.remaining_gaps,
                 voice_options,
             )?;
         }

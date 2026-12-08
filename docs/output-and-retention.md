@@ -20,7 +20,7 @@ Next to the document, `output/` also holds a first-class `study-guide.md` and a 
 ```text
 <data-dir>/
   profiles/                 never auto-deleted
-  config                    includes retention_days, default 180
+  config.json               includes retention_days (default 180), caps, and enabled routes
   work/<job-id>/            working files; eligible for prune
   output/<job-id>/          finished deliverables; never auto-deleted
 ```
@@ -43,4 +43,4 @@ The default data directory follows the usual platform conventions (XDG on Linux)
 
 How a filled or composed file is written, and whether that needs a library or a system tool, is an open question. No format crate is added until that is decided. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
 
-Until a format writer exists, a compose job still produces a well-structured plain-text or Markdown draft in `output/`, with the header, name, and date filled. A fill job records the answers in a structured sidecar next to a copy of the original document, so a later writer can merge them.
+Compose jobs produce structured Markdown (`deliverable.md`) in `output/<job-id>/` with header, name, and date filled, plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` when `--docx` is passed (zero Cargo format crates). Fill jobs write `filled-draft.md`, structured `answers.json`, and `original.txt` (from user `source-*.txt` brief files only). Native DOCX, ODT, and PDF AcroForm form-field writers remain an open question.

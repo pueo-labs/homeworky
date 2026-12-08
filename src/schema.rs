@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use crate::json::{self, JsonError, JsonValue};
-use crate::paths::{PathError, validate_id};
+use crate::paths::{PathError, validate_id, write_atomic};
 
 /// Current supported `requirements.json` and `questions.json` schema version.
 pub const SCHEMA_VERSION: u64 = 1;
@@ -573,7 +573,7 @@ impl Requirements {
     ///
     /// Returns [`SchemaError::Io`] if writing fails.
     pub fn write_to_file(&self, path: &Path) -> Result<(), SchemaError> {
-        fs::write(path, self.to_json_string())?;
+        write_atomic(path, self.to_json_string().as_bytes())?;
         Ok(())
     }
 
@@ -647,7 +647,7 @@ impl QuestionsFile {
     ///
     /// Returns [`SchemaError::Io`] on write failure.
     pub fn write_to_file(&self, path: &Path) -> Result<(), SchemaError> {
-        fs::write(path, self.to_json().to_pretty_string())?;
+        write_atomic(path, self.to_json().to_pretty_string().as_bytes())?;
         Ok(())
     }
 

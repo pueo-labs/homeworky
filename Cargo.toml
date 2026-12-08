@@ -7,12 +7,18 @@ members = [
 ]
 resolver = "3"
 
-[package]
-name = "homeworky"
-version = "0.0.0"
+[workspace.package]
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0"
+
+[package]
+name = "homeworky"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Local-first, quota-aware multi-route drafting pipeline that produces one reviewed draft to consider."
 publish = false
 

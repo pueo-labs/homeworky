@@ -65,7 +65,7 @@ Every job includes an optional, skippable study guide opening with 2-minute and 
 
 Read-only loopback discovery with explicit opt-in gates for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
 
-![homeworky native desktop app in Amber CRT theme showing local-first routes and native surfaces](docs/screenshots/tui-amber-routes.png)
+![homeworky native desktop app in Amber CRT theme showing local-first routes and native surfaces](docs/screenshots/gui-amber-routes.png)
 
 ## Pipeline
 
@@ -98,7 +98,7 @@ flowchart TD
 | # | Stage | What it does | Writes |
 | --- | --- | --- | --- |
 | 1 | Intake | Accepts a PDF, photo, screenshot, link, or pasted text as a starting point, binds the profile, and writes a framing brief: course and unit, what is actually being asked and why, rubric, formatting, expected level, prior materials, due date, length, and unstated implications. Asks you only for gaps it cannot infer. Decides whether the deliverable is a filled document, a composed essay, or both. | `brief/`, `framing-brief.md`, `requirements.json` |
-| 2 | Sources | Reads the course book and provided readings. Optionally finds a book through [Nemalo](https://github.com/blisspixel/nemalo), a local library tool, if you have it. Learns from lectures such as Khan Academy or YouTube only through transcripts or captions you supply or otherwise authorize, never by scraping. Fans remaining research out across the AI tools you have. Sources are kept. | `research/`, `sources.jsonl` |
+| 2 | Sources (`research`) | Reads the course book and provided readings. Optionally finds a book through [Nemalo](https://github.com/blisspixel/nemalo), a local library tool, if you have it. Learns from lectures such as Khan Academy or YouTube only through transcripts or captions you supply or otherwise authorize, never by scraping. Fans remaining research out across the AI tools you have. Sources are kept. | `research/`, `sources.jsonl` |
 | 3 | Outline | Plans the structure agentically, after short passes from several angles (for example the instructor, a critic, and a student at the target level). Checks every task and format requirement. | `outline.md`, `outline-check.json`, `perspectives/` |
 | 4 | Build | Writes each section, component, or form answer from the outline and the research, pitched at the profile's level, language, and culture. | `draft/` |
 | 5 | Refine | Reads the full draft end to end and fixes flow, gaps, and repetition. | `draft/`, `notes/` |
@@ -194,7 +194,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
-- Rust, few dependencies, fast, and tested. The skeleton has zero dependencies. Format libraries are an open question and have not been added.
+- Rust, few dependencies, fast, and tested. The core `homeworky` engine and CLI have zero external dependencies; companion workspace crates (`homeworky-mcp`, `homeworky-tui`, `homeworky-gui`) isolate surface dependencies cleanly. Native office format crates remain an open question and have not been added.
 
 The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md). Binding agent rules and invariants are in [AGENTS.md](AGENTS.md).
 
@@ -202,29 +202,36 @@ The full list, including what homeworky will not do, is in [docs/non-goals.md](d
 
 homeworky is an engine. Plugins, skills, and MCP servers are packaging. The same pipeline, profile, quota planner, and output rules sit behind every surface, with no second copy of the logic.
 
-- An Agent Plugins 1.0 package (`plugin.json`, `skills/homeworky/SKILL.md`, `mcp.json`), plus small shims where a vendor differs (a Claude Code manifest, and Cursor's `${CURSOR_PLUGIN_ROOT}` variable).
-- An MCP server, pinned to revision 2026-07-28 (Streamable HTTP, mandatory `server/discover`, no sampling). Open questions use elicitation, with a `questions.json` fallback and `homeworky answer`. Job verbs are stateless (`plan`, `start`, `status`, `answer`, `resume`, `receipt`); the job folder is the source of truth.
-- A full local app: the CLI first, then a TUI, then a native GUI. No webview or Electron. An optional self-hostable local web app is a maybe-later wave, still local and private. A hosted service is not on the roadmap.
+- An Agent Plugins 1.0 package (`plugin.json`, `skills/homeworky/SKILL.md`, `mcp.json`), plus small shims where a vendor differs (a Claude Code manifest, and a Cursor `mcp.cursor.json` shim).
+- An MCP server (`crates/homeworky-mcp`), pinned to revision `2026-07-28` (stdio and loopback-only Streamable HTTP with `Host` and `Origin` validation, mandatory `server/discover`, SEP-2640 `skills/*` + `resources/read`, no sampling or roots). Open questions use non-secret form-mode elicitation, with a `questions.json` fallback and `homeworky answer`. Job verbs are stateless (`plan`, `start`, `status`, `answer`, `resume`, `receipt`, `quiz`); the job folder is the source of truth.
+- A full local app: the CLI (`homeworky`), native TUI (`homeworky-tui`), and pure native cross-platform desktop GUI (`homeworky-gui` on Slint with `AccessKit`). No webview or Electron. An optional self-hostable local web app is a maybe-later wave, still local and private. A hosted service is not on the roadmap.
 
-The CLI is the reference surface. The skill is a thin wrapper over it and is validated with `skills-ref` in CI from Wave 1. See [architecture](docs/architecture.md) and [agent-plugin research](docs/research/2026-12-06-agent-plugins.md).
+The CLI is the reference surface. The skill is a thin wrapper over it and is validated with `skills-ref` in CI. See [CLI and surfaces reference](docs/cli-and-surfaces.md), [architecture](docs/architecture.md), and [agent-plugin research](docs/research/2026-12-06-agent-plugins.md).
 
 ## Documentation
 
 | Area | Document |
 | --- | --- |
+| Complete CLI, MCP, Plugin, TUI, and GUI reference | [docs/cli-and-surfaces.md](docs/cli-and-surfaces.md) |
+| Security and privacy controls | [docs/security.md](docs/security.md) |
+| Release notes and changelog | [CHANGELOG.md](CHANGELOG.md) |
 | Why homeworky | [docs/why.md](docs/why.md) |
 | Origin story | [docs/origin.md](docs/origin.md) |
-| Plan in waves | [ROADMAP.md](ROADMAP.md) |
+| Plan in waves (Waves 0 through 10) | [ROADMAP.md](ROADMAP.md) |
 | Intake and framing, stages, adapters, quota planner, QA, packaging surfaces, design bar | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
 | Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
-| Boundaries | [docs/non-goals.md](docs/non-goals.md) |
+| Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Quick lessons, Quiz me, and the optional tutor extras | [docs/design/quick-lessons.md](docs/design/quick-lessons.md) |
 | Tutoring sources for Quick lessons | [docs/research/2026-12-06-tutoring-quick-lessons.md](docs/research/2026-12-06-tutoring-quick-lessons.md) |
-| Questions waiting on a decision | [docs/open-questions.md](docs/open-questions.md) |
+| Questions resolved and waiting on decisions | [docs/open-questions.md](docs/open-questions.md) |
+| Wave 2 adapter conformance measurements | [docs/research/adapter-conformance.md](docs/research/adapter-conformance.md) |
+| Wave 8 local blind A/B evaluation report | [docs/eval/wave8-local-eval.md](docs/eval/wave8-local-eval.md) |
+| Wave 8 multi-model tool survey | [docs/research/multi-model-survey.md](docs/research/multi-model-survey.md) |
+| Wave 10 native GUI spike (Slint vs iced) | [docs/research/gui-spike.md](docs/research/gui-spike.md) |
 | Agent plugins, local routes, refusals, and GUI toolkit research | [docs/research/2026-12-06-agent-plugins.md](docs/research/2026-12-06-agent-plugins.md) |
 | Agent and contributor rules, including invariants | [AGENTS.md](AGENTS.md) |
-| Research notes with sources | [docs/research/README.md](docs/research/README.md) |
+| Research notes index | [docs/research/README.md](docs/research/README.md) |
 
 ## Quick Start
 
@@ -247,7 +254,7 @@ cargo run -p homeworky --locked -- prune --apply    # deletes old unpinned work/
 ### Agent-First Surfaces (Skills, Plugins 1.0, MCP 2026-07-28)
 
 - **Portable Agent Skill**: [`skills/homeworky/SKILL.md`](skills/homeworky/SKILL.md) (validated in CI with `skills-ref validate`).
-- **Agent Plugins 1.0 Package**: [`homeworky-plugin/`](homeworky-plugin/plugin.json) with [`mcp.json`](homeworky-plugin/mcp.json), Claude Code shim [`.claude-plugin/plugin.json`](homeworky-plugin/.claude-plugin/plugin.json), and Cursor `${CURSOR_PLUGIN_ROOT}` shim [`mcp.cursor.json`](homeworky-plugin/mcp.cursor.json).
+- **Agent Plugins 1.0 Package**: [`homeworky-plugin/`](homeworky-plugin/plugin.json) with [`mcp.json`](homeworky-plugin/mcp.json), Claude Code shim [`.claude-plugin/plugin.json`](homeworky-plugin/.claude-plugin/plugin.json), and Cursor shim [`mcp.cursor.json`](homeworky-plugin/mcp.cursor.json).
 - **MCP `2026-07-28` Server (`rmcp 3.12.1`)**:
   ```console
   cargo run -p homeworky-mcp --locked                        # stdio transport (default, logs on stderr)

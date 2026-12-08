@@ -220,55 +220,7 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
     let server = HomeworkyMcpServer::new(data.clone());
     let mock_url = spawn_mock_loopback_openai();
 
-    // 1. Start (Stage 1 intake) returns open gaps in shared `questions.json` + elicitation form schema.
-    let started = server
-        .start(Parameters(StartParams {
-            job_id: "rainwater-mcp".into(),
-            profile_id: "student1".into(),
-            prompt_text: "Title: Urban Rainwater Harvesting\n1. Explain how cisterns reduce runoff.\n2. Address installation cost trade-offs.\n".into(),
-            explicit_date: Some("2026-12-07".into()),
-        }))
-        .await
-        .expect("start")
-        .0;
-    assert!(!started.open_questions.is_empty());
-    assert!(started.open_questions.iter().all(|q| !q.secret));
-    assert!(started.elicitation_form_schema.is_some());
-
-    // 2. Answer Q1 through MCP, then answer Q2 through CLI; both write the exact same `questions.json`.
-    let q1 = started.open_questions[0].id.clone();
-    let ans = server
-        .answer(Parameters(AnswerParams {
-            job_id: "rainwater-mcp".into(),
-            question_id: q1.clone(),
-            value: "compose".into(),
-        }))
-        .await
-        .expect("mcp answer")
-        .0;
-    assert_eq!(ans.question_id, q1);
-
-    if started.open_questions.len() > 1 {
-        let q2 = started.open_questions[1].id.clone();
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let code = cli::run(
-            &[
-                "--data-dir".into(),
-                data.root().to_string_lossy().into_owned(),
-                "answer".into(),
-                "rainwater-mcp".into(),
-                "--id".into(),
-                q2,
-                "--value".into(),
-                "No rubric".into(),
-            ],
-            &mut std::io::Cursor::new(Vec::new()),
-            &mut out,
-            &mut err,
-        );
-        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
-    }
+    verify_start_and_answer_parity(&server, &data).await;
 
     // 3. Dry-run `plan` writes `plan.json`.
     let planned = server
@@ -305,6 +257,78 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
     verify_mcp_security_boundaries(&server, &data).await;
 
     let _ = fs::remove_dir_all(data.root());
+}
+
+async fn verify_start_and_answer_parity(server: &HomeworkyMcpServer, data: &DataDir) {
+    let started = server
+        .start(Parameters(StartParams {
+            job_id: "rainwater-mcp".into(),
+            profile_id: "student1".into(),
+            prompt_text: "Title: Urban Rainwater Harvesting\n1. Explain how cisterns reduce runoff.\n2. Address installation cost trade-offs.\n".into(),
+            explicit_date: Some("2026-12-07".into()),
+            overwrite: false,
+        }))
+        .await
+        .expect("start")
+        .0;
+    assert!(!started.open_questions.is_empty());
+    assert!(started.open_questions.iter().all(|q| !q.secret));
+    let schema = started
+        .elicitation_form_schema
+        .as_ref()
+        .expect("form schema");
+    let q1_field = &started.open_questions[0];
+    if !q1_field.choices.is_empty() {
+        assert!(schema["properties"][&q1_field.id]["enum"].is_array());
+    }
+
+    assert!(
+        server
+            .start(Parameters(StartParams {
+                job_id: "rainwater-mcp".into(),
+                profile_id: "student1".into(),
+                prompt_text: "Overwrite attempt".into(),
+                explicit_date: None,
+                overwrite: false,
+            }))
+            .await
+            .is_err()
+    );
+
+    let q1 = started.open_questions[0].id.clone();
+    let ans = server
+        .answer(Parameters(AnswerParams {
+            job_id: "rainwater-mcp".into(),
+            question_id: q1.clone(),
+            value: "  compose  ".into(),
+        }))
+        .await
+        .expect("mcp answer")
+        .0;
+    assert_eq!(ans.question_id, q1);
+    assert_eq!(ans.value, "compose");
+
+    if started.open_questions.len() > 1 {
+        let q2 = started.open_questions[1].id.clone();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = cli::run(
+            &[
+                "--data-dir".into(),
+                data.root().to_string_lossy().into_owned(),
+                "answer".into(),
+                "rainwater-mcp".into(),
+                "--id".into(),
+                q2,
+                "--value".into(),
+                "No rubric".into(),
+            ],
+            &mut std::io::Cursor::new(Vec::new()),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    }
 }
 
 async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_id: &str) {
@@ -357,6 +381,16 @@ async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &Data
             .await
             .is_err()
     );
+    // Missing job must return an error rather than fake empty success.
+    assert!(
+        server
+            .status(Parameters(JobIdParams {
+                job_id: "nonexistent-job-id".into(),
+            }))
+            .await
+            .is_err()
+    );
+    // Non-loopback and CRLF local_url must be rejected.
     assert!(
         server
             .resume(Parameters(ResumeParams {
@@ -371,6 +405,50 @@ async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &Data
             .await
             .is_err()
     );
+    assert!(
+        server
+            .plan(Parameters(PlanParams {
+                job_id: "rainwater-mcp".into(),
+                local_url: Some("http://127.0.0.1:11434/api\r\nX-Injected: 1".into()),
+                write: false,
+            }))
+            .await
+            .is_err()
+    );
+
+    // H-4: Streamable HTTP must reject cross-origin requests and non-loopback Host headers.
+    let app = HomeworkyMcpServer::new(data.clone()).into_streamable_http_router();
+    let bad_origin_req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header("host", "127.0.0.1")
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(axum::body::Body::from(
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#,
+        ))
+        .expect("build bad origin req");
+    let bad_origin_resp = app.clone().oneshot(bad_origin_req).await.expect("oneshot");
+    assert_eq!(bad_origin_resp.status(), StatusCode::FORBIDDEN);
+
+    let bad_host_req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header("host", "evil.example")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover")
+        .body(axum::body::Body::from(
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#,
+        ))
+        .expect("build bad host req");
+    let bad_host_resp = app.oneshot(bad_host_req).await.expect("oneshot");
+    assert_eq!(bad_host_resp.status(), StatusCode::FORBIDDEN);
+
     let non_loopback: std::net::SocketAddr = "0.0.0.0:9876".parse().expect("addr");
     assert!(
         serve_http_loopback(data.clone(), non_loopback)

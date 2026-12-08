@@ -130,10 +130,11 @@ impl LessonBudget {
         }
     }
 
-    /// Measures text length in the budget's unit (words or non-whitespace characters).
+    /// Measures text length in the budget's unit (words, or non-whitespace characters when
+    /// the locale and text use an unspaced script such as Japanese or Chinese).
     #[must_use]
     pub fn measure(self, text: &str) -> usize {
-        if self.uses_char_budget {
+        if self.uses_char_budget && has_cjk_or_thai_script(text) {
             count_chars_no_space(text)
         } else {
             count_words(text)
@@ -196,7 +197,7 @@ pub fn generate_study_guide(
         build_lesson_two(genre, reqs, first_source_id, &second_section, is_fr);
 
     let mut out = String::new();
-    let _ = writeln!(out, "# Study Guide: {}", reqs.title);
+    let _ = writeln!(out, "# Study Guide: {}", escape_html_inline(&reqs.title));
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -366,7 +367,8 @@ fn write_fifteen_min_section(
     let _ = writeln!(out, "   - Optional check (skip any time): {l1_check_q}");
     let _ = writeln!(
         out,
-        "   <details><summary>Show answer</summary>{l1_check_a}</details>"
+        "   <details><summary>Show answer</summary>{}</details>",
+        escape_html_inline(l1_check_a)
     );
     let _ = writeln!(out);
 
@@ -399,10 +401,15 @@ fn write_full_study_guide_section(
     let _ = writeln!(out);
     let _ = writeln!(out, "### Core ideas");
     for task in &reqs.tasks {
-        let _ = writeln!(out, "- [{}] {}", task.id, task.description);
+        let _ = writeln!(
+            out,
+            "- [{}] {}",
+            escape_html_inline(&task.id),
+            escape_html_inline(&task.description)
+        );
     }
     if reqs.tasks.is_empty() {
-        let _ = writeln!(out, "- Core focus of {}.", reqs.title);
+        let _ = writeln!(out, "- Core focus of {}.", escape_html_inline(&reqs.title));
     }
     let _ = writeln!(out);
 
@@ -420,7 +427,7 @@ fn write_full_study_guide_section(
     let _ = writeln!(
         out,
         "- Main stance: The draft answers '{}' directly using the provided evidence.",
-        reqs.title
+        escape_html_inline(&reqs.title)
     );
     let _ = writeln!(
         out,
@@ -432,11 +439,12 @@ fn write_full_study_guide_section(
     let _ = writeln!(
         out,
         "1. What is the central claim or method in '{}'?",
-        reqs.title
+        escape_html_inline(&reqs.title)
     );
     let _ = writeln!(
         out,
-        "   <details><summary>Show answer</summary>{l1_concept}</details>"
+        "   <details><summary>Show answer</summary>{}</details>",
+        escape_html_inline(l1_concept)
     );
     let _ = writeln!(
         out,
@@ -444,7 +452,8 @@ fn write_full_study_guide_section(
     );
     let _ = writeln!(
         out,
-        "   <details><summary>Show answer</summary>{l1_slip} [judgment]</details>"
+        "   <details><summary>Show answer</summary>{} [judgment]</details>",
+        escape_html_inline(l1_slip)
     );
     let _ = writeln!(out);
 
@@ -455,8 +464,39 @@ fn write_full_study_guide_section(
     );
     let _ = writeln!(
         out,
-        "<details><summary>Show answer</summary>Connect the main concept ({l1_title}) directly to source [{first_source_id}].</details>"
+        "<details><summary>Show answer</summary>Connect the main concept ({}) directly to source [{}].</details>",
+        escape_html_inline(l1_title),
+        escape_html_inline(first_source_id)
     );
+}
+
+fn escape_html_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn has_cjk_or_thai_script(text: &str) -> bool {
+    let cjk = text
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            (0x3040..=0x30FF).contains(&cp)
+                || (0x4E00..=0x9FFF).contains(&cp)
+                || (0x0E00..=0x0E7F).contains(&cp)
+        })
+        .count();
+    cjk >= 10
 }
 
 #[allow(clippy::type_complexity)]
@@ -608,6 +648,15 @@ pub fn lint_quick_lessons(
             });
         }
         let units = budget.measure(two);
+        if units < (budget.two_min_min / 3).max(20) {
+            issues.push(LessonLintIssue {
+                rule: "two_min_under_budget",
+                detail: format!(
+                    "2-minute size measured only {units} units (below minimum floor {})",
+                    (budget.two_min_min / 3).max(20)
+                ),
+            });
+        }
         if units > budget.two_min_max {
             issues.push(LessonLintIssue {
                 rule: "two_min_over_budget",
@@ -759,14 +808,46 @@ fn looks_like_math_formula(line: &str) -> bool {
     if trimmed.starts_with('#') || trimmed.starts_with('<') || trimmed.starts_with('_') {
         return false;
     }
-    let has_equals = trimmed.contains(" = ");
+    let has_equals = trimmed.contains(" = ") || has_compact_algebra_equals(trimmed);
     let has_operator = trimmed.contains(" + ")
         || trimmed.contains(" - ")
         || trimmed.contains(" * ")
         || trimmed.contains(" / ")
-        || trimmed.contains('\u{00b2}');
+        || trimmed.contains('\u{00b2}')
+        || trimmed.contains('^')
+        || has_compact_math_operator(trimmed);
     let has_var_digit = trimmed.chars().any(|c| c.is_ascii_digit());
     has_equals && has_operator && has_var_digit
+}
+
+fn has_compact_algebra_equals(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'='
+            && i > 0
+            && i + 1 < bytes.len()
+            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b')')
+            && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'-')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_compact_math_operator(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'+' | b'*' | b'/')
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_alphanumeric()
+            && bytes[i + 1].is_ascii_alphanumeric()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn extract_equation_snippet(task: &str) -> Option<String> {
@@ -792,6 +873,25 @@ fn contains_us_decimal(text: &str) -> bool {
     let bytes = text.as_bytes();
     for i in 1..bytes.len().saturating_sub(1) {
         if bytes[i] == b'.' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
+            // Walk back to a valid UTF-8 char boundary before inspecting the prefix.
+            let mut prefix_start = i.saturating_sub(16);
+            while prefix_start > 0 && !text.is_char_boundary(prefix_start) {
+                prefix_start -= 1;
+            }
+            let prefix = text[prefix_start..i].to_ascii_lowercase();
+            let before_digits = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
+            let is_v_prefix = before_digits.ends_with('v')
+                && before_digits[..before_digits.len().saturating_sub(1)]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric());
+            if is_v_prefix
+                || before_digits.contains("section ")
+                || before_digits.contains("chapter ")
+                || before_digits.contains("version ")
+            {
+                continue;
+            }
             return true;
         }
     }

@@ -13,24 +13,24 @@
 //! - All logs go strictly to `stderr`; `stdout` is reserved exclusively for MCP stdio framing.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
 use homeworky::fun::FunTone;
+use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
-use homeworky::paths::DataDir;
-use homeworky::planner::{PlanInput, compute_plan, read_ledger};
+use homeworky::paths::{DataDir, validate_id};
+use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use homeworky::profile::{CivilDate, ProfileBind, ProfileStore};
 use homeworky::quiz::{generate_quiz_bank, render_quiz_sheet};
-use homeworky::retention::{Config, now_epoch_secs};
-use homeworky::routes::{
-    DEFAULT_LOCAL_ENDPOINT, LocalOpenAiAdapter, SystemProbeEnv, detect_routes,
-};
-use homeworky::schema::Requirements;
+use homeworky::retention::{Config, now_epoch_secs, resolve_local_url};
+use homeworky::routes::{LocalOpenAiAdapter, SystemProbeEnv, detect_routes};
+use homeworky::schema::{QuestionsFile, Requirements};
 use homeworky::sources::read_source_records;
 use homeworky::study_guide::lint_quick_lessons;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -79,6 +79,13 @@ pub struct PlanOutput {
     pub plan: serde_json::Value,
 }
 
+/// Maximum prompt text bytes accepted via MCP `start` (1 MiB).
+const MAX_MCP_PROMPT_BYTES: usize = 1024 * 1024;
+/// Maximum Stage 4 candidate versions accepted via MCP `resume`.
+const MAX_MCP_VERSIONS: usize = 5;
+/// Maximum Stage 6 refinement loops accepted via MCP `resume`.
+const MAX_MCP_LOOPS: u64 = 10;
+
 /// Input for the `start` tool (Stage 1 intake).
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StartParams {
@@ -90,6 +97,9 @@ pub struct StartParams {
     pub prompt_text: String,
     /// Optional explicit date string for header/date formatting.
     pub explicit_date: Option<String>,
+    /// When `true`, allows overwriting an existing `work/<job-id>/requirements.json`.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 /// Non-secret form-mode elicitation gap backed by `questions.json`.
@@ -101,6 +111,9 @@ pub struct ElicitationGap {
     pub field: String,
     /// Plain-language question to ask the user.
     pub question: String,
+    /// Optional allowed choice list (matches `questions.json` choices).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     /// Always `false`: MCP elicitation in homeworky never asks for secrets or credentials.
     pub secret: bool,
 }
@@ -261,6 +274,7 @@ pub struct QuizOutput {
 #[derive(Clone, Debug)]
 pub struct HomeworkyMcpServer {
     data_dir: Arc<DataDir>,
+    job_locks: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -270,8 +284,24 @@ impl HomeworkyMcpServer {
     pub fn new(data_dir: DataDir) -> Self {
         Self {
             data_dir: Arc::new(data_dir),
+            job_locks: Arc::new(Mutex::new(HashMap::new())),
             tool_router: Self::tool_router(),
         }
+    }
+
+    fn lock_for_job(&self, job_id: &str) -> Result<Arc<tokio::sync::Mutex<()>>, McpError> {
+        validate_id(job_id).map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let mut guard = self
+            .job_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = guard.get(job_id).and_then(Weak::upgrade) {
+            return Ok(existing);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        guard.insert(job_id.to_owned(), Arc::downgrade(&lock));
+        Ok(lock)
     }
 
     /// Returns the underlying `DataDir`.
@@ -293,13 +323,24 @@ impl HomeworkyMcpServer {
         Skill::new(SKILL_URI, fm, SkillResources::Files(vec![res]))
     }
 
-    /// Builds an Axum [`Router`] mounting Streamable HTTP at `/mcp`.
+    /// Builds an Axum [`Router`] mounting Streamable HTTP at `/mcp` with strict loopback
+    /// `Host` validation and enforced `Origin` validation (MCP Streamable HTTP security gate).
     pub fn into_streamable_http_router(self) -> Router {
         let data_dir = (*self.data_dir).clone();
+        let job_locks = Arc::clone(&self.job_locks);
+        let config = StreamableHttpServerConfig::default()
+            .with_allowed_hosts(["localhost", "127.0.0.1", "::1"])
+            .enforce_origin_validation();
         let service = StreamableHttpService::new(
-            move || Ok(Self::new(data_dir.clone())),
+            move || {
+                Ok(Self {
+                    data_dir: Arc::new(data_dir.clone()),
+                    job_locks: Arc::clone(&job_locks),
+                    tool_router: Self::tool_router(),
+                })
+            },
             Arc::new(LocalSessionManager::default()),
-            StreamableHttpServerConfig::default(),
+            config,
         );
         Router::new().nest_service("/mcp", service)
     }
@@ -316,40 +357,49 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<PlanParams>,
     ) -> Result<Json<PlanOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let reqs = Requirements::read_from_file(&layout.requirements_path())
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let config = Config::load_or_default(&self.data_dir)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let ledger = read_ledger(&layout.ledger_path())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let env = SystemProbeEnv;
-        let inv = detect_routes(
-            &env,
-            &config,
-            params.local_url.as_deref(),
-            Duration::from_secs(1),
-        );
-        let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
-        let plan = compute_plan(&input);
-        let plan_path = if params.write {
-            let p = layout.plan_path();
-            plan.write_to_file(&p)
+        if let Some(ref url) = params.local_url {
+            LoopbackEndpoint::parse(url)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        }
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<PlanOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let reqs = Requirements::read_from_file(&layout.requirements_path())
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let config = Config::load_or_default(&data_dir)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            Some(p.to_string_lossy().into_owned())
-        } else {
-            None
-        };
-        let plan_val: serde_json::Value = serde_json::from_str(&plan.to_json().to_compact_string())
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(Json(PlanOutput {
-            job_id: params.job_id,
-            plan_path,
-            plan: plan_val,
-        }))
+            let ledger = read_workspace_ledger(&data_dir);
+            let env = SystemProbeEnv;
+            let inv = detect_routes(
+                &env,
+                &config,
+                params.local_url.as_deref(),
+                Duration::from_secs(1),
+            );
+            let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
+            let plan = compute_plan(&input);
+            let plan_path = if params.write {
+                let p = layout.plan_path();
+                plan.write_to_file(&p)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                Some(p.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            let plan_val: serde_json::Value =
+                serde_json::from_str(&plan.to_json().to_compact_string())
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            Ok(PlanOutput {
+                job_id: params.job_id,
+                plan_path,
+                plan: plan_val,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 
     /// Stage 1 intake (`homeworky intake`): writes `framing-brief.md`, `requirements.json`, and `questions.json`.
@@ -361,49 +411,76 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<StartParams>,
     ) -> Result<Json<StartOutput>, McpError> {
-        let store = ProfileStore::new(&self.data_dir);
-        let profile = store
-            .load(&params.profile_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let req = IntakeRequest {
-            job_id: params.job_id.clone(),
-            sources: vec![IntakeSource::PastedText {
-                label: "mcp-prompt.txt".into(),
-                content: params.prompt_text,
-            }],
-            explicit_date: params.explicit_date,
-            level_override: None,
-            today: CivilDate::today_utc(),
-        };
-        let res = run_intake(&self.data_dir, &profile, &req)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let gaps: Vec<ElicitationGap> = res
-            .requirements
-            .open_gaps
-            .iter()
-            .filter(|g| g.answer.is_none())
-            .map(|g| ElicitationGap {
-                id: g.id.clone(),
-                field: g.field.clone(),
-                question: g.question.clone(),
-                secret: false,
-            })
-            .collect();
-        let form_schema = build_form_elicitation_schema(&gaps);
-        Ok(Json(StartOutput {
-            job_id: res.layout.job_id().to_owned(),
-            work_dir: res.layout.work_dir().to_string_lossy().into_owned(),
-            output_dir: res.layout.output_dir().to_string_lossy().into_owned(),
-            output_mode: res
+        if params.prompt_text.len() > MAX_MCP_PROMPT_BYTES {
+            return Err(McpError::invalid_params(
+                format!("prompt_text exceeds maximum size of {MAX_MCP_PROMPT_BYTES} bytes"),
+                None,
+            ));
+        }
+        let job_lock = self.lock_for_job(&params.job_id)?;
+        let _guard = job_lock.lock().await;
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<StartOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !params.overwrite && layout.requirements_path().is_file() {
+                return Err(McpError::invalid_params(
+                    format!(
+                        "job '{}' already exists; pass overwrite=true to re-run Stage 1 intake",
+                        params.job_id
+                    ),
+                    None,
+                ));
+            }
+            let store = ProfileStore::new(&data_dir);
+            let profile = store
+                .load(&params.profile_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let req = IntakeRequest {
+                job_id: params.job_id.clone(),
+                sources: vec![IntakeSource::PastedText {
+                    label: "mcp-prompt.txt".into(),
+                    content: params.prompt_text,
+                }],
+                explicit_date: params.explicit_date,
+                level_override: None,
+                today: CivilDate::today_utc(),
+            };
+            let res = run_intake(&data_dir, &profile, &req)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let gaps: Vec<ElicitationGap> = res
                 .requirements
-                .output_mode
-                .map_or_else(|| "missing".into(), |m| m.as_str().to_owned()),
-            tasks: res.requirements.tasks.len(),
-            rubric_criteria: res.requirements.rubric.len(),
-            questions_path: res.layout.questions_path().to_string_lossy().into_owned(),
-            open_questions: gaps,
-            elicitation_form_schema: form_schema,
-        }))
+                .open_gaps
+                .iter()
+                .filter(|g| g.answer.is_none())
+                .map(|g| ElicitationGap {
+                    id: g.id.clone(),
+                    field: g.field.clone(),
+                    question: g.question.clone(),
+                    choices: g.choices.clone(),
+                    secret: false,
+                })
+                .collect();
+            let form_schema = build_form_elicitation_schema(&gaps);
+            Ok(StartOutput {
+                job_id: res.layout.job_id().to_owned(),
+                work_dir: res.layout.work_dir().to_string_lossy().into_owned(),
+                output_dir: res.layout.output_dir().to_string_lossy().into_owned(),
+                output_mode: res
+                    .requirements
+                    .output_mode
+                    .map_or_else(|| "missing".into(), |m| m.as_str().to_owned()),
+                tasks: res.requirements.tasks.len(),
+                rubric_criteria: res.requirements.rubric.len(),
+                questions_path: res.layout.questions_path().to_string_lossy().into_owned(),
+                open_questions: gaps,
+                elicitation_form_schema: form_schema,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 
     /// Inspect job folder progress and deliverables.
@@ -415,80 +492,110 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<JobIdParams>,
     ) -> Result<Json<StatusOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let reqs_opt = Requirements::read_from_file(&layout.requirements_path()).ok();
-        let pending_gaps: Vec<ElicitationGap> = reqs_opt.as_ref().map_or_default(|r| {
-            r.open_gaps
-                .iter()
-                .filter(|g| g.answer.is_none())
-                .map(|g| ElicitationGap {
-                    id: g.id.clone(),
-                    field: g.field.clone(),
-                    question: g.question.clone(),
-                    secret: false,
-                })
-                .collect()
-        });
-        let deliverable_path = [
-            layout.output_dir().join("deliverable.md"),
-            layout.output_dir().join("filled-draft.md"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned());
-        let study_guide_path = layout
-            .study_guide_path()
-            .is_file()
-            .then(|| layout.study_guide_path().to_string_lossy().into_owned());
-        let handoff_path = layout
-            .handoff_path()
-            .is_file()
-            .then(|| layout.handoff_path().to_string_lossy().into_owned());
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<StatusOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !layout.work_dir().exists() && !layout.output_dir().exists() {
+                return Err(McpError::invalid_params(
+                    format!("job '{}' not found", params.job_id),
+                    None,
+                ));
+            }
+            let reqs_opt = Requirements::read_from_file(&layout.requirements_path()).ok();
+            let pending_gaps: Vec<ElicitationGap> =
+                if let Ok(qf) = QuestionsFile::read_from_file(&layout.questions_path()) {
+                    qf.questions
+                        .iter()
+                        .filter(|g| g.answer.is_none())
+                        .map(|g| ElicitationGap {
+                            id: g.id.clone(),
+                            field: g.field.clone(),
+                            question: g.question.clone(),
+                            choices: g.choices.clone(),
+                            secret: false,
+                        })
+                        .collect()
+                } else {
+                    reqs_opt.as_ref().map_or_default(|r| {
+                        r.open_gaps
+                            .iter()
+                            .filter(|g| g.answer.is_none())
+                            .map(|g| ElicitationGap {
+                                id: g.id.clone(),
+                                field: g.field.clone(),
+                                question: g.question.clone(),
+                                choices: g.choices.clone(),
+                                secret: false,
+                            })
+                            .collect()
+                    })
+                };
+            let deliverable_path = [
+                layout.output_dir().join("deliverable.md"),
+                layout.output_dir().join("filled-draft.md"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned());
+            let study_guide_path = layout
+                .study_guide_path()
+                .is_file()
+                .then(|| layout.study_guide_path().to_string_lossy().into_owned());
+            let handoff_path = layout
+                .handoff_path()
+                .is_file()
+                .then(|| layout.handoff_path().to_string_lossy().into_owned());
 
-        let quick_lessons_lint_issues = if let (Some(reqs), Ok(bind), Ok(guide)) = (
-            reqs_opt.as_ref(),
-            ProfileBind::read_from_job(&layout),
-            fs::read_to_string(layout.study_guide_path()),
-        ) {
-            Some(lint_quick_lessons(&guide, &bind, reqs).len())
-        } else {
-            None
-        };
+            let quick_lessons_lint_issues = if let (Some(reqs), Ok(bind), Ok(guide)) = (
+                reqs_opt.as_ref(),
+                ProfileBind::read_from_job(&layout),
+                fs::read_to_string(layout.study_guide_path()),
+            ) {
+                Some(lint_quick_lessons(&guide, &bind, reqs).len())
+            } else {
+                None
+            };
 
-        let mut completed_stages = Vec::new();
-        if layout.requirements_path().is_file() {
-            completed_stages.push("intake".into());
-        }
-        if layout.sources_path().is_file() {
-            completed_stages.push("research".into());
-        }
-        if layout.outline_path().is_file() {
-            completed_stages.push("outline".into());
-        }
-        if layout.draft_dir().join("full-draft.md").is_file() {
-            completed_stages.push("build".into());
-        }
-        if layout.qa_report_path().is_file() {
-            completed_stages.push("qa".into());
-        }
-        if deliverable_path.is_some() {
-            completed_stages.push("voice".into());
-        }
+            let mut completed_stages = Vec::new();
+            if layout.requirements_path().is_file() {
+                completed_stages.push("intake".into());
+            }
+            if layout.sources_path().is_file() {
+                completed_stages.push("research".into());
+            }
+            if layout.outline_path().is_file() {
+                completed_stages.push("outline".into());
+            }
+            if layout.draft_dir().join("full-draft.md").is_file() {
+                completed_stages.push("build".into());
+            }
+            if layout.notes_dir().join("readthrough.md").is_file() {
+                completed_stages.push("refine".into());
+            }
+            if layout.qa_report_path().is_file() {
+                completed_stages.push("qa".into());
+            }
+            if deliverable_path.is_some() {
+                completed_stages.push("voice".into());
+            }
 
-        Ok(Json(StatusOutput {
-            job_id: params.job_id,
-            completed_stages,
-            has_receipt: layout.receipt_path().is_file(),
-            open_questions: pending_gaps.len(),
-            pending_gaps,
-            deliverable_path,
-            study_guide_path,
-            handoff_path,
-            quick_lessons_lint_issues,
-        }))
+            Ok(StatusOutput {
+                job_id: params.job_id,
+                completed_stages,
+                has_receipt: layout.receipt_path().is_file(),
+                open_questions: pending_gaps.len(),
+                pending_gaps,
+                deliverable_path,
+                study_guide_path,
+                handoff_path,
+                quick_lessons_lint_issues,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 
     /// Answer an open non-secret question in shared `questions.json` (same file as `homeworky answer`).
@@ -500,24 +607,31 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<AnswerParams>,
     ) -> Result<Json<AnswerOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
+        let job_lock = self.lock_for_job(&params.job_id)?;
+        let _guard = job_lock.lock().await;
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<AnswerOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let gap = answer_question(
+                &data_dir,
+                &params.job_id,
+                &params.question_id,
+                &params.value,
+            )
             .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let gap = answer_question(
-            &self.data_dir,
-            &params.job_id,
-            &params.question_id,
-            &params.value,
-        )
-        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        Ok(Json(AnswerOutput {
-            job_id: params.job_id,
-            question_id: gap.id,
-            field: gap.field,
-            value: params.value,
-            questions_path: layout.questions_path().to_string_lossy().into_owned(),
-        }))
+            Ok(AnswerOutput {
+                job_id: params.job_id,
+                question_id: gap.id,
+                field: gap.field,
+                value: gap.answer.unwrap_or_else(|| params.value.trim().to_owned()),
+                questions_path: layout.questions_path().to_string_lossy().into_owned(),
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 
     /// Run or resume Stages 2..=9 against a local loopback OpenAI-compatible endpoint.
@@ -529,27 +643,31 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<ResumeParams>,
     ) -> Result<Json<ResumeOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let url = params
-            .local_url
-            .unwrap_or_else(|| DEFAULT_LOCAL_ENDPOINT.to_owned());
-        let adapter = LocalOpenAiAdapter::from_url(&url, Duration::from_secs(120))
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let job_lock = self.lock_for_job(&params.job_id)?;
+        let _guard = job_lock.lock().await;
         let tone = match params.tone.as_deref() {
             Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
             None => FunTone::Chill,
         };
+        let versions = params.versions.unwrap_or(1).clamp(1, MAX_MCP_VERSIONS);
+        let max_loops = params.max_loops.unwrap_or(1).min(MAX_MCP_LOOPS);
         let judge_model = params.judge_model.unwrap_or_else(|| params.model.clone());
         let data_dir = (*self.data_dir).clone();
-        let res = tokio::task::spawn_blocking(move || {
+        let job_id_bg = params.job_id.clone();
+        let res = tokio::task::spawn_blocking(move || -> Result<_, McpError> {
+            let layout = data_dir
+                .job(&job_id_bg)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let config = Config::load_or_default(&data_dir)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let url = resolve_local_url(params.local_url.as_deref(), &config);
+            let adapter = LocalOpenAiAdapter::from_url(&url, Duration::from_secs(120))
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
             let opts = PipelineRunOptions {
                 writer: (&adapter, params.model),
                 judge: (&adapter, judge_model),
-                versions: params.versions.unwrap_or(1).max(1),
-                max_loops: params.max_loops.unwrap_or(1),
+                versions,
+                max_loops,
                 voice: VoiceOptions {
                     retonr_binary: None,
                     export_docx: false,
@@ -558,10 +676,10 @@ impl HomeworkyMcpServer {
                 resume: true,
             };
             run_full_pipeline(&data_dir, &layout, &opts)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))
         })
         .await
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
 
         Ok(Json(ResumeOutput {
             job_id: params.job_id,
@@ -590,19 +708,24 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<JobIdParams>,
     ) -> Result<Json<ReceiptOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let raw = fs::read_to_string(layout.receipt_path())
-            .map_err(|e| McpError::invalid_params(format!("receipt not found: {e}"), None))?;
-        let val: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        Ok(Json(ReceiptOutput {
-            job_id: params.job_id,
-            receipt_path: layout.receipt_path().to_string_lossy().into_owned(),
-            receipt: val,
-        }))
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<ReceiptOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let raw = fs::read_to_string(layout.receipt_path())
+                .map_err(|e| McpError::invalid_params(format!("receipt not found: {e}"), None))?;
+            let val: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            Ok(ReceiptOutput {
+                job_id: params.job_id,
+                receipt_path: layout.receipt_path().to_string_lossy().into_owned(),
+                receipt: val,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 
     /// Opt-in `Quiz me` study sheet generator (>= 20 questions with click-to-show answers).
@@ -614,31 +737,36 @@ impl HomeworkyMcpServer {
         &self,
         Parameters(params): Parameters<QuizParams>,
     ) -> Result<Json<QuizOutput>, McpError> {
-        let layout = self
-            .data_dir
-            .job(&params.job_id)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let reqs = Requirements::read_from_file(&layout.requirements_path())
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let bind = ProfileBind::read_from_job(&layout)
-            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-        let tone = match params.tone.as_deref() {
-            Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
-            None => FunTone::Chill,
-        };
-        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
-        let draft = fs::read_to_string(layout.output_dir().join("deliverable.md"))
-            .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
-            .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
-            .unwrap_or_default();
-        let bank = generate_quiz_bank(&params.job_id, &reqs, &bind, &sources, &draft, tone);
-        let sheet = render_quiz_sheet(&bank, bind.effective_level());
-        Ok(Json(QuizOutput {
-            job_id: params.job_id,
-            question_count: bank.questions.len(),
-            tone: tone.as_str().to_owned(),
-            markdown_sheet: sheet,
-        }))
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<QuizOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let reqs = Requirements::read_from_file(&layout.requirements_path())
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let bind = ProfileBind::read_from_job(&layout)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let tone = match params.tone.as_deref() {
+                Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
+                None => FunTone::Chill,
+            };
+            let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+            let draft = fs::read_to_string(layout.output_dir().join("deliverable.md"))
+                .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
+                .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+                .unwrap_or_default();
+            let bank = generate_quiz_bank(&params.job_id, &reqs, &bind, &sources, &draft, tone);
+            let sheet = render_quiz_sheet(&bank, bind.effective_level());
+            Ok(QuizOutput {
+                job_id: params.job_id,
+                question_count: bank.questions.len(),
+                tone: tone.as_str().to_owned(),
+                markdown_sheet: sheet,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
     }
 }
 
@@ -728,14 +856,17 @@ pub fn build_form_elicitation_schema(gaps: &[ElicitationGap]) -> Option<serde_js
     }
     let mut props = serde_json::Map::new();
     for g in gaps {
-        props.insert(
-            g.id.clone(),
-            serde_json::json!({
-                "type": "string",
-                "title": g.field,
-                "description": g.question
-            }),
-        );
+        let mut field_schema = serde_json::json!({
+            "type": "string",
+            "title": g.field,
+            "description": g.question
+        });
+        if !g.choices.is_empty()
+            && let Some(obj) = field_schema.as_object_mut()
+        {
+            obj.insert("enum".into(), serde_json::json!(g.choices));
+        }
+        props.insert(g.id.clone(), field_schema);
     }
     Some(serde_json::json!({
         "type": "object",

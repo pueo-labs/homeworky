@@ -29,5 +29,5 @@ These are decisions, not gaps. Changing one needs the owner's say.
 - Not a replacement for the person. The output is a draft to consider.
 - No legal advice, and no claim that any use is allowed anywhere. Users follow their institution's rules.
 - Not a general agent framework or coding orchestrator. For that kind of work see the sibling project devvy.
-- Not a webview or Electron app. The first-party GUI is native (Slint first, iced runner-up, decided by a spike).
+- Not a webview or Electron app. The first-party GUI is pure native Rust (Slint 1.19.1 selected after the Wave 10 spike; see [GUI spike](research/gui-spike.md)).
 - No automatic reroute after a vendor refusal or policy block, and no rewriting of a prompt to disguise the task or avoid a classifier.

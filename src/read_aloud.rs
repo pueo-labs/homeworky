@@ -5,10 +5,12 @@
 //! cloud calls unless explicitly opted in.
 
 use std::fmt;
-use std::io;
-use std::process::Command;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
-use crate::routes::find_in_path;
+use crate::routes::{find_in_path, strip_api_key_env};
 
 /// Section slice to read aloud from `study-guide.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +195,10 @@ fn strip_markdown(line: &str) -> String {
 
 /// Speaks a list of segments using the detected local OS TTS engine (never calls cloud TTS).
 ///
+/// Honors each segment's `pause_after_ms` between spoken segments, passes `--` before text
+/// arguments on Unix tools, and pipes text over stdin on Windows PowerShell SAPI to prevent
+/// argument or command injection.
+///
 /// # Errors
 ///
 /// Returns [`ReadAloudError`] if no local TTS backend is installed or the OS command fails.
@@ -203,32 +209,74 @@ pub fn speak_local(
     if backend == LocalTtsBackend::Unavailable {
         return Err(ReadAloudError::NoLocalEngine);
     }
-    let full_text = segments
-        .iter()
-        .map(|s| s.text.as_str())
-        .collect::<Vec<_>>()
-        .join(". ");
 
+    for seg in segments {
+        let clean: String = seg
+            .text
+            .chars()
+            .filter(|&c| c != '\0' && (!c.is_control() || c == ' '))
+            .collect();
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            speak_one_segment(trimmed, backend)?;
+        }
+        if seg.pause_after_ms > 0 {
+            thread::sleep(Duration::from_millis(seg.pause_after_ms.min(10_000)));
+        }
+    }
+    Ok(())
+}
+
+fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAloudError> {
     match backend {
         LocalTtsBackend::MacOsSay => {
-            let status = Command::new("say").arg(&full_text).status()?;
+            let mut cmd = Command::new("say");
+            strip_api_key_env(&mut cmd);
+            let status = cmd.arg("--").arg(text).stdin(Stdio::null()).status()?;
             if !status.success() {
                 return Err(ReadAloudError::CommandFailed("say"));
             }
         }
         LocalTtsBackend::LinuxSpdSay => {
-            let status = Command::new("spd-say").arg(&full_text).status()?;
+            let mut cmd = Command::new("spd-say");
+            strip_api_key_env(&mut cmd);
+            let status = cmd
+                .args(["--wait", "--"])
+                .arg(text)
+                .stdin(Stdio::null())
+                .status()?;
             if !status.success() {
                 return Err(ReadAloudError::CommandFailed("spd-say"));
             }
         }
         LocalTtsBackend::WindowsSapi => {
-            // Pass text via environment variable so untrusted text can never inject PowerShell code.
-            let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:HOMEWORKY_TTS_TEXT)";
-            let status = Command::new("powershell")
-                .args(["-NoProfile", "-Command", script])
-                .env("HOMEWORKY_TTS_TEXT", &full_text)
-                .status()?;
+            let shell = if find_in_path("powershell").is_some() {
+                "powershell"
+            } else if find_in_path("pwsh").is_some() {
+                "pwsh"
+            } else {
+                return Err(ReadAloudError::NoLocalEngine);
+            };
+            // Pass text over stdin so untrusted text can never inject PowerShell code or hit env limits.
+            let script = "Add-Type -AssemblyName System.Speech; $t = [Console]::In.ReadToEnd(); $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($t)";
+            let mut cmd = Command::new(shell);
+            strip_api_key_env(&mut cmd);
+            let mut child = cmd
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let writer_handle = child.stdin.take().map(|mut stdin| {
+                let owned = text.to_owned();
+                thread::spawn(move || {
+                    let _ = stdin.write_all(owned.as_bytes());
+                })
+            });
+            let status = child.wait()?;
+            if let Some(handle) = writer_handle {
+                let _ = handle.join();
+            }
             if !status.success() {
                 return Err(ReadAloudError::CommandFailed("powershell SAPI"));
             }

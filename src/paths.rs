@@ -7,8 +7,121 @@
 use std::env;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Default maximum byte size for user-supplied local text inputs (16 MiB).
+pub const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Reads a regular local UTF-8 text file enforcing a strict byte limit.
+///
+/// Rejects non-regular files (such as directories or FIFOs/device nodes) and files
+/// exceeding `max_bytes` using a bounded stream reader so growing files cannot exhaust memory.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if the path cannot be opened, is not a regular file, exceeds
+/// `max_bytes`, or is not valid UTF-8.
+pub fn read_bounded_text_file(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("'{}' is not a regular file", path.display()),
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "'{}' exceeds maximum size of {max_bytes} bytes",
+                path.display()
+            ),
+        ));
+    }
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "'{}' exceeds maximum size of {max_bytes} bytes",
+                path.display()
+            ),
+        ));
+    }
+    String::from_utf8(buf).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+/// Writes `bytes` atomically to `path` via a sibling temporary file and rename.
+///
+/// Prevents truncated or half-written state/draft files if the process is interrupted.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if parent directory creation, temp-file write/sync, or rename fails.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_impl(path, bytes, false)
+}
+
+/// Writes `bytes` atomically to `path` with user-private (`0o600` on Unix) permissions.
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if writing, setting permissions, or renaming fails.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_impl(path, bytes, true)
+}
+
+fn write_atomic_impl(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    #[cfg(not(unix))]
+    let _ = private;
+
+    match fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(rename_err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(rename_err)
+        }
+    }
+}
 
 /// Reserved Windows device names rejected as job or profile identifiers on all platforms.
 const RESERVED_NAMES: &[&str] = &[
@@ -110,32 +223,95 @@ pub fn validate_id(id: &str) -> Result<(), PathError> {
 }
 
 /// Normalizes a path lexically without requiring it to exist on disk.
+///
+/// Preserves leading `..` components on relative paths so `../work` is never collapsed
+/// into `work`.
 #[must_use]
 pub fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !matches!(
-                    out.components().next_back(),
-                    Some(Component::RootDir | Component::Prefix(_)) | None
-                ) {
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
                     out.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir) | None => {
+                    out.push(Component::ParentDir);
+                }
+                Some(Component::CurDir) => {
+                    out.pop();
+                    out.push(Component::ParentDir);
+                }
+            },
             other => out.push(other.as_os_str()),
         }
     }
     out
 }
 
-/// Returns `true` if `candidate` is equal to or lexically nested under `parent`.
+/// Resolves relative paths against the current working directory and canonicalizes the
+/// deepest existing ancestor so symlinks and relative paths compare accurately.
+#[must_use]
+pub fn resolve_for_comparison(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        normalize_lexical(path)
+    } else if let Ok(cwd) = env::current_dir() {
+        normalize_lexical(&cwd.join(path))
+    } else {
+        normalize_lexical(path)
+    };
+
+    let mut existing = abs.as_path();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if existing.exists() {
+            if let Ok(mut canon) = fs::canonicalize(existing) {
+                for part in suffix.into_iter().rev() {
+                    canon.push(part);
+                }
+                return normalize_lexical(&canon);
+            }
+            break;
+        }
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent;
+    }
+    abs
+}
+
+fn normalized_components(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|c| {
+            let s = c.as_os_str().to_string_lossy().into_owned();
+            #[cfg(windows)]
+            {
+                s.to_ascii_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                s
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` if `candidate` is equal to or nested under `parent`.
+///
+/// Resolves relative paths, deepest existing symlink ancestors, and case-insensitive
+/// Windows path components.
 #[must_use]
 pub fn is_same_or_nested(candidate: &Path, parent: &Path) -> bool {
-    let cand = normalize_lexical(candidate);
-    let par = normalize_lexical(parent);
-    cand == par || cand.starts_with(&par)
+    let cand = normalized_components(&resolve_for_comparison(candidate));
+    let par = normalized_components(&resolve_for_comparison(parent));
+    !par.is_empty() && cand.len() >= par.len() && cand[..par.len()] == par[..]
 }
 
 /// Resolves the default platform data directory for homeworky.
@@ -288,7 +464,13 @@ impl DataDir {
     ///
     /// Returns [`PathError::Io`] if directory creation fails.
     pub fn ensure_base_dirs(&self) -> Result<(), PathError> {
-        fs::create_dir_all(self.profiles_dir())?;
+        let profiles = self.profiles_dir();
+        fs::create_dir_all(&profiles)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&profiles, fs::Permissions::from_mode(0o700));
+        }
         fs::create_dir_all(self.work_root())?;
         fs::create_dir_all(&self.output_root)?;
         Ok(())

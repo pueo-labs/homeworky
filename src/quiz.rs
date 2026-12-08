@@ -12,13 +12,12 @@
 //!   `work/<job-id>/`, zero cross-job streaks, zero telemetry).
 
 use std::fmt;
-use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use crate::fun::{FunTone, quiz_feedback_line, render_local_meme_card};
 use crate::json::JsonValue;
-use crate::paths::JobLayout;
+use crate::paths::{JobLayout, write_atomic};
 use crate::profile::{EducationLevel, ProfileBind};
 use crate::retention::now_epoch_secs;
 use crate::schema::Requirements;
@@ -753,8 +752,11 @@ fn extract_keywords(text: &str) -> Vec<String> {
     ];
     let mut out = Vec::new();
     for tok in text.split(|c: char| !c.is_alphanumeric()) {
-        let lower = tok.to_ascii_lowercase();
-        if lower.len() >= 4 && !stopwords.contains(&lower.as_str()) && !out.contains(&lower) {
+        let lower = tok.to_lowercase();
+        if lower.chars().count() >= 4
+            && !stopwords.contains(&lower.as_str())
+            && !out.contains(&lower)
+        {
             out.push(lower);
         }
         if out.len() >= 5 {
@@ -775,7 +777,7 @@ pub fn render_quiz_sheet(bank: &QuizBank, level: &EducationLevel) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
-    let _ = writeln!(out, "# Quiz Me: {}", bank.title);
+    let _ = writeln!(out, "# Quiz Me: {}", escape_html_quiz(&bank.title));
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -804,15 +806,53 @@ pub fn render_quiz_sheet(bank: &QuizBank, level: &EducationLevel) -> String {
         } else {
             format!("[{}]", q.kind.as_str())
         };
-        let _ = writeln!(out, "{}. {} {}", q.number, tag, q.prompt);
+        let _ = writeln!(out, "{}. {} {}", q.number, tag, escape_html_quiz(&q.prompt));
         let _ = writeln!(
             out,
             "   <details><summary>Show answer</summary><strong>Answer:</strong> {} - {} (See Quick lessons: {})</details>",
-            q.expected_answer, q.explanation, q.lesson_ref
+            escape_html_quiz(&q.expected_answer),
+            escape_html_quiz(&q.explanation),
+            escape_html_quiz(&q.lesson_ref)
         );
         let _ = writeln!(out);
     }
     out
+}
+
+fn escape_html_quiz(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\r' | '\n' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn tokenize_lower(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '.' && c != ',')
+        .map(|s| {
+            let trimmed = s.trim_matches(|c: char| matches!(c, '.' | ','));
+            // Preserve leading '-' for negative numbers like `-5`, strip stray punctuation hyphens.
+            if trimmed.starts_with('-')
+                && trimmed.len() > 1
+                && trimmed.as_bytes()[1].is_ascii_digit()
+            {
+                trimmed.trim_end_matches('-')
+            } else {
+                trimmed.trim_matches('-')
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Deterministically evaluates a user's free-text response against a [`QuizQuestion`].
@@ -822,14 +862,43 @@ pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("skip") || trimmed == "s" {
         return AnswerGrade::Skipped;
     }
-    let lower = trimmed.to_ascii_lowercase();
     if question.key_terms.is_empty() {
         return AnswerGrade::Correct;
     }
+
+    let tokens = tokenize_lower(trimmed);
+    let matches_key = |kw: &str| -> bool {
+        let kw_lower = kw.to_lowercase();
+        let is_numeric = !kw_lower.is_empty()
+            && kw_lower
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'));
+        if is_numeric {
+            tokens.iter().any(|tok| tok == &kw_lower)
+        } else {
+            tokens.iter().any(|tok| {
+                tok == &kw_lower
+                    || (kw_lower.chars().count() >= 4
+                        && tok.starts_with(&kw_lower)
+                        && tok.chars().count() <= kw_lower.chars().count() + 3)
+            })
+        }
+    };
+
+    // On numeric/math questions, providing the exact final numeric answer (first key term)
+    // without an explicit wrong contradiction earns full credit.
+    if let Some(first_kw) = question.key_terms.first()
+        && !first_kw.is_empty()
+        && first_kw.bytes().all(|b| b.is_ascii_digit())
+        && matches_key(first_kw)
+    {
+        return AnswerGrade::Correct;
+    }
+
     let hits = question
         .key_terms
         .iter()
-        .filter(|kw| lower.contains(kw.as_str()))
+        .filter(|kw| matches_key(kw))
         .count();
     let total = question.key_terms.len();
     if hits * 2 >= total || hits >= 2 {
@@ -1010,7 +1079,7 @@ pub fn save_quiz_session(
     summary: &QuizSessionSummary,
 ) -> Result<PathBuf, io::Error> {
     let path = layout.work_dir().join("quiz-session.json");
-    fs::write(&path, summary.to_json().to_pretty_string())?;
+    write_atomic(&path, summary.to_json().to_pretty_string().as_bytes())?;
     Ok(path)
 }
 

@@ -1,9 +1,9 @@
 [package]
 name = "homeworky-gui"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.100.1"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Pure native cross-platform desktop app (Windows, macOS, Linux) for homeworky built with Slint (no Electron, no webview)."
 publish = false
 

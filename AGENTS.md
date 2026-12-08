@@ -4,9 +4,9 @@ Local-first, quota-aware multi-route drafting pipeline that turns an assignment 
 
 ## Layout and seams
 
-- Core Rust library and CLI: `src/` (`src/lib.rs`, `src/main.rs`). One engine; skills, plugins, MCP, TUI, and GUI stay thin wrappers over the job folder and JSON contracts.
+- Core Rust library and CLI: `src/` (`src/lib.rs`, `src/main.rs`, zero external dependencies). Companion workspace crates isolate surface dependencies: `crates/homeworky-mcp` (MCP `2026-07-28`), `crates/homeworky-tui` (native TUI), and `crates/homeworky-gui` (pure native Slint desktop app). One engine; skills, plugins, MCP, TUI, and GUI stay thin wrappers over the job folder and JSON contracts.
 - Job data layout: `<data-dir>/profiles/`, `<data-dir>/config.json`, `<data-dir>/work/<job-id>/` (180-day default retention), and sibling `<data-dir>/output/<job-id>/` (never auto-deleted).
-- Portable agent skill: `skills/homeworky/SKILL.md` (validated in CI with `skills-ref validate`).
+- Portable agent skill and plugin: `skills/homeworky/SKILL.md` and `homeworky-plugin/` (both skill copies validated in CI with `skills-ref validate`).
 - Sources of truth: [README.md](README.md), [ROADMAP.md](ROADMAP.md), [docs/architecture.md](docs/architecture.md), [docs/open-questions.md](docs/open-questions.md). Source, tests, and lockfiles outrank prose.
 - Agent scratch directory: `.agents/` (gitignored). Nothing a later session needs may live only there.
 
@@ -50,12 +50,12 @@ Run these commands (matching `.github/workflows/ci.yml`):
 
 ```console
 cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo run --locked --quiet -- stages
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run -p homeworky --locked --quiet -- stages
 ```
 
-Also validate `skills/homeworky` with `skills-ref validate skills/homeworky` (CI runs it on the self-hosted Linux runner) and maintain at least 80 percent line coverage for implemented Rust code.
+Also validate `skills/homeworky` and `homeworky-plugin/skills/homeworky` with `skills-ref validate` (CI runs both on the self-hosted Linux runner) and maintain at least 80 percent line coverage for implemented Rust code.
 
 Toolchain: pinned in `rust-toolchain.toml`. Do not restate the version here.
 
@@ -77,6 +77,8 @@ Toolchain: pinned in `rust-toolchain.toml`. Do not restate the version here.
 - [README.md](README.md)
 - [ROADMAP.md](ROADMAP.md)
 - [docs/architecture.md](docs/architecture.md)
+- [docs/cli-and-surfaces.md](docs/cli-and-surfaces.md)
+- [docs/security.md](docs/security.md)
 - [docs/profiles.md](docs/profiles.md)
 - [docs/output-and-retention.md](docs/output-and-retention.md)
 - [docs/non-goals.md](docs/non-goals.md)

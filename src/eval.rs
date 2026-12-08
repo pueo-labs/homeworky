@@ -510,15 +510,26 @@ fn blind_judge_pair(
 #[must_use]
 pub fn parse_blind_choice(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
-    let first_line = trimmed.lines().next().unwrap_or("").to_ascii_uppercase();
-    let choice = if first_line.contains("WINNER: A")
+    let first_line = trimmed
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let choice = if first_line.contains("WINNER: TIE") || first_line == "TIE" {
+        "TIE"
+    } else if first_line.contains("WINNER: A")
+        || first_line.contains("WINNER: DRAFT A")
         || first_line == "A"
+        || first_line == "DRAFT A"
         || trimmed.contains("\"winner\":\"A\"")
         || trimmed.contains("\"winner\": \"A\"")
     {
         "A"
     } else if first_line.contains("WINNER: B")
+        || first_line.contains("WINNER: DRAFT B")
         || first_line == "B"
+        || first_line == "DRAFT B"
         || trimmed.contains("\"winner\":\"B\"")
         || trimmed.contains("\"winner\": \"B\"")
     {

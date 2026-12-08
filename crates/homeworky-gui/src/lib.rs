@@ -4,14 +4,17 @@
 #![allow(clippy::missing_errors_doc)]
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use homeworky::fun::{FunTone, quiz_feedback_line, render_local_meme_card};
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::paths::DataDir;
-use homeworky::profile::{CivilDate, EducationLevel, ProfileStore};
+use homeworky::profile::{CivilDate, ProfileStore};
 use homeworky::quiz::{AnswerGrade, grade_response};
 use homeworky::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use homeworky_tui::{ActiveTab, JobSummary, TuiApp, TuiTheme};
@@ -43,6 +46,10 @@ pub struct GuiState {
     pub tone: FunTone,
     /// Consecutive correct answers in current Quiz Me session.
     pub combo: usize,
+    /// Set of `(job_index, quiz_index)` already awarded combo credit to avoid repeat-click inflation.
+    pub scored_questions: HashSet<(usize, usize)>,
+    /// Concurrency guard preventing overlapping Read Aloud threads.
+    pub tts_busy: Arc<AtomicBool>,
     /// Route inventory text.
     pub routes_text: String,
 }
@@ -67,6 +74,8 @@ impl GuiState {
             quiz_index: 0,
             tone: FunTone::Chill,
             combo: 0,
+            scored_questions: HashSet::new(),
+            tts_busy: Arc::new(AtomicBool::new(false)),
             routes_text,
         }
     }
@@ -98,7 +107,8 @@ impl GuiState {
             win.set_deliverable_text(SharedString::from(&job.deliverable));
             win.set_handoff_text(SharedString::from(&job.handoff));
 
-            let (guide_body, hidden_ans) = extract_guide_view(&job.study_guide, self.guide_slice);
+            let (guide_body, hidden_ans) =
+                extract_guide_view(&job.study_guide, self.guide_slice, self.check_revealed);
             win.set_study_guide_text(SharedString::from(guide_body));
             win.set_hidden_check_answer(SharedString::from(hidden_ans));
 
@@ -117,16 +127,26 @@ impl GuiState {
             win.set_study_guide_text(SharedString::from(
                 "Quick lessons (2-minute and 15-minute sizes) and the full study guide appear here after Stage 9 delivery.",
             ));
+            win.set_hidden_check_answer(SharedString::default());
+            win.set_quiz_header(SharedString::from("Opt-in Quiz Me"));
+            win.set_quiz_card(SharedString::default());
             win.set_quiz_prompt(SharedString::from(
                 "Select a delivered job to start an optional 20+ question Quiz me session.",
             ));
+            win.set_quiz_answer(SharedString::default());
+            win.set_quiz_feedback(SharedString::default());
+            win.set_quiz_revealed(false);
         }
     }
 
     fn sync_quiz_to_window(&self, win: &MainWindow, job: &JobSummary) {
         let Some(bank) = &job.quiz else {
             win.set_quiz_header(SharedString::from("Opt-in Quiz Me (unavailable)"));
+            win.set_quiz_card(SharedString::default());
             win.set_quiz_prompt(SharedString::from("Run Stage 1 intake first."));
+            win.set_quiz_answer(SharedString::default());
+            win.set_quiz_feedback(SharedString::default());
+            win.set_quiz_revealed(false);
             return;
         };
         let total = bank.questions.len();
@@ -142,7 +162,7 @@ impl GuiState {
         )));
         let card = render_local_meme_card(
             self.tone,
-            &EducationLevel::Grade(10),
+            &job.level,
             "Optional practice round. Answers open any time.",
         );
         win.set_quiz_card(SharedString::from(card));
@@ -166,8 +186,11 @@ pub fn wire_callbacks(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
             {
                 guard.selected_job = i;
                 guard.quiz_index = 0;
+                guard.combo = 0;
+                guard.scored_questions.clear();
                 guard.check_revealed = false;
                 if let Some(w) = weak.upgrade() {
+                    w.set_quiz_user_input(SharedString::default());
                     w.set_quiz_feedback(SharedString::default());
                     w.set_quiz_revealed(false);
                     guard.sync_to_window(&w);
@@ -200,38 +223,68 @@ pub fn wire_callbacks(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
         });
     }
 
-    {
-        let st = Rc::clone(state);
-        let weak = win.as_weak();
-        win.on_trigger_read_aloud(move || {
-            let guard = st.borrow();
-            let msg = if let Some(job) = guard.jobs.get(guard.selected_job) {
-                let slice = match guard.guide_slice {
-                    0 => ReadSlice::TwoMinutes,
-                    1 => ReadSlice::FifteenMinutes,
-                    _ => ReadSlice::FullGuide,
-                };
-                let segs = build_read_aloud_script(&job.study_guide, slice);
-                let backend = detect_local_tts();
-                match speak_local(&segs, backend) {
-                    Ok(()) => format!(
-                        "Spoke {} segment(s) locally via {}.",
-                        segs.len(),
-                        backend.as_str()
-                    ),
-                    Err(err) => format!("Local read-aloud: {err}"),
-                }
-            } else {
-                "Select a job to read aloud locally.".into()
-            };
-            if let Some(w) = weak.upgrade() {
-                w.set_status_banner(SharedString::from(msg));
-            }
-        });
-    }
-
+    wire_read_aloud_callback(win, state);
     wire_quiz_callbacks(win, state);
     wire_intake_callback(win, state);
+}
+
+fn wire_read_aloud_callback(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
+    let st = Rc::clone(state);
+    let weak = win.as_weak();
+    win.on_trigger_read_aloud(move || {
+        let guard = st.borrow();
+        let Some(job) = guard.jobs.get(guard.selected_job) else {
+            if let Some(w) = weak.upgrade() {
+                w.set_status_banner(SharedString::from("Select a job to read aloud locally."));
+            }
+            return;
+        };
+        let tts_busy = Arc::clone(&guard.tts_busy);
+        if tts_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            if let Some(w) = weak.upgrade() {
+                w.set_status_banner(SharedString::from(
+                    "Local read-aloud is already speaking; wait for the current clip to finish.",
+                ));
+            }
+            return;
+        }
+        let slice = match guard.guide_slice {
+            0 => ReadSlice::TwoMinutes,
+            1 => ReadSlice::FifteenMinutes,
+            _ => ReadSlice::FullGuide,
+        };
+        let segs = build_read_aloud_script(&job.study_guide, slice);
+        let backend = detect_local_tts();
+        let count = segs.len();
+        if let Some(w) = weak.upgrade() {
+            w.set_status_banner(SharedString::from(format!(
+                "Reading {count} segment(s) locally via {}...",
+                backend.as_str()
+            )));
+        }
+        let weak_bg = weak.clone();
+        std::thread::spawn(move || {
+            struct ResetFlag(Arc<AtomicBool>);
+            impl Drop for ResetFlag {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _reset = ResetFlag(tts_busy);
+            let msg = match speak_local(&segs, backend) {
+                Ok(()) => format!("Spoke {count} segment(s) locally via {}.", backend.as_str()),
+                Err(err) => format!("Local read-aloud: {err}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak_bg.upgrade() {
+                    w.set_status_banner(SharedString::from(msg));
+                }
+            });
+        });
+    });
 }
 
 fn wire_quiz_callbacks(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
@@ -260,33 +313,31 @@ fn wire_quiz_callbacks(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
             let tone = guard.tone;
             let idx = guard.quiz_index;
             let sel = guard.selected_job;
-            let graded = guard
-                .jobs
-                .get(sel)
-                .and_then(|job| job.quiz.as_ref())
-                .and_then(|bank| bank.questions.get(idx))
-                .map(|q| (grade_response(q, input.as_str()), q.is_boss));
-            let feedback = if let Some((grade, is_boss)) = graded {
+            let graded = guard.jobs.get(sel).and_then(|job| {
+                let level = job.level.clone();
+                job.quiz
+                    .as_ref()
+                    .and_then(|bank| bank.questions.get(idx))
+                    .map(|q| (grade_response(q, input.as_str()), q.is_boss, level))
+            });
+            let feedback = if let Some((grade, is_boss, level)) = graded {
                 match grade {
                     AnswerGrade::Correct => {
-                        guard.combo += 1;
-                        quiz_feedback_line(
-                            tone,
-                            &EducationLevel::Grade(10),
-                            true,
-                            guard.combo,
-                            is_boss,
-                        )
+                        if guard.scored_questions.insert((sel, idx)) {
+                            guard.combo += 1;
+                        }
+                        quiz_feedback_line(tone, &level, true, guard.combo, is_boss)
                     }
                     AnswerGrade::Partial => {
                         format!(
                             "Partial credit -- {}",
-                            quiz_feedback_line(tone, &EducationLevel::Grade(10), false, 0, is_boss)
+                            quiz_feedback_line(tone, &level, false, 0, is_boss)
                         )
                     }
                     AnswerGrade::Incorrect => {
                         guard.combo = 0;
-                        quiz_feedback_line(tone, &EducationLevel::Grade(10), false, 0, is_boss)
+                        guard.scored_questions.insert((sel, idx));
+                        quiz_feedback_line(tone, &level, false, 0, is_boss)
                     }
                     AnswerGrade::Skipped => {
                         guard.combo = 0;
@@ -341,6 +392,14 @@ fn wire_intake_callback(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
     let weak = win.as_weak();
     win.on_submit_intake(move |job_id, profile_id, prompt| {
         let mut guard = st.borrow_mut();
+        if prompt.trim().is_empty() {
+            if let Some(w) = weak.upgrade() {
+                w.set_status_banner(SharedString::from(
+                    "Intake error: paste or enter an assignment prompt before submitting.",
+                ));
+            }
+            return;
+        }
         let store = ProfileStore::new(&guard.data_dir);
         let msg = match store.load(profile_id.as_str()) {
             Ok(profile) => match run_intake(
@@ -367,6 +426,10 @@ fn wire_intake_callback(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
                     {
                         guard.selected_job = pos;
                     }
+                    guard.quiz_index = 0;
+                    guard.combo = 0;
+                    guard.scored_questions.clear();
+                    guard.check_revealed = false;
                     format!(
                         "Intake complete for '{}': {} tasks, {} open questions.",
                         res.layout.job_id(),
@@ -379,13 +442,16 @@ fn wire_intake_callback(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
             Err(err) => format!("Profile '{profile_id}' error: {err}"),
         };
         if let Some(w) = weak.upgrade() {
+            w.set_quiz_user_input(SharedString::default());
+            w.set_quiz_feedback(SharedString::default());
+            w.set_quiz_revealed(false);
             w.set_status_banner(SharedString::from(msg));
             guard.sync_to_window(&w);
         }
     });
 }
 
-fn extract_guide_view(md: &str, slice: usize) -> (String, String) {
+fn extract_guide_view(md: &str, slice: usize, revealed: bool) -> (String, String) {
     let raw = match slice {
         0 => md.find("### 2 minutes").map_or(md, |s| {
             let rest = &md[s..];
@@ -399,21 +465,38 @@ fn extract_guide_view(md: &str, slice: usize) -> (String, String) {
     };
 
     let mut clean = String::new();
-    let mut hidden_answer = String::new();
+    let mut answers = Vec::new();
+    let prefix = "<details><summary>Show answer</summary>";
     for line in raw.lines() {
-        if let Some(start) = line.find("<details><summary>Show answer</summary>")
-            && let Some(end) = line.find("</details>")
+        if let Some(start) = line.find(prefix)
+            && let rest = &line[start + prefix.len()..]
+            && let Some(end) = rest.find("</details>")
         {
-            line[start + "<details><summary>Show answer</summary>".len()..end]
-                .trim()
-                .clone_into(&mut hidden_answer);
-            clean.push_str("   [Optional check answer hidden - click 'Show Answer' above]\n");
+            let ans = rest[..end].trim();
+            if !ans.is_empty() {
+                answers.push(ans.to_owned());
+            }
+            if revealed {
+                clean.push_str("   [Optional check answer shown below]\n");
+            } else {
+                clean.push_str("   [Optional check answer hidden - click 'Show Answer' above]\n");
+            }
         } else {
             clean.push_str(line);
             clean.push('\n');
         }
     }
-    (clean, hidden_answer)
+    let combined_answers = if answers.len() <= 1 {
+        answers.into_iter().next().unwrap_or_default()
+    } else {
+        answers
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| format!("{}. {a}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    (clean, combined_answers)
 }
 
 /// Launches the live native desktop window (Windows, macOS, Linux).
@@ -539,7 +622,7 @@ pub fn render_screenshots_to_dir(
         "Local-First Routes & Cross-Platform Native Surfaces",
     ));
     win.set_routes_text(SharedString::from(route_summary));
-    capture("tui-amber-routes.png", &window, &mut written)?;
+    capture("gui-amber-routes.png", &window, &mut written)?;
 
     Ok(written)
 }

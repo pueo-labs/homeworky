@@ -1,6 +1,6 @@
 # Architecture
 
-Design only. The code is a skeleton (`src/lib.rs` names the stages). Everything below is the plan the roadmap builds, and sketches are marked as such. Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md).
+Implemented across Waves 0 through 10 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## Shape
 
@@ -86,7 +86,7 @@ From those sources, plus the bound profile and any prior work or class materials
 
 The brief marks each of those as inferred, quoted from the source, or missing. homeworky asks the user only for the gaps it cannot infer. It does not stall the run with questions it can answer from the assignment, the profile, or the attached materials.
 
-The skeleton still prints this stage as `ingest` (`src/lib.rs`). Wave 1 should rename it to `intake` when the command is built.
+The nine ordered stages are defined in `src/lib.rs` (`Stage::Intake` through `Stage::Voice`), and `homeworky stages` prints them.
 
 ## Stages
 
@@ -188,7 +188,7 @@ trait Route {
 | Codex CLI | `codex` on PATH | `codex exec` with the prompt on stdin or as an argument; `--json` gives a JSONL event stream; `--ephemeral` skips session files; the default sandbox is read-only. `[V]` | Rate-limit windows appear in some JSONL events. `[S]` Confirm per installed version. |
 | Claude Code | `claude` on PATH | `claude -p`; `--output-format json`; exit code non-zero on failure. `[V]` | `rate_limits.five_hour` and `seven_day` are exposed to a status line command, not to `-p` JSON output. `[V]` for the status line, `[S]` for the headless gap. |
 | Gemini CLI | `gemini` on PATH | `gemini -p`; `--output-format json` returns `response`, `stats`, `error`; exit codes 0, 1, 42, 53. `[V]` | Token stats in the JSON. No remaining-quota field documented. `[U]` |
-| Grok Build | `grok` on PATH | `grok -p` or `--prompt-file`; `--output-format json`; headless mode does not read piped stdin as the prompt; `--no-auto-update` for scripts. `[V]` | Not documented. `[U]` |
+| Grok Build | `grok` on PATH | `grok -p "" --output-format json --tools "" --disable-web-search` with prompt piped on stdin (conformance-verified in Wave 2; `--no-auto-update` is not supported on the installed binary). `[V]` | Not documented. `[U]` |
 | OpenRouter | key in `OPENROUTER_API_KEY` and the user enabled it | HTTPS API. | `GET /api/v1/key` returns limit, remaining, and an effective budget with reset time. 402 means credit, 403 budget, 429 rate. `[V]` |
 | API key (direct) | key in the environment and the user enabled it | Vendor API. | Response headers vary by vendor. `[U]` |
 | Local OpenAI-compatible loopback | A configured loopback base URL answers (llama-server, Ollama, vLLM, LM Studio, mistral.rs, and similar) | OpenAI-compatible `/v1/chat/completions` (and `/v1/responses` or `/v1/embeddings` when the server offers them). JSON-schema-constrained output where the server supports it. This is the guaranteed local path. | None needed. Local. `[V]` for llama.cpp, Ollama, and mistral.rs OpenAI-style endpoints; see [agent-plugin research](research/2026-12-06-agent-plugins.md). |
@@ -196,7 +196,7 @@ trait Route {
 Rules for every adapter:
 
 - Run official binaries as the user. Never read their credential files. Vendor policy for Claude Code limits subscription sign-in to ordinary use of the official tools and forbids intermediating login tokens. `[V]` See [platforms and quota](research/2026-12-05-platforms-and-quota.md).
-- Least privilege per call: no file-write or shell tools for drafting calls where the CLI lets us turn them off. The exact flags are pinned by a conformance test against the installed binary in Wave 2, because the flags above come from docs, not from a local run.
+- Least privilege per call: prompts are piped via stdin (never argv), model IDs are validated, metered API key env vars are scrubbed from child harnesses, and tools are disabled or read-only (`codex --ephemeral --sandbox read-only`, `claude --tools "" --no-session-persistence`, `gemini --approval-mode plan`, `grok --tools "" --disable-web-search`). Exact flags were verified in Wave 2; see [adapter conformance](research/adapter-conformance.md).
 - Child environment gets the tool's documented telemetry opt-out where one exists (for example `DISABLE_TELEMETRY=1` for Claude Code `[V]`). Gemini CLI's opt-out is a settings-file value, so homeworky reports its state and does not edit the file. `[V]`
 - An API key in the environment is not used unless the user enabled that route. A key silently changes the billing destination (devvy research, `docs/research/subscription-route-readiness.md`).
 - Subscription CLIs (Codex, Claude Code, Gemini CLI, Grok Build) are opt-in per vendor and off by default for assignment-class jobs. When the user enables one, homeworky shows that vendor's relevant policy lines once. OpenRouter is the next tier after local, and only with a key the user enabled. See [agent-plugin research](research/2026-12-06-agent-plugins.md) section 4.
@@ -252,13 +252,13 @@ Two wording paths, chosen by the user, then a write to `output/`.
 1. The slow path. homeworky leaves the polished draft in `staging/` with the QA report. The user reads it and rewrites it in their own voice. This always works and needs nothing else.
 2. retonr, at scale. homeworky calls retonr's command line from the staging copy:
    - `retonr inspect` and `retonr lint --format json` run now. Their reports go into the receipt.
-   - `retonr rewrite --profile NAME` runs when retonr has a qualified runtime. Today it exits 3 as a policy refusal. homeworky stores that outcome and keeps the draft unchanged.
+   - `retonr -f json rewrite -o <output_path> -- <source>` runs when `retonr` has a qualified runtime (`docs/research/adapter-conformance.md`). Today `retonr 0.1.0` exits 3 as a policy refusal (`no_qualified_artifact`); homeworky records that outcome verbatim with `retonr`'s limits quote and keeps the draft unchanged.
    - homeworky never builds or stores a retonr-style writing profile, and never runs a detector. Further voice and naturalness work belongs in retonr, including any issue filed there for this kind of draft.
 
 After the wording path, homeworky writes the deliverable, `study-guide.md`, and `handoff.md` into `output/<job-id>/` and does not auto-delete them:
 
-- **Fill:** a copy of the original worksheet, form, or template, with answers, name, date, and required headers filled. How each file format is written is an [open question](open-questions.md); until a writer exists, answers are stored in a structured sidecar next to a copy of the original. See [output and retention](output-and-retention.md) and [format research](research/2026-12-06-document-formats.md).
-- **Compose:** a clean essay or paper that follows the assignment's formatting rules, including header, name, and date. Plain text or Markdown is the first path; a richer office format follows the same open question.
+- **Fill:** writes `filled-draft.md`, structured `answers.json`, and `original.txt` (from user `source-*.txt` brief files only). Native DOCX/ODT/PDF form-field writers remain an [open question](open-questions.md); see [output and retention](output-and-retention.md) and [format research](research/2026-12-06-document-formats.md).
+- **Compose:** writes a clean `deliverable.md` following the assignment's formatting rules, including header, name, and date, plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` when `--docx` is passed.
 
 retonr is a light-touch copy editor. It will not rewrite a whole draft into a different voice. If a user wants a full rewrite in their voice, the slow path is the honest one today. The receipt quotes retonr's own statement of what it does and does not do. Source and line numbers: [retonr grounding](research/2026-12-05-retonr-grounding.md). Pin the retonr version, because its machine contract is not frozen until its roadmap 0.6.
 
@@ -266,10 +266,10 @@ retonr is a light-touch copy editor. It will not rewrite a whole draft into a di
 
 homeworky is an engine. Plugins, skills, and MCP servers are packaging. Every surface calls the same pipeline through the job folder and a stable JSON contract. None of them gets a second copy of the stages.
 
-1. **Agent skill and Agent Plugins 1.0.** One `homeworky-plugin/` directory with root `plugin.json`, `skills/homeworky/SKILL.md`, and `mcp.json`, as specified by Agent Plugins 1.0.0. Tiny shims only where a vendor differs: a Claude Code `.claude-plugin/plugin.json`, and Cursor's `${CURSOR_PLUGIN_ROOT}` in `mcp.json`. The skill stays portable (spec frontmatter only), short, and thin: it holds no pipeline logic and no credentials. `skills-ref validate` runs in CI from Wave 1. A skill-only checklist, for hosts with no binary, is a fallback and not the product. Details and sources: [agent-plugin research](research/2026-12-06-agent-plugins.md).
-2. **MCP server**, pinned to revision 2026-07-28. Streamable HTTP is the remote transport; `server/discover` is mandatory; sampling and roots are not used. The implementation lives in a separate crate on `rmcp` 3.12.x, behind a Cargo feature, so the core stays dependency-free. Tools are stateless job verbs over the job folder: `plan`, `start`, `status`, `answer`, `resume`, `receipt`, each with an `outputSchema`. The job folder is the source of truth. The MCP Tasks extension is an optional enhancement, not the mechanism, because a stdio task dies when the host exits.
-3. **Elicitation and answers.** Interactive hosts can use form-mode elicitation (MRTR) for non-secret gaps only, never for credentials. Because many hosts lack elicitation, and some cancel a task that asks for input, every gap is also written to `questions.json`. `homeworky answer` applies the replies and resumes. The CLI and MCP use the same file.
-4. **A full local app.** The CLI is the first, and the reference, app surface. A TUI comes later. A native GUI comes after a short spike of Slint (first pick) and iced (runner-up) against the same spec, still local, never a webview or Electron. A self-hostable local web app is a maybe-later wave, still on the user's machine. A hosted service is out of scope.
+1. **Agent skill and Agent Plugins 1.0.** One `homeworky-plugin/` directory with root `plugin.json`, `skills/homeworky/SKILL.md`, and `mcp.json`, as specified by Agent Plugins 1.0.0, plus a Claude Code `.claude-plugin/plugin.json` shim and a Cursor `mcp.cursor.json` shim. The skill stays portable (spec frontmatter only), short, and thin: it holds no pipeline logic and no credentials. `skills-ref validate` runs in CI on both `skills/homeworky` and `homeworky-plugin/skills/homeworky`. Details and sources: [agent-plugin research](research/2026-12-06-agent-plugins.md).
+2. **MCP server**, pinned to revision `2026-07-28` (`crates/homeworky-mcp` on `rmcp 3.12.1`, isolated in a companion workspace crate so core `homeworky` stays dependency-free). Supports stdio and loopback-only Streamable HTTP (`/mcp` with `Host` and `Origin` validation), mandatory `server/discover`, SEP-2640 `skills/list` + `skills/get` + `resources/read`, and neither `sampling` nor `roots`. Tools are stateless job verbs over the job folder: `plan`, `start`, `status`, `answer`, `resume`, `receipt`, and `quiz`, each with an `outputSchema`. The job folder is the source of truth.
+3. **Elicitation and answers.** Interactive hosts use non-secret form-mode elicitation (with JSON Schema `enum` choices when applicable), never for credentials. Every gap is also written to `questions.json`; `homeworky answer` and MCP `answer` operate on the exact same file.
+4. **A full local app.** The CLI (`homeworky`), native TUI (`crates/homeworky-tui` on `ratatui`), and pure native cross-platform desktop GUI (`crates/homeworky-gui` on `Slint 1.19.1` with `AccessKit` accessibility and `AboutSlint` royalty-free 2.0 attribution) all share the core engine, with zero webview or Electron. See [GUI spike](research/gui-spike.md) and [CLI and surfaces reference](cli-and-surfaces.md). A self-hostable local web app remains a maybe-later wave; a hosted service is out of scope.
 
 ## Design and UX bar
 
@@ -281,11 +281,11 @@ The visual and interaction bar is "exceptionally well made and professional" by 
 - **Performance.** Fast startup. The GUI and any later local web app stay thin wrappers over the engine.
 - **No webview, no Electron** for the first-party app.
 
-The GUI spike, before the GUI wave, builds the same small spec in both Slint and iced: an intake form, a Markdown viewer with selection, a phosphor theme plus light and dark defaults, a screen-reader pass, an IME check, and a record of binary size and dependency counts. Slint's royalty-free license requires an AboutSlint panel or a download-page badge; whether that is acceptable is an [open question](open-questions.md). If it is not, iced becomes the first pick and accessibility has to be solved another way.
+The Wave 10 GUI spike evaluated Slint 1.19.1 and iced 0.14.0 ([GUI spike](research/gui-spike.md)) and selected Slint 1.19.1 (`AccessKit` accessibility, Linux `fontconfig-dlopen`, `AboutSlint` royalty-free 2.0 attribution on Tab 5, and OS system fonts with zero bundled font files).
 
 ## Models
 
-Models are chosen by homeworky's own blind evaluation, not by a vendor leaderboard. The first candidates for that eval are Qwen4-35B-A3B as a local writer and a judge from a different family. Writer and judge being different families is already a pipeline rule. The eval is Wave 8 work; nothing is hard-coded as "the best writer" before it runs. See the [agent-plugin research](research/2026-12-06-agent-plugins.md) shortlist and limits.
+Models are chosen by homeworky's own blind evaluation (`homeworky eval`), not by a vendor leaderboard. Writer and judge being different families is a pipeline rule. The first local `$0` multi-family eval (`gemma4:e2b` writer vs `qwen2.5:14b` blind judge) is recorded honestly in [Wave 8 local eval](eval/wave8-local-eval.md); nothing is hard-coded as "the best writer." See also [multi-model survey](research/multi-model-survey.md) and [agent-plugin research](research/2026-12-06-agent-plugins.md).
 
 ## Security and privacy notes
 

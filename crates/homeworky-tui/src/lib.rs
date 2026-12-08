@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use homeworky::fun::{FunTone, render_local_meme_card};
 use homeworky::paths::DataDir;
-use homeworky::profile::ProfileBind;
+use homeworky::profile::{EducationLevel, ProfileBind};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
 use homeworky::retention::Config;
 use homeworky::routes::{SystemProbeEnv, detect_routes};
@@ -171,6 +171,8 @@ pub struct JobSummary {
     pub title: String,
     /// Profile level & locale summary.
     pub profile_badge: String,
+    /// Bound profile education level (defaults to Grade 10 only when unbound).
+    pub level: EducationLevel,
     /// Number of completed stages (`0..=9`).
     pub completed_stages: usize,
     /// Deliverable Markdown body.
@@ -270,31 +272,38 @@ impl TuiApp {
             '\t' => {
                 self.tab = self.tab.next();
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             '1' => {
                 self.tab = ActiveTab::Dashboard;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             '2' => {
                 self.tab = ActiveTab::Deliverable;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             '3' => {
                 self.tab = ActiveTab::StudyGuide;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             '4' => {
                 self.tab = ActiveTab::QuizMe;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             '5' => {
                 self.tab = ActiveTab::Routes;
                 self.scroll = 0;
+                self.reveal_answer = false;
             }
             'j' => {
                 if self.tab == ActiveTab::Dashboard && !self.jobs.is_empty() {
                     self.selected_job = (self.selected_job + 1) % self.jobs.len();
                     self.quiz_index = 0;
+                    self.reveal_answer = false;
                 } else {
                     self.scroll = self.scroll.saturating_add(2);
                 }
@@ -303,6 +312,7 @@ impl TuiApp {
                 if self.tab == ActiveTab::Dashboard && !self.jobs.is_empty() {
                     self.selected_job = (self.selected_job + self.jobs.len() - 1) % self.jobs.len();
                     self.quiz_index = 0;
+                    self.reveal_answer = false;
                 } else {
                     self.scroll = self.scroll.saturating_sub(2);
                 }
@@ -558,7 +568,7 @@ impl TuiApp {
         {
             let card = render_local_meme_card(
                 self.tone,
-                &homeworky::profile::EducationLevel::Grade(10),
+                &job.level,
                 "Optional practice round. Space reveals answer; n for next.",
             );
             let answer_block = if self.reveal_answer {
@@ -582,6 +592,7 @@ impl TuiApp {
         };
         let para = Paragraph::new(content)
             .wrap(Wrap { trim: false })
+            .scroll((self.scroll, 0))
             .style(if self.current_job().is_some() {
                 base
             } else {
@@ -614,6 +625,7 @@ impl TuiApp {
         };
         let para = Paragraph::new(body)
             .wrap(Wrap { trim: false })
+            .scroll((self.scroll, 0))
             .style(base)
             .block(
                 Block::default()
@@ -682,10 +694,21 @@ fn scan_jobs(data_dir: &DataDir, tone: FunTone) -> Vec<JobSummary> {
         let title = reqs
             .as_ref()
             .map_or_else(|| id.clone(), |r| r.title.clone());
+        let has_delivered = layout.output_dir().join("deliverable.md").is_file()
+            || layout.output_dir().join("filled-draft.md").is_file();
         let profile_badge = bind.as_ref().map_or_else(
-            || "unbound".into(),
+            || {
+                if has_delivered && !layout.work_dir().exists() {
+                    "delivered (work pruned)".into()
+                } else {
+                    "unbound".into()
+                }
+            },
             |b| format!("{} / {}", b.effective_level().as_canonical(), b.locale),
         );
+        let level = bind
+            .as_ref()
+            .map_or(EducationLevel::Grade(10), |b| b.effective_level().clone());
         let deliverable = fs::read_to_string(layout.output_dir().join("deliverable.md"))
             .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
             .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
@@ -699,32 +722,33 @@ fn scan_jobs(data_dir: &DataDir, tone: FunTone) -> Vec<JobSummary> {
             (Some(r), Some(b)) => Some(generate_quiz_bank(&id, r, b, &sources, &deliverable, tone)),
             _ => None,
         };
-        let mut completed = 0;
-        if layout.requirements_path().is_file() {
-            completed += 1;
-        }
-        if layout.sources_path().is_file() {
-            completed += 1;
-        }
-        if layout.outline_path().is_file() {
-            completed += 1;
-        }
-        if layout.draft_dir().join("full-draft.md").is_file() {
-            completed += 2;
-        }
-        if layout.qa_report_path().is_file() {
-            completed += 2;
-        }
-        if layout.output_dir().join("deliverable.md").is_file()
-            || layout.output_dir().join("filled-draft.md").is_file()
-        {
-            completed += 2;
-        }
+        let completed = if has_delivered {
+            9
+        } else {
+            let mut c = 0;
+            if layout.requirements_path().is_file() {
+                c += 1;
+            }
+            if layout.sources_path().is_file() {
+                c += 1;
+            }
+            if layout.outline_path().is_file() {
+                c += 1;
+            }
+            if layout.draft_dir().join("full-draft.md").is_file() {
+                c += 2;
+            }
+            if layout.qa_report_path().is_file() {
+                c += 2;
+            }
+            c
+        };
 
         out.push(JobSummary {
             job_id: id,
             title,
             profile_badge,
+            level,
             completed_stages: completed.min(9),
             deliverable,
             handoff,
@@ -748,11 +772,13 @@ fn slice_study_guide(md: &str, slice: usize, reveal: bool) -> String {
         _ => md,
     };
     let mut out = String::new();
+    let prefix = "<details><summary>Show answer</summary>";
     for line in raw.lines() {
-        if let Some(start) = line.find("<details><summary>Show answer</summary>")
-            && let Some(end) = line.find("</details>")
+        if let Some(start) = line.find(prefix)
+            && let rest = &line[start + prefix.len()..]
+            && let Some(end) = rest.find("</details>")
         {
-            let ans = &line[start + "<details><summary>Show answer</summary>".len()..end];
+            let ans = &rest[..end];
             if reveal {
                 out.push_str("   [Revealed Answer] ");
                 out.push_str(ans.trim());
@@ -768,34 +794,53 @@ fn slice_study_guide(md: &str, slice: usize, reveal: bool) -> String {
     out
 }
 
-/// Runs the interactive terminal UI until the user quits (`q`).
+/// RAII terminal guard that always restores raw mode, alternate screen, and cursor on drop.
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let mut stdout = io::stdout();
+        let _ = crossterm::execute!(
+            stdout,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+/// Runs the interactive terminal UI until the user quits (`q`, `Esc`, or `Ctrl+C`).
 ///
 /// # Errors
 ///
 /// Returns [`io::Error`] if terminal setup, drawing, or input polling fails.
 pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
-    use crossterm::event::{self, Event, KeyCode};
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::execute;
-    use crossterm::terminal::{
-        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-    };
+    use crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
     use ratatui::Terminal;
     use ratatui::backend::CrosstermBackend;
 
     enable_raw_mode()?;
+    let _guard = TerminalGuard;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = TuiApp::load(data_dir);
-    let result = loop {
-        if let Err(err) = terminal.draw(|f| app.render(f)) {
-            break Err(err);
-        }
+    loop {
+        terminal.draw(|f| app.render(f))?;
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
         {
+            // Ignore KeyEventKind::Release and Repeat so Windows terminals never double-fire keys.
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                return Ok(());
+            }
             let quit = match key.code {
                 KeyCode::Char(c) => app.handle_key(c),
                 KeyCode::Tab => app.handle_key('\t'),
@@ -805,13 +850,8 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
                 _ => false,
             };
             if quit {
-                break Ok(());
+                return Ok(());
             }
         }
-    };
-
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    result
+    }
 }

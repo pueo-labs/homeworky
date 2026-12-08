@@ -4,7 +4,7 @@
 //! so CLI commands can be verified deterministically without spawning child processes.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use std::time::Duration;
 
@@ -13,15 +13,18 @@ use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_re
 use crate::eval::{default_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
-use crate::paths::{DataDir, default_data_dir};
-use crate::planner::{PlanInput, compute_plan, read_ledger};
+use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file};
+use crate::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
 use crate::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
-use crate::retention::{Config, now_epoch_secs, prune_apply, prune_dry_run, set_job_pinned};
+use crate::retention::{
+    Config, now_epoch_secs, prune_apply, prune_dry_run, resolve_data_dir, resolve_local_url,
+    set_job_pinned,
+};
 use crate::routes::{
-    DEFAULT_LOCAL_ENDPOINT, LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes,
-    format_inventory_text, is_valid_opt_in_route, policy_notice_for,
+    LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes, format_inventory_text,
+    is_valid_opt_in_route, policy_notice_for,
 };
 use crate::schema::Requirements;
 use crate::sources::{
@@ -38,30 +41,47 @@ pub fn run<R: BufRead, W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
-    let (data_dir_override, rest) = extract_global_data_dir(args);
-    let data_dir = match resolve_data_dir(data_dir_override) {
-        Ok(d) => d,
+    let (data_dir_override, rest) = match extract_global_data_dir(args) {
+        Ok(parsed) => parsed,
         Err(msg) => {
             let _ = writeln!(stderr, "error: {msg}");
-            return 1;
+            return 2;
         }
     };
 
+    // Dispatch stateless info commands before loading config.json so --help, --version,
+    // and stages always succeed even if config.json is malformed.
     match rest.first().map(String::as_str) {
         Some("stages") => {
             for (index, stage) in Stage::ALL.iter().enumerate() {
                 let _ = writeln!(stdout, "{}. {stage}", index + 1);
             }
-            0
+            return 0;
         }
         Some("--version" | "version") => {
             let _ = writeln!(stdout, "homeworky {}", env!("CARGO_PKG_VERSION"));
-            0
+            return 0;
         }
         Some("--help" | "-h" | "help") => {
             print_help(stdout);
-            0
+            return 0;
         }
+        None => {
+            print_usage(stderr);
+            return 2;
+        }
+        Some(_) => {}
+    }
+
+    let data_dir = match resolve_data_dir(data_dir_override) {
+        Ok(d) => d,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+
+    match rest.first().map(String::as_str) {
         Some("profile") => run_profile(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -84,18 +104,28 @@ pub fn run<R: BufRead, W: Write, E: Write>(
     }
 }
 
-fn extract_global_data_dir(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+fn sanitize_terminal_text(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\x7f'))
+        .collect()
+}
+
+fn extract_global_data_dir(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), String> {
     let mut data_dir = None;
     let mut rest = Vec::with_capacity(args.len());
     let mut idx = 0;
     while idx < args.len() {
         if args[idx] == "--data-dir" {
-            if let Some(val) = args.get(idx + 1) {
-                data_dir = Some(PathBuf::from(val));
-                idx += 2;
-                continue;
-            }
+            let Some(val) = args.get(idx + 1) else {
+                return Err("missing value for --data-dir".into());
+            };
+            data_dir = Some(PathBuf::from(val));
+            idx += 2;
+            continue;
         } else if let Some(val) = args[idx].strip_prefix("--data-dir=") {
+            if val.trim().is_empty() {
+                return Err("empty value for --data-dir".into());
+            }
             data_dir = Some(PathBuf::from(val));
             idx += 1;
             continue;
@@ -103,18 +133,7 @@ fn extract_global_data_dir(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
         rest.push(args[idx].clone());
         idx += 1;
     }
-    (data_dir, rest)
-}
-
-fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<DataDir, String> {
-    let root = explicit.unwrap_or_else(default_data_dir);
-    let base = DataDir::new(&root);
-    let config = Config::load_or_default(&base).map_err(|e| e.to_string())?;
-    if let Some(out) = config.output_dir {
-        DataDir::with_output_root(root, out).map_err(|e| e.to_string())
-    } else {
-        Ok(base)
-    }
+    Ok((data_dir, rest))
 }
 
 fn run_profile<R: BufRead, W: Write, E: Write>(
@@ -493,7 +512,12 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
                 res.requirements.open_gaps.len()
             );
             for gap in &res.requirements.open_gaps {
-                let _ = writeln!(stdout, "  {}: {}", gap.id, gap.question);
+                let _ = writeln!(
+                    stdout,
+                    "  {}: {}",
+                    gap.id,
+                    sanitize_terminal_text(&gap.question)
+                );
             }
             0
         }
@@ -870,13 +894,7 @@ fn run_plan_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let ledger = match read_ledger(&layout.ledger_path()) {
-        Ok(l) => l,
-        Err(err) => {
-            let _ = writeln!(stderr, "error: {err}");
-            return 1;
-        }
-    };
+    let ledger = read_workspace_ledger(data_dir);
 
     let env = SystemProbeEnv;
     let inv = detect_routes(&env, &config, local_url.as_deref(), Duration::from_secs(2));
@@ -915,19 +933,23 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     while idx < args.len() {
         match args[idx].as_str() {
             "--job" => {
-                job_id = args.get(idx + 1).cloned();
+                let Some(val) = args.get(idx + 1) else {
+                    return Err((2, "missing value for --job".into()));
+                };
+                job_id = Some(val.clone());
                 idx += 2;
             }
             "--reading" => {
-                if let Some(p) = args.get(idx + 1) {
-                    let path = PathBuf::from(p);
-                    let title = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Reading")
-                        .to_owned();
-                    readings.push(ProvidedReading { title, path });
-                }
+                let Some(p) = args.get(idx + 1) else {
+                    return Err((2, "missing path for --reading".into()));
+                };
+                let path = PathBuf::from(p);
+                let title = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Reading")
+                    .to_owned();
+                readings.push(ProvidedReading { title, path });
                 idx += 2;
             }
             "--transcript" => {
@@ -940,7 +962,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
                     .cloned()
                     .unwrap_or_else(|| "user-supplied".to_owned());
                 let step = if url == "user-supplied" { 2 } else { 3 };
-                let text = std::fs::read_to_string(p)
+                let text = read_bounded_text_file(Path::new(p), MAX_TEXT_FILE_BYTES)
                     .map_err(|err| (1, format!("failed to read transcript '{p}': {err}")))?;
                 transcripts.push(AuthorizedTranscript {
                     title: p.clone(),
@@ -957,11 +979,17 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
                 return Err((2, msg));
             }
             "--local-url" => {
-                local_url = args.get(idx + 1).cloned();
+                let Some(val) = args.get(idx + 1) else {
+                    return Err((2, "missing value for --local-url".into()));
+                };
+                local_url = Some(val.clone());
                 idx += 2;
             }
             "--model" => {
-                model = args.get(idx + 1).cloned();
+                let Some(val) = args.get(idx + 1) else {
+                    return Err((2, "missing value for --model".into()));
+                };
+                model = Some(val.clone());
                 idx += 2;
             }
             other => return Err((2, format!("unknown flag '{other}'"))),
@@ -1020,10 +1048,9 @@ fn run_research_cmd<W: Write, E: Write>(
         }
     };
 
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
     let adapter_opt = if let Some(m) = parsed.model {
-        let ep = parsed
-            .local_url
-            .unwrap_or_else(|| DEFAULT_LOCAL_ENDPOINT.to_owned());
+        let ep = resolve_local_url(parsed.local_url.as_deref(), &config);
         match LocalOpenAiAdapter::from_url(&ep, Duration::from_secs(60)) {
             Ok(a) => Some((a, m)),
             Err(err) => {
@@ -1073,7 +1100,7 @@ fn run_research_cmd<W: Write, E: Write>(
 
 struct ParsedPipelineArgs {
     job_id: String,
-    local_url: String,
+    local_url: Option<String>,
     model: String,
     judge_model: Option<String>,
     versions: usize,
@@ -1085,7 +1112,7 @@ struct ParsedPipelineArgs {
 
 fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     let mut job_id: Option<String> = None;
-    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut local_url: Option<String> = None;
     let mut model: Option<String> = None;
     let mut judge_model: Option<String> = None;
     let mut versions = 1usize;
@@ -1108,7 +1135,7 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                 };
                 match flag {
                     "--job" => job_id = Some(val.clone()),
-                    "--local-url" => local_url.clone_from(val),
+                    "--local-url" => local_url = Some(val.clone()),
                     "--model" => model = Some(val.clone()),
                     "--judge-model" => judge_model = Some(val.clone()),
                     "--versions" => {
@@ -1174,7 +1201,9 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let adapter = match LocalOpenAiAdapter::from_url(&parsed.local_url, Duration::from_secs(120)) {
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
+    let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
         Ok(a) => a,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1226,45 +1255,33 @@ fn run_pipeline_cmd<W: Write, E: Write>(
     }
 }
 
-fn run_retune_cmd<W: Write, E: Write>(
-    data_dir: &DataDir,
-    args: &[String],
-    stdout: &mut W,
-    stderr: &mut E,
-) -> u8 {
+struct ParsedRetuneArgs {
+    job_id: String,
+    feedback: String,
+    local_url: Option<String>,
+    model: Option<String>,
+    tone: FunTone,
+}
+
+fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     let mut job_id: Option<String> = None;
     let mut feedback: Option<String> = None;
-    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut local_url: Option<String> = None;
     let mut model: Option<String> = None;
     let mut tone = FunTone::Chill;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            "--feedback" => {
-                feedback = args.get(idx + 1).cloned();
-                idx += 2;
-            }
-            "--local-url" => {
-                if let Some(v) = args.get(idx + 1) {
-                    local_url.clone_from(v);
-                }
-                idx += 2;
-            }
-            "--model" => {
-                model = args.get(idx + 1).cloned();
-                idx += 2;
-            }
-            "--tone" => {
+            flag @ ("--feedback" | "--local-url" | "--model" | "--tone") => {
                 let Some(val) = args.get(idx + 1) else {
-                    let _ = writeln!(stderr, "error: missing value for --tone");
-                    return 2;
+                    return Err(format!("missing value for {flag}"));
                 };
-                match FunTone::parse(val) {
-                    Ok(t) => tone = t,
-                    Err(msg) => {
-                        let _ = writeln!(stderr, "error: {msg}");
-                        return 2;
-                    }
+                match flag {
+                    "--feedback" => feedback = Some(val.clone()),
+                    "--local-url" => local_url = Some(val.clone()),
+                    "--model" => model = Some(val.clone()),
+                    "--tone" => tone = FunTone::parse(val)?,
+                    _ => {}
                 }
                 idx += 2;
             }
@@ -1272,29 +1289,48 @@ fn run_retune_cmd<W: Write, E: Write>(
                 job_id = Some(other.to_owned());
                 idx += 1;
             }
-            other => {
-                let _ = writeln!(stderr, "error: unknown flag '{other}'");
-                return 2;
-            }
+            other => return Err(format!("unknown flag '{other}'")),
         }
     }
-
     let (Some(job_id), Some(feedback)) = (job_id, feedback) else {
-        let _ = writeln!(
-            stderr,
+        return Err(
             "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <tone>]"
+                .into(),
         );
-        return 2;
     };
-    let layout = match data_dir.job(&job_id) {
+    Ok(ParsedRetuneArgs {
+        job_id,
+        feedback,
+        local_url,
+        model,
+        tone,
+    })
+}
+
+fn run_retune_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let parsed = match parse_retune_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
+    let layout = match data_dir.job(&parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             return 1;
         }
     };
-    let adapter_opt = if let Some(ref m) = model {
-        match LocalOpenAiAdapter::from_url(&local_url, Duration::from_secs(120)) {
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
+    let adapter_opt = if let Some(ref m) = parsed.model {
+        match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
             Ok(a) => Some((a, m.as_str())),
             Err(err) => {
                 let _ = writeln!(stderr, "error: {err}");
@@ -1310,10 +1346,10 @@ fn run_retune_cmd<W: Write, E: Write>(
     let voice = VoiceOptions {
         retonr_binary: None,
         export_docx: false,
-        fun_tone: tone,
+        fun_tone: parsed.tone,
     };
 
-    match run_retune(&layout, &feedback, writer, writer, &voice) {
+    match run_retune(&layout, &parsed.feedback, writer, writer, &voice) {
         Ok(res) => {
             let _ = writeln!(
                 stdout,
@@ -1440,10 +1476,16 @@ fn run_quiz_cmd<R: BufRead, W: Write, E: Write>(
     if parsed.interactive {
         match run_interactive_quiz(&bank, bind.effective_level(), parsed.limit, stdin, stdout) {
             Ok(summary) => {
-                if parsed.save_session
-                    && let Ok(saved) = save_quiz_session(&layout, &summary)
-                {
-                    let _ = writeln!(stdout, "Saved quiz session to {}", saved.display());
+                if parsed.save_session {
+                    match save_quiz_session(&layout, &summary) {
+                        Ok(saved) => {
+                            let _ = writeln!(stdout, "Saved quiz session to {}", saved.display());
+                        }
+                        Err(err) => {
+                            let _ = writeln!(stderr, "error: failed to save quiz session: {err}");
+                            return 1;
+                        }
+                    }
                 }
                 0
             }
@@ -1454,7 +1496,7 @@ fn run_quiz_cmd<R: BufRead, W: Write, E: Write>(
         }
     } else {
         let sheet = render_quiz_sheet(&bank, bind.effective_level());
-        let _ = write!(stdout, "{sheet}");
+        let _ = write!(stdout, "{}", sanitize_terminal_text(&sheet));
         0
     }
 }
@@ -1524,7 +1566,12 @@ fn run_read_cmd<W: Write, E: Write>(
     let segments = build_read_aloud_script(&guide, slice);
     if script_only {
         for seg in &segments {
-            let _ = writeln!(stdout, "[pause={}ms] {}", seg.pause_after_ms, seg.text);
+            let _ = writeln!(
+                stdout,
+                "[pause={}ms] {}",
+                seg.pause_after_ms,
+                sanitize_terminal_text(&seg.text)
+            );
         }
         return 0;
     }
@@ -1551,7 +1598,7 @@ fn run_eval_cmd<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
-    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut local_url: Option<String> = None;
     let mut writer_model: Option<String> = None;
     let mut judge_model: Option<String> = None;
     let mut as_json = false;
@@ -1570,7 +1617,7 @@ fn run_eval_cmd<W: Write, E: Write>(
                     return 2;
                 };
                 match flag {
-                    "--local-url" => local_url.clone_from(val),
+                    "--local-url" => local_url = Some(val.clone()),
                     "--writer-model" => writer_model = Some(val.clone()),
                     "--judge-model" => judge_model = Some(val.clone()),
                     "--out" => report_out = Some(PathBuf::from(val)),
@@ -1593,7 +1640,9 @@ fn run_eval_cmd<W: Write, E: Write>(
         return 2;
     };
     let judge_model = judge_model.unwrap_or_else(|| writer_model.clone());
-    let adapter = match LocalOpenAiAdapter::from_url(&local_url, Duration::from_secs(180)) {
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let resolved_url = resolve_local_url(local_url.as_deref(), &config);
+    let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(180)) {
         Ok(a) => a,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1684,11 +1733,15 @@ fn print_help<W: Write>(out: &mut W) {
     );
     let _ = writeln!(
         out,
+        "  eval                   Run held-out multi-level / multi-language blind A/B eval suite"
+    );
+    let _ = writeln!(
+        out,
         "  answer                 Answer an open question in questions.json"
     );
     let _ = writeln!(
         out,
-        "  prune                  Dry-run retention check on work/ (never touches output/ or profiles/)"
+        "  prune                  Dry-run (or --apply) retention check on work/ (never touches output/ or profiles/)"
     );
     let _ = writeln!(
         out,

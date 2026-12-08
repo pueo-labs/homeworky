@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use homeworky::paths::{DataDir, default_data_dir};
+use homeworky::retention::resolve_data_dir;
 use homeworky_mcp::{serve_http_loopback, serve_stdio};
 
 #[tokio::main]
@@ -55,7 +55,13 @@ async fn main() -> ExitCode {
         }
     }
 
-    let data_dir = DataDir::new(data_dir_override.unwrap_or_else(default_data_dir));
+    let data_dir = match resolve_data_dir(data_dir_override) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let res = if let Some(addr) = http_addr {
         serve_http_loopback(data_dir, addr).await
     } else {

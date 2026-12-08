@@ -19,6 +19,7 @@ use std::path::Path;
 
 use crate::Stage;
 use crate::json::{self, JsonError, JsonValue};
+use crate::paths::{DataDir, validate_id, write_atomic};
 use crate::retention::{Config, SECS_PER_DAY};
 use crate::routes::{BillingPool, DetectedRoute, RouteInventory, RouteKind, RouteStatus};
 use crate::schema::Requirements;
@@ -679,7 +680,7 @@ impl QuotaPlan {
     ///
     /// Returns [`PlanError::Io`] on write failure.
     pub fn write_to_file(&self, path: &Path) -> Result<(), PlanError> {
-        fs::write(path, self.to_json().to_pretty_string())?;
+        write_atomic(path, self.to_json().to_pretty_string().as_bytes())?;
         Ok(())
     }
 
@@ -820,6 +821,37 @@ const PLANNED_STAGES: [Stage; 8] = [
     Stage::Polish,
     Stage::Voice,
 ];
+
+/// Loads all valid ledger entries across every job under `<data-dir>/work/*/ledger.jsonl`.
+///
+/// Ensures weekly spend caps (`paid_cap_per_week_cents`) aggregate observed metered spend
+/// across all jobs in the workspace rather than resetting to zero on each new job.
+#[must_use]
+pub fn read_workspace_ledger(data_dir: &DataDir) -> Vec<LedgerEntry> {
+    let work_root = data_dir.work_root();
+    let Ok(entries) = fs::read_dir(&work_root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| validate_id(name).is_ok())
+        })
+        .collect();
+    dirs.sort();
+
+    let mut all = Vec::new();
+    for dir in dirs {
+        let ledger_path = dir.join("ledger.jsonl");
+        if let Ok(items) = read_ledger(&ledger_path) {
+            all.extend(items);
+        }
+    }
+    all
+}
 
 /// Computes a deterministic [`QuotaPlan`] without making any model or network calls.
 #[must_use]
@@ -1142,11 +1174,11 @@ fn filter_eligible_routes(
         match qv.billing {
             BillingPool::Local | BillingPool::Subscription => eligible.push(qv),
             BillingPool::Metered => {
-                if qv.pricing_cents_per_1k_tokens.is_none() {
+                if matches!(qv.pricing_cents_per_1k_tokens, None | Some(0)) {
                     blocked.push(BlockedRoute {
                         route_id: qv.route_id.clone(),
                         billing: qv.billing,
-                        reason: "unknown pricing blocks metered route".into(),
+                        reason: "unknown or zero pricing blocks metered route".into(),
                     });
                 } else if input.config.paid_cap_per_run_cents.is_none()
                     || input.config.paid_cap_per_week_cents.is_none()

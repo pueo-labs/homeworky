@@ -10,6 +10,7 @@
 //! - Refusals from model routes are terminal end states recorded in `ledger.jsonl` with
 //!   no automatic reroute.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -17,11 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::json::{self, JsonError, JsonValue};
-use crate::paths::{JobLayout, PathError};
+use crate::paths::{
+    JobLayout, MAX_TEXT_FILE_BYTES, PathError, read_bounded_text_file, write_atomic,
+};
 use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry};
 use crate::profile::{EducationLevel, ProfileBind};
 use crate::retention::now_epoch_secs;
-use crate::routes::{ModelRequest, RouteAdapter, RouteError};
+use crate::routes::{ModelRequest, RouteAdapter, RouteError, strip_api_key_env};
 use crate::schema::Requirements;
 
 /// Schema version for `sources.jsonl`.
@@ -249,18 +252,51 @@ impl NemaloCli {
     }
 }
 
+fn is_safe_nemalo_asset_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+}
+
+fn sanitize_slug(raw: &str, fallback: &str) -> String {
+    let slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let trimmed = slug.trim_matches(|c| c == '_' || c == '-');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 impl NemaloBackend for NemaloCli {
     fn lookup_bounded(
         &self,
         query: &str,
         max_bytes: usize,
     ) -> Result<Option<NemaloHit>, SourceError> {
-        let search = Command::new(&self.binary)
+        let mut root_arg = OsString::from("--root=");
+        root_arg.push(&self.library_root);
+
+        let mut search_cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut search_cmd);
+        let search = search_cmd
             .args(["content", "search"])
-            .arg(&self.library_root)
-            .args(["--root"])
-            .arg(&self.library_root)
-            .args(["--query", query, "--json"])
+            .arg(&root_arg)
+            .arg(format!("--query={query}"))
+            .arg("--json")
             .output()?;
         if !search.status.success() {
             return Ok(None);
@@ -272,23 +308,21 @@ impl NemaloBackend for NemaloCli {
         let Some(asset_id) = first.get_str("asset") else {
             return Ok(None);
         };
+        if !is_safe_nemalo_asset_id(asset_id) {
+            return Ok(None);
+        }
         let title = first.get_str("title").unwrap_or(query).to_owned();
         let unit = first.get_u64("unit").unwrap_or(0);
 
-        let read = Command::new(&self.binary)
+        let mut read_cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut read_cmd);
+        let read = read_cmd
             .args(["content", "read"])
-            .arg(&self.library_root)
-            .args(["--root"])
-            .arg(&self.library_root)
-            .args([
-                "--asset",
-                asset_id,
-                "--unit",
-                &unit.to_string(),
-                "--max-bytes",
-                &max_bytes.to_string(),
-                "--json",
-            ])
+            .arg(&root_arg)
+            .arg(format!("--asset={asset_id}"))
+            .arg(format!("--unit={unit}"))
+            .arg(format!("--max-bytes={max_bytes}"))
+            .arg("--json")
             .output()?;
         if !read.status.success() {
             return Ok(None);
@@ -423,6 +457,17 @@ pub fn run_research_stage(
     })
 }
 
+fn next_unused_rel_path(work_dir: &Path, make_rel: impl Fn(usize) -> String) -> String {
+    let mut seq = 1usize;
+    loop {
+        let rel = make_rel(seq);
+        if !work_dir.join(&rel).exists() {
+            return rel;
+        }
+        seq += 1;
+    }
+}
+
 fn ingest_provided_readings(
     layout: &JobLayout,
     readings: &[ProvidedReading],
@@ -430,25 +475,31 @@ fn ingest_provided_readings(
     existing: &mut Vec<SourceRecord>,
     research_files: &mut Vec<PathBuf>,
 ) -> Result<(), SourceError> {
-    for (idx, reading) in readings.iter().enumerate() {
-        let content = fs::read_to_string(&reading.path)?;
-        let sid = format!("S{}", existing.len() + 1);
-        let rel = format!("research/reading-{:02}.md", idx + 1);
+    for reading in readings {
+        let content = read_bounded_text_file(&reading.path, MAX_TEXT_FILE_BYTES)?;
+        let seq = existing.len() + 1;
+        let sid = format!("S{seq}");
+        let rel =
+            next_unused_rel_path(layout.work_dir(), |n| format!("research/reading-{n:02}.md"));
         let full_path = layout.work_dir().join(&rel);
+        let safe_label = reading
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("reading.txt");
         let doc = format!(
-            "# Reading [{sid}]: {}\n\nSource: {}\n\n{}\n",
+            "# Reading [{sid}]: {}\n\nSource file: {safe_label}\n\n{}\n",
             reading.title,
-            reading.path.display(),
             content.trim()
         );
-        fs::write(&full_path, doc)?;
+        write_atomic(&full_path, doc.as_bytes())?;
         research_files.push(full_path);
 
         let rec = SourceRecord {
             id: sid,
             kind: SourceKind::ProvidedReading,
             title: reading.title.clone(),
-            url_or_citation: reading.path.to_string_lossy().into_owned(),
+            url_or_citation: format!("local-reading:{safe_label}"),
             retrieved_at_epoch_secs: now,
             route: "user-reading".into(),
             excerpt: first_excerpt(&content, 200),
@@ -470,11 +521,13 @@ fn run_nemalo_lookups(
 ) -> Result<(usize, usize), SourceError> {
     let mut hits = 0_usize;
     let mut misses = 0_usize;
-    for (idx, query) in queries.iter().enumerate() {
+    for query in queries {
         if let Some(hit) = nemalo.lookup_bounded(query, 4096)? {
             hits += 1;
-            let sid = format!("S{}", existing.len() + 1);
-            let rel = format!("research/nemalo-{:02}.md", idx + 1);
+            let seq = existing.len() + 1;
+            let sid = format!("S{seq}");
+            let rel =
+                next_unused_rel_path(layout.work_dir(), |n| format!("research/nemalo-{n:02}.md"));
             let full_path = layout.work_dir().join(&rel);
             let doc = format!(
                 "# Nemalo Excerpt [{sid}]: {}\n\nAsset: {} (unit {})\n\n{}\n",
@@ -483,7 +536,7 @@ fn run_nemalo_lookups(
                 hit.unit,
                 hit.excerpt.trim()
             );
-            fs::write(&full_path, doc)?;
+            write_atomic(&full_path, doc.as_bytes())?;
             research_files.push(full_path);
 
             let rec = SourceRecord {
@@ -512,9 +565,12 @@ fn ingest_authorized_transcripts(
     existing: &mut Vec<SourceRecord>,
     transcript_files: &mut Vec<PathBuf>,
 ) -> Result<(), SourceError> {
-    for (idx, tr) in transcripts.iter().enumerate() {
-        let sid = format!("S{}", existing.len() + 1);
-        let rel = format!("transcripts/transcript-{:02}.md", idx + 1);
+    for tr in transcripts {
+        let seq = existing.len() + 1;
+        let sid = format!("S{seq}");
+        let rel = next_unused_rel_path(layout.work_dir(), |n| {
+            format!("transcripts/transcript-{n:02}.md")
+        });
         let full_path = layout.work_dir().join(&rel);
         let attribution = if tr
             .lesson_url
@@ -531,7 +587,7 @@ fn ingest_authorized_transcripts(
             tr.lesson_url,
             tr.text.trim()
         );
-        fs::write(&full_path, doc)?;
+        write_atomic(&full_path, doc.as_bytes())?;
         transcript_files.push(full_path);
 
         let rec = SourceRecord {
@@ -565,7 +621,7 @@ fn run_fanout_research(
     let system_prompt = build_research_system_prompt(profile);
     let user_prompt = build_research_user_prompt(reqs, &source_summary);
 
-    for (idx, (adapter, model)) in routes.iter().enumerate() {
+    for (adapter, model) in routes {
         let model_req = ModelRequest {
             system: system_prompt.clone(),
             user: user_prompt.clone(),
@@ -622,10 +678,14 @@ fn run_fanout_research(
             Err(err) => return Err(SourceError::Route(err)),
         };
 
-        let sid = format!("S{}", existing.len() + 1);
+        let seq = existing.len() + 1;
+        let sid = format!("S{seq}");
         let known_ids: Vec<&str> = existing.iter().map(|s| s.id.as_str()).collect();
         let annotated = mark_unsourced_claims(&reply.text, &known_ids);
-        let rel = format!("research/route-{:02}-{}.md", idx + 1, adapter.id());
+        let route_slug = sanitize_slug(adapter.id(), "route");
+        let rel = next_unused_rel_path(layout.work_dir(), |n| {
+            format!("research/route-{n:02}-{route_slug}.md")
+        });
         let full_path = layout.work_dir().join(&rel);
         let doc = format!(
             "# Research Notes [{sid}] ({} / {})\n\nProfile pitch: {} ({}, {})\n\n{}\n",
@@ -636,7 +696,7 @@ fn run_fanout_research(
             profile.locale,
             annotated.trim()
         );
-        fs::write(&full_path, doc)?;
+        write_atomic(&full_path, doc.as_bytes())?;
         research_files.push(full_path);
 
         let rec = SourceRecord {
@@ -695,18 +755,18 @@ pub fn extract_cited_source_ids(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'['
-            && bytes.get(i + 1) == Some(&b'S')
-            && let Some(end_rel) = text[i + 2..].find(']')
-        {
-            let digits = &text[i + 2..i + 2 + end_rel];
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                let id = format!("S{digits}");
-                if !found.contains(&id) {
-                    found.push(id);
+        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'S') {
+            let search_end = (i + 2 + 12).min(bytes.len());
+            if let Some(end_rel) = bytes[i + 2..search_end].iter().position(|&b| b == b']') {
+                let digits = &text[i + 2..i + 2 + end_rel];
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    let id = format!("S{digits}");
+                    if !found.contains(&id) {
+                        found.push(id);
+                    }
+                    i += 3 + end_rel;
+                    continue;
                 }
-                i += 3 + end_rel;
-                continue;
             }
         }
         i += 1;

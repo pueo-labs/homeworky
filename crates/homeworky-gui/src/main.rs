@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use homeworky::paths::{DataDir, default_data_dir};
+use homeworky::retention::resolve_data_dir;
 use homeworky_gui::{render_screenshots_to_dir, run_native_gui};
 
 fn main() -> ExitCode {
@@ -43,7 +43,13 @@ fn main() -> ExitCode {
         }
     }
 
-    let data_dir = DataDir::new(data_dir_override.unwrap_or_else(default_data_dir));
+    let data_dir = match resolve_data_dir(data_dir_override) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(out_dir) = screenshot_dir {
         match render_screenshots_to_dir(&data_dir, &out_dir) {
             Ok(paths) => {

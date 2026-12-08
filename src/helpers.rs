@@ -251,12 +251,18 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
+fn find_delim_bounded(text: &str, start: usize, close: u8, max_window: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let end = start.saturating_add(max_window).min(bytes.len());
+    bytes[start..end].iter().position(|&b| b == close)
+}
+
 fn has_author_year_citation(text: &str) -> bool {
     // Pattern like "(Smith, 2024)" or "(Garcia, 1999, p. 12)"
     let bytes = text.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'('
-            && let Some(end_rel) = text[i + 1..].find(')')
+            && let Some(end_rel) = find_delim_bounded(text, i + 1, b')', 64)
         {
             let inner = &text[i + 1..i + 1 + end_rel];
             if let Some((left, right)) = inner.split_once(',') {
@@ -280,7 +286,7 @@ fn has_author_page_citation(text: &str) -> bool {
     let bytes = text.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'('
-            && let Some(end_rel) = text[i + 1..].find(')')
+            && let Some(end_rel) = find_delim_bounded(text, i + 1, b')', 64)
         {
             let inner = text[i + 1..i + 1 + end_rel].trim();
             if inner.contains(',') {
@@ -307,7 +313,7 @@ fn has_numeric_bracket_citation(text: &str) -> bool {
     let bytes = text.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'['
-            && let Some(end_rel) = text[i + 1..].find(']')
+            && let Some(end_rel) = find_delim_bounded(text, i + 1, b']', 12)
         {
             let inner = text[i + 1..i + 1 + end_rel].trim();
             if !inner.is_empty() && inner.len() <= 3 && inner.bytes().all(|c| c.is_ascii_digit()) {
@@ -682,8 +688,13 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
 
         // Case 1: hyphenated range `500-750 words` or `3-5 pages`
         if let Some((a, b)) = prev.split_once('-')
-            && let (Some(min), Some(max)) = (parse_count(a), parse_count(b))
+            && let (Some(left), Some(right)) = (parse_count(a), parse_count(b))
         {
+            let (min, max) = if left <= right {
+                (left, right)
+            } else {
+                (right, left)
+            };
             if is_word_unit {
                 bounds.word_min = Some(min);
                 bounds.word_max = Some(max);
@@ -697,8 +708,13 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
         // Case 2: `500 to 750 words` or `between 500 and 750 words`
         if i >= 3
             && (tokens[i - 2] == "to" || tokens[i - 2] == "and")
-            && let (Some(min), Some(max)) = (parse_count(&tokens[i - 3]), parse_count(prev))
+            && let (Some(left), Some(right)) = (parse_count(&tokens[i - 3]), parse_count(prev))
         {
+            let (min, max) = if left <= right {
+                (left, right)
+            } else {
+                (right, left)
+            };
             if is_word_unit {
                 bounds.word_min = Some(min);
                 bounds.word_max = Some(max);
@@ -725,27 +741,51 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
                 || (three_back == Some("at") && two_back == Some("most"))
                 || (three_back == Some("up") && two_back == Some("to"));
 
-            if is_word_unit {
-                if is_min {
-                    bounds.word_min = Some(num);
-                } else if is_max {
-                    bounds.word_max = Some(num);
-                } else if bounds.word_min.is_none() && bounds.word_max.is_none() {
-                    bounds.word_min = Some(num);
-                    bounds.word_max = Some(num);
-                }
-            } else if is_min {
-                bounds.page_min = Some(num);
-            } else if is_max {
-                bounds.page_max = Some(num);
-            } else if bounds.page_min.is_none() && bounds.page_max.is_none() {
-                bounds.page_min = Some(num);
-                bounds.page_max = Some(num);
-            }
+            let (slot_min, slot_max) = if is_word_unit {
+                (&mut bounds.word_min, &mut bounds.word_max)
+            } else {
+                (&mut bounds.page_min, &mut bounds.page_max)
+            };
+            apply_single_bound(slot_min, slot_max, num, is_min, is_max);
         }
     }
 
+    if let (Some(min), Some(max)) = (bounds.word_min, bounds.word_max)
+        && min > max
+    {
+        bounds.word_max = None;
+    }
+    if let (Some(min), Some(max)) = (bounds.page_min, bounds.page_max)
+        && min > max
+    {
+        bounds.page_max = None;
+    }
+
     bounds
+}
+
+fn apply_single_bound(
+    slot_min: &mut Option<u64>,
+    slot_max: &mut Option<u64>,
+    num: u64,
+    is_min: bool,
+    is_max: bool,
+) {
+    if is_min {
+        *slot_min = Some(slot_min.map_or(num, |prev_min| prev_min.max(num)));
+        if let Some(cur_max) = *slot_max
+            && cur_max < slot_min.unwrap_or(0)
+        {
+            *slot_max = None;
+        }
+    } else if is_max {
+        if slot_min.is_none_or(|cur_min| num >= cur_min) {
+            *slot_max = Some(num);
+        }
+    } else if slot_min.is_none() && slot_max.is_none() {
+        *slot_min = Some(num);
+        *slot_max = Some(num);
+    }
 }
 
 fn parse_count(raw: &str) -> Option<u64> {
@@ -901,28 +941,29 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || has_non_header_blanks
         || lower.contains("answer: _");
 
-    let compose_cues = lower.contains("write an essay")
-        || lower.contains("write a paper")
-        || lower.contains("write a report")
-        || lower.contains("word report")
-        || lower.contains("word essay")
-        || lower.contains("compose an essay")
-        || lower.contains("compose a")
-        || lower.contains("analytical essay")
-        || lower.contains("argumentative essay")
-        || lower.contains("persuasive essay")
-        || lower.contains("research paper")
-        || lower.contains("book report")
-        || lower.contains("literature review")
-        || lower.contains("lab report")
-        || lower.contains("white paper")
-        || lower.contains("policy brief")
-        || lower.contains("thesis statement")
-        || lower.contains("essai argument")
-        || lower.contains("redigez un essai")
-        || lower.contains("informe analitico")
-        || lower.contains("escriba un ensayo")
-        || (lower.contains("essay") && (lower.contains("words") || lower.contains("pages")));
+    let folded = fold_latin_diacritics(&lower);
+    let compose_cues = folded.contains("write an essay")
+        || folded.contains("write a paper")
+        || folded.contains("write a report")
+        || folded.contains("word report")
+        || folded.contains("word essay")
+        || folded.contains("compose an essay")
+        || folded.contains("compose a")
+        || folded.contains("analytical essay")
+        || folded.contains("argumentative essay")
+        || folded.contains("persuasive essay")
+        || folded.contains("research paper")
+        || folded.contains("book report")
+        || folded.contains("literature review")
+        || folded.contains("lab report")
+        || folded.contains("white paper")
+        || folded.contains("policy brief")
+        || folded.contains("thesis statement")
+        || folded.contains("essai argument")
+        || folded.contains("redigez un essai")
+        || folded.contains("informe analitico")
+        || folded.contains("escriba un ensayo")
+        || (folded.contains("essay") && (folded.contains("words") || folded.contains("pages")));
 
     match (fill_cues, compose_cues) {
         (true, true) => Some(OutputMode::Both),
@@ -930,6 +971,22 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         (false, true) => Some(OutputMode::Compose),
         (false, false) => None,
     }
+}
+
+fn fold_latin_diacritics(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        })
+        .collect()
 }
 
 #[cfg(test)]

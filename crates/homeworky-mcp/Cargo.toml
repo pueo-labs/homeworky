@@ -1,9 +1,9 @@
 [package]
 name = "homeworky-mcp"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.100.1"
-license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "MCP 2026-07-28 server wrapper over the local homeworky engine (stdio and loopback Streamable HTTP)."
 publish = false
 

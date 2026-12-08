@@ -4,6 +4,8 @@ The core function of homeworky is to get the work done. The deliverable comes fi
 
 This file started as a design draft written 2026-12-06 against main at `c20b18f`, then folded into the repository against `3c0d2a0` with later owner decisions applied: unsourced slips and tutor insights are allowed when labeled as judgment; the 2-minute size includes a short worked example of a couple of lines; check answers use click-to-show; an optional Quiz me mode; and a fun layer.
 
+Implementation status: implemented in Waves 7 and 10 across `src/study_guide.rs` (Quick lessons + deterministic `lint_quick_lessons`), `src/quiz.rs` (`homeworky quiz`), `src/fun.rs` (tone dial and local ASCII cards), `src/read_aloud.rs` (`homeworky read`), `crates/homeworky-tui`, and `crates/homeworky-gui`. Section 1 below is preserved as the historical 2026-12-06 grounding snapshot.
+
 Evidence tags: `[P]` primary page opened when the design was first drafted (2026-12-06 morning). Those pages were not re-opened when this file was added to the repository unless a later note says so. `[K]` cited in that draft from prior reading and not re-checked live when this file was added. Do not treat a `[K]` cite as re-verified. `[E]` estimate or judgment. "research note :NN" means docs/research/2026-12-06-tutoring-quick-lessons.md line NN at the time of the draft; later line numbers may have moved.
 
 ---

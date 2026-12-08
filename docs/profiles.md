@@ -17,7 +17,7 @@ The agent is expected to understand both the assignment and this profile, and to
 
 Profiles live under the data directory, not in a job's working folder, and they are never auto-deleted. They are not uploaded by homeworky. When a job runs, only the fields that job needs may be sent to a route the user enabled, and the receipt records that.
 
-Commands (planned): `homeworky profile list`, `show`, `set`, and `advance` (the last proposes a new level and waits for a yes). A job binds one profile, or the user passes `--profile`.
+Commands: `homeworky profile list`, `show`, `set`, and `advance` (the last proposes a new level and waits for confirmation or `--yes`). A job binds one profile via `--profile`.
 
 ## Level matching
 

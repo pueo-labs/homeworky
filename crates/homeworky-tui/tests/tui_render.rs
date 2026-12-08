@@ -110,5 +110,16 @@ fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
     assert!(!app.handle_key('m'));
     assert!(app.handle_key('q'));
 
+    // Regression: malformed out-of-order `</details>` before `<details>` must never panic.
+    app.jobs[0].study_guide =
+        "### 15 minutes\n</details> prefix <details><summary>Show answer</summary>Safe</details>\n"
+            .into();
+    app.tab = ActiveTab::StudyGuide;
+    app.guide_slice = 1;
+    app.reveal_answer = true;
+    terminal
+        .draw(|f| app.render(f))
+        .expect("malformed details must not panic");
+
     let _ = fs::remove_dir_all(data.root());
 }

@@ -1,0 +1,113 @@
+# CLI and Surfaces Reference
+
+`homeworky` is a single Rust engine (`src/`). Every interface -- CLI, portable Agent Skill, Agent Plugins 1.0 package, MCP `2026-07-28` server, native terminal UI, and pure native desktop app -- calls the same job folder, `requirements.json`, `questions.json`, `plan.json`, and `output/<job-id>/` contracts.
+
+## 1. CLI (`homeworky`)
+
+Zero external runtime dependencies.
+
+### Global options
+
+- `--data-dir <dir>` (or `--data-dir=<dir>`): overrides the platform data directory (`HOMEWORKY_DATA_DIR`, platform app data dir, or `.homeworky`). Also respects `output_dir` in `<data-dir>/config.json` while refusing any `output/` inside `work/`.
+
+### Commands
+
+| Command | Summary | Key flags |
+| --- | --- | --- |
+| `stages` | Print the nine ordered pipeline stages (`intake` through `voice`). | None |
+| `profile list` | List all local profiles under `<data-dir>/profiles/`. | None |
+| `profile show <id>` | Show one local profile. | None |
+| `profile set <id>` | Create or update a local profile. | `--name <name>`, `--level <grade-1..grade-12|undergraduate|masters|phd|professional:label>`, `--language <lang>`, `--locale <locale>`, `--culture <culture>`, `--course <course>` |
+| `profile advance <id>` | Propose advancing a profile's education level (applies only after confirmation). | `--yes` |
+| `routes` | Read-only probe of local loopback OpenAI-compatible server, env API keys, and official CLIs (`codex`, `claude`, `gemini`, `grok`, `retonr`). | `--local-url <url>`, `--json`, `enable <route> --accept-policy`, `disable <route>` |
+| `intake` | Stage 1: preserve sources in `brief/`, bind profile, write `framing-brief.md`, `requirements.json`, and `questions.json`. | `--job <id>`, `--profile <id>`, `--file <path>`, `--text <text>`, `--attach <path>`, `--link <url>`, `--date <date>`, `--level <override>` |
+| `answer <job-id>` | Record a non-secret answer in shared `questions.json` (same file used by MCP `answer`). | `--id <Q1>`, `--value <answer>` |
+| `plan` | Dry-run quota planner (zero model calls). Aggregates workspace weekly spend across `work/*/ledger.jsonl`. | `--job <id>`, `--local-url <url>`, `--write`, `--json` |
+| `research` | Stage 2: ingest provided readings, optional local Nemalo book lookups, authorized transcripts, and fan-out research. | `--job <id>`, `--reading <path>`, `--transcript <path> [lesson-url]`, `--local-url <url>`, `--model <model>` |
+| `run <job-id>` | Execute Stages 2 through 9 and deliver `output/<job-id>/` (deliverable first, then `study-guide.md`, `handoff.md`, `receipt.json`). | `--model <model>`, `--judge-model <model>`, `--local-url <url>`, `--versions <n>`, `--max-loops <n>`, `--retonr <path>`, `--docx`, `--tone <plain|chill|hype|unhinged>` |
+| `resume <job-id>` | Resume an interrupted run cleanly from the first incomplete stage (halts cleanly if a terminal refusal was recorded). | Same flags as `run` |
+| `retune <job-id>` | Rerun only stages affected by one-line feedback, archiving earlier drafts/guides/handoffs in `work/<job-id>/versions/retune-NN/`. | `--feedback <text>`, `--model <model>`, `--local-url <url>`, `--tone <tone>` |
+| `quiz <job-id>` | Opt-in `Quiz me` (20+ mixed questions grounded in job sources, draft, and Quick lessons; never required or tracked across jobs). | `--sheet` (default), `--interactive`, `--limit <n>`, `--tone <tone>`, `--save` |
+| `read <job-id>` | Local-first read-aloud of `study-guide.md` via OS TTS (`say`, Windows SAPI, `spd-say`) with pauses before check answers. | `--2m`, `--15m`, `--full`, `--script` |
+| `eval` | Run held-out multi-level / multi-language blind A/B evaluation (single-route baseline vs full pipeline, position-debiased AB/BA). | `--writer-model <model>`, `--judge-model <other-family-model>`, `--local-url <url>`, `--json`, `--out <report.md>` |
+| `pin <job-id>` / `unpin <job-id>` | Protect a `work/<job-id>/` folder from retention pruning. | None |
+| `prune` | Retention check on `work/` (default 180 days, dry-run by default; never touches `output/`, `profiles/`, or `config.json`). | `--apply`, `--days <n>` |
+
+### Local endpoint resolution order
+
+All commands and companion binaries resolve the local OpenAI-compatible loopback URL in strict precedence order:
+1. Explicit `--local-url <url>` flag
+2. `HOMEWORKY_LOCAL_URL` environment variable
+3. `local_endpoint` in `<data-dir>/config.json`
+4. `http://127.0.0.1:11434`
+
+## 2. Portable Agent Skill and Agent Plugins 1.0
+
+- **Portable Agent Skill**: [`skills/homeworky/SKILL.md`](../skills/homeworky/SKILL.md) (validated in CI with `skills-ref validate`). Holds portable Agent Skills frontmatter and thin CLI routing only, with zero pipeline logic or credentials.
+- **Agent Plugins 1.0 Package**: [`homeworky-plugin/`](../homeworky-plugin/plugin.json) bundles:
+  - `plugin.json` (Agent Plugins 1.0 manifest)
+  - `skills/homeworky/SKILL.md` (byte-for-byte identical copy, also validated in CI)
+  - `mcp.json` (stdio MCP `2026-07-28` server descriptor)
+  - `.claude-plugin/plugin.json` (Claude Code manifest shim)
+  - `mcp.cursor.json` (Cursor MCP shim using `homeworky-mcp` on `PATH`)
+
+## 3. MCP `2026-07-28` Server (`homeworky-mcp`)
+
+Built in `crates/homeworky-mcp` on `rmcp 3.12.1` (keeping the core `homeworky` crate zero external dependencies).
+
+### Transports
+
+```console
+homeworky-mcp [--data-dir <dir>]                         # stdio (default; diagnostics strictly on stderr)
+homeworky-mcp [--data-dir <dir>] --http 127.0.0.1:8765   # loopback-only Streamable HTTP at /mcp
+```
+
+### Protocol capabilities and bounded tool grant
+
+- Pinned to MCP revision `2026-07-28` (with `2025-11-25` fallback): supports mandatory `server/discover`, SEP-2243 `Mcp-Method`/`Mcp-Name` headers, SEP-2567 per-request `_meta`, SEP-2640 `skills/list` and `skills/get`, and `resources/read` for `homeworky://skills/homeworky/SKILL.md`.
+- Advertises **neither `sampling` nor `roots`**.
+- Streamable HTTP rejects non-loopback bind addresses, enforces `Host` allowlist (`localhost`, `127.0.0.1`, `::1`), and enforces `Origin` validation (403 on cross-origin browser requests).
+- Serializes concurrent mutations per `job_id` with per-job async locks and offloads blocking I/O to `spawn_blocking`.
+
+| MCP Tool | Purpose | Key inputs |
+| --- | --- | --- |
+| `plan` | Dry-run quota planner (`0` model calls) | `job_id`, optional `local_url`, `write` |
+| `start` | Stage 1 intake + non-secret form elicitation schema (with `enum` choices) | `job_id`, `profile_id`, `prompt_text` (<= 1 MiB), `explicit_date`, `overwrite` |
+| `status` | Completed stages, pending `questions.json` gaps, sibling `output/` paths, Quick lessons lint count | `job_id` |
+| `answer` | Record a non-secret answer in shared `questions.json` | `job_id`, `question_id`, `value` |
+| `resume` | Execute or resume Stages 2..=9 against a local loopback server | `job_id`, `model`, `judge_model`, `local_url`, `versions` (1..=5), `max_loops` (0..=10), `tone` |
+| `receipt` | Read `work/<job-id>/receipt.json` (hosts, models, refusals, `retonr` limits) | `job_id` |
+| `quiz` | Opt-in 20+ question study sheet with click-to-show answers | `job_id`, `tone` |
+
+## 4. Native Terminal UI (`homeworky-tui`)
+
+Built in `crates/homeworky-tui` on `ratatui 0.30.2` and `crossterm 0.29.0`.
+
+```console
+homeworky-tui [--data-dir <dir>]
+```
+
+### Keybindings
+
+- `1`-`5` or `Tab`: switch views (1: Jobs Dashboard, 2: Deliverable & Handoff, 3: Quick Lessons & Study Guide, 4: Opt-in Quiz Me, 5: Local Routes)
+- `j` / `k` or `Down` / `Up`: select job on Dashboard, or scroll content on all reading/quiz/routes views
+- `t`: cycle themes (`Dark`, `Light`, `Phosphor Green CRT`, `Amber CRT`)
+- `s`: cycle Study Guide slice (`2 Minutes`, `15 Minutes`, `Full Study Guide`)
+- `Space`: reveal or hide optional check / quiz answer (never gated)
+- `n`: advance to next Quiz Me question
+- `m`: cycle Fun Mode tone dial (`Plain`, `Chill`, `Hype`, `Unhinged`)
+- `q`, `Esc`, or `Ctrl+C`: clean exit (RAII guard always restores raw mode and alternate screen)
+
+## 5. Pure Native Desktop App (`homeworky-gui`)
+
+Built in `crates/homeworky-gui` on `Slint 1.19.1` (`backend-winit`, `renderer-femtovg`, `renderer-software`, `accessibility` via `AccessKit`, Linux `fontconfig-dlopen`, zero Electron or webview). See [GUI spike](research/gui-spike.md).
+
+```console
+homeworky-gui [--data-dir <dir>]
+homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
+```
+
+### Tabs and themes
+
+- **5 tabs**: `1. Deliverable & Handoff`, `2. Quick Lessons & Guide` (2-min, 15-min, full guide, click-to-show answers, non-blocking local OS read-aloud), `3. Quiz Me (Opt-In)` (tone dial, Enter-to-check, never-gated reveal), `4. New Intake` (Stage 1 form), `5. Routes & About` (read-only route inventory + `AboutSlint` royalty-free 2.0 attribution).
+- **4 themes**: `Light`, `Dark`, `Phosphor CRT`, `Amber CRT`.
