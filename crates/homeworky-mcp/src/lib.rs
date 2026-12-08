@@ -1,0 +1,778 @@
+//! MCP 2026-07-28 server wrapper over the local `homeworky` engine.
+//!
+//! Design and security invariants:
+//! - One engine: every verb operates strictly over `homeworky`'s `DataDir` and `JobLayout`.
+//! - Pinned to MCP revision `2026-07-28` (`server/discover`, `outputSchema`, SEP-2640 Skills
+//!   extension), with `2025-11-25` compatibility for legacy `initialize` clients.
+//! - No sampling and no roots capabilities advertised.
+//! - Bounded default tool grant: exposes only stateless job verbs (`plan`, `start`, `status`,
+//!   `answer`, `resume`, `receipt`, and opt-in `quiz`). No profile admin, no credentials,
+//!   and no arbitrary filesystem access.
+//! - Form-mode elicitation for non-secret gaps only, backed by `questions.json` shared with
+//!   `homeworky answer`.
+//! - All logs go strictly to `stderr`; `stdout` is reserved exclusively for MCP stdio framing.
+
+use std::borrow::Cow;
+use std::fs;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use homeworky::fun::FunTone;
+use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
+use homeworky::paths::DataDir;
+use homeworky::planner::{PlanInput, compute_plan, read_ledger};
+use homeworky::profile::{CivilDate, ProfileBind, ProfileStore};
+use homeworky::quiz::{generate_quiz_bank, render_quiz_sheet};
+use homeworky::retention::{Config, now_epoch_secs};
+use homeworky::routes::{
+    DEFAULT_LOCAL_ENDPOINT, LocalOpenAiAdapter, SystemProbeEnv, detect_routes,
+};
+use homeworky::schema::Requirements;
+use homeworky::sources::read_source_records;
+use homeworky::study_guide::lint_quick_lessons;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::model::{
+    ErrorData as McpError, GetSkillRequestParams, GetSkillResult, Implementation,
+    ListResourcesResult, ListSkillsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Skill, SkillFrontmatter, SkillResource,
+    SkillResources,
+};
+use rmcp::service::{RequestContext, RoleServer};
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+
+/// Resource URI for the bundled portable `homeworky` Agent Skill.
+pub const SKILL_URI: &str = "homeworky://skills/homeworky/SKILL.md";
+
+/// Embedded portable `SKILL.md` bytes served over SEP-2640 `skills/*` and `resources/read`.
+pub const SKILL_MD: &str = include_str!("../../../skills/homeworky/SKILL.md");
+
+/// Input for the `plan` tool (dry-run quota planner; makes zero model calls).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PlanParams {
+    /// Validated job identifier inside `work/<job-id>/`.
+    pub job_id: String,
+    /// Optional loopback OpenAI-compatible URL to probe (defaults to `http://127.0.0.1:11434`).
+    pub local_url: Option<String>,
+    /// When `true`, writes `work/<job-id>/plan.json`.
+    #[serde(default)]
+    pub write: bool,
+}
+
+/// Structured output for `plan` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PlanOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Path where `plan.json` was written (if `write=true`).
+    pub plan_path: Option<String>,
+    /// Structured quota plan payload matching `homeworky plan --json`.
+    pub plan: serde_json::Value,
+}
+
+/// Input for the `start` tool (Stage 1 intake).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StartParams {
+    /// Validated new job identifier.
+    pub job_id: String,
+    /// Existing local profile identifier (profile creation stays outside MCP bounded grant).
+    pub profile_id: String,
+    /// Raw assignment prompt or brief text.
+    pub prompt_text: String,
+    /// Optional explicit date string for header/date formatting.
+    pub explicit_date: Option<String>,
+}
+
+/// Non-secret form-mode elicitation gap backed by `questions.json`.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationGap {
+    /// Question identifier (for example `"Q1"`).
+    pub id: String,
+    /// Target requirement field (for example `"output_mode"`, `"rubric"`, `"due_date"`).
+    pub field: String,
+    /// Plain-language question to ask the user.
+    pub question: String,
+    /// Always `false`: MCP elicitation in homeworky never asks for secrets or credentials.
+    pub secret: bool,
+}
+
+/// Structured output for `start` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StartOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Working folder path (`work/<job-id>/`).
+    pub work_dir: String,
+    /// Sibling permanent output folder path (`output/<job-id>/`).
+    pub output_dir: String,
+    /// Detected output mode (`compose`, `fill`, `both`, or `missing`).
+    pub output_mode: String,
+    /// Number of extracted tasks.
+    pub tasks: usize,
+    /// Number of extracted rubric criteria.
+    pub rubric_criteria: usize,
+    /// Path to shared `questions.json` used by both CLI and MCP.
+    pub questions_path: String,
+    /// Non-secret form-mode elicitation gaps (also persisted in `questions.json`).
+    pub open_questions: Vec<ElicitationGap>,
+    /// Form-mode JSON Schema describing the non-secret elicitation fields when gaps exist.
+    pub elicitation_form_schema: Option<serde_json::Value>,
+}
+
+/// Input for the `status` tool.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct JobIdParams {
+    /// Validated job identifier.
+    pub job_id: String,
+}
+
+/// Structured output for `status` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StatusOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Completed pipeline stages whose durable artifacts exist on disk.
+    pub completed_stages: Vec<String>,
+    /// Whether `receipt.json` exists.
+    pub has_receipt: bool,
+    /// Count of unanswered questions remaining in `questions.json`.
+    pub open_questions: usize,
+    /// Remaining non-secret gaps in `questions.json`.
+    pub pending_gaps: Vec<ElicitationGap>,
+    /// Delivered primary file path inside `output/<job-id>/`, if delivered.
+    pub deliverable_path: Option<String>,
+    /// Delivered `study-guide.md` path, if delivered.
+    pub study_guide_path: Option<String>,
+    /// Delivered `handoff.md` path, if delivered.
+    pub handoff_path: Option<String>,
+    /// Quick lessons deterministic lint issue count (`0` when clean).
+    pub quick_lessons_lint_issues: Option<usize>,
+}
+
+/// Input for the `answer` tool (writes to the shared `questions.json`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AnswerParams {
+    /// Validated job identifier.
+    pub job_id: String,
+    /// Question ID from `questions.json` (for example `"Q1"`).
+    pub question_id: String,
+    /// Non-secret answer value supplied by the user.
+    pub value: String,
+}
+
+/// Structured output for `answer` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AnswerOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Answered question ID.
+    pub question_id: String,
+    /// Updated requirement field.
+    pub field: String,
+    /// Recorded answer.
+    pub value: String,
+    /// Shared `questions.json` path.
+    pub questions_path: String,
+}
+
+/// Input for the `resume` tool (executes or resumes Stages 2..=9 on a local loopback model).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ResumeParams {
+    /// Validated job identifier.
+    pub job_id: String,
+    /// Model identifier on the loopback OpenAI-compatible server.
+    pub model: String,
+    /// Optional distinct-family judge model identifier.
+    pub judge_model: Option<String>,
+    /// Optional loopback URL (`http://127.0.0.1:<port>` or `http://localhost:<port>`).
+    pub local_url: Option<String>,
+    /// Number of candidate versions in Stage 4 (defaults to `1`).
+    pub versions: Option<usize>,
+    /// Maximum Stage 6 refinement loops (defaults to `1`).
+    pub max_loops: Option<u64>,
+    /// Optional fun tone dial (`plain`, `chill`, `hype`, `unhinged`).
+    pub tone: Option<String>,
+}
+
+/// Structured output for `resume` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ResumeOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Primary deliverable path inside `output/<job-id>/` (written FIRST).
+    pub deliverable_path: String,
+    /// Secondary `study-guide.md` path inside `output/<job-id>/`.
+    pub study_guide_path: String,
+    /// Operator `handoff.md` path inside `output/<job-id>/`.
+    pub handoff_path: String,
+    /// Receipt path (`work/<job-id>/receipt.json`).
+    pub receipt_path: String,
+    /// Stages skipped because durable outputs already existed.
+    pub resumed_skipped_stages: Vec<String>,
+    /// Quick lessons deterministic lint issues (`0` when clean).
+    pub quick_lessons_lint_issues: usize,
+    /// Reminder that output is a draft to consider.
+    pub draft_notice: String,
+}
+
+/// Structured output for `receipt` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ReceiptOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Path to `work/<job-id>/receipt.json`.
+    pub receipt_path: String,
+    /// Parsed `receipt.json` payload (host/model per call, refusals, `retonr` limits).
+    pub receipt: serde_json::Value,
+}
+
+/// Input for the opt-in `quiz` tool.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct QuizParams {
+    /// Validated job identifier.
+    pub job_id: String,
+    /// Optional fun tone dial (`plain`, `chill`, `hype`, `unhinged`; defaults to `chill`).
+    pub tone: Option<String>,
+}
+
+/// Structured output for `quiz` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QuizOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Total question count (`>= 20`).
+    pub question_count: usize,
+    /// Tone dial used.
+    pub tone: String,
+    /// Rendered Markdown study sheet with `<details><summary>Show answer</summary>` blocks.
+    pub markdown_sheet: String,
+}
+
+/// Stateless MCP `2026-07-28` server over a local `homeworky` [`DataDir`].
+#[derive(Clone, Debug)]
+pub struct HomeworkyMcpServer {
+    data_dir: Arc<DataDir>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl HomeworkyMcpServer {
+    /// Creates a new MCP server bound to `data_dir`.
+    #[must_use]
+    pub fn new(data_dir: DataDir) -> Self {
+        Self {
+            data_dir: Arc::new(data_dir),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// Returns the underlying `DataDir`.
+    #[must_use]
+    pub fn data_dir(&self) -> &DataDir {
+        &self.data_dir
+    }
+
+    /// Builds the SEP-2640 [`Skill`] descriptor for `skills/homeworky/SKILL.md`.
+    #[must_use]
+    pub fn bundled_skill() -> Skill {
+        let fm = SkillFrontmatter::new(
+            "homeworky",
+            "Draft, research, refine, review, and study assignments, essays, book reports, lab reports, worksheets, and research papers using the local homeworky CLI pipeline; trigger when the user shares an assignment prompt, rubric, worksheet, brief, or study material, or asks for Quick lessons, Quiz me, or retuning a draft.",
+        )
+        .with_field("license", "Apache-2.0")
+        .with_field("compatibility", "requires homeworky binary on PATH");
+        let res = SkillResource::from_bytes(SKILL_URI, SKILL_MD.as_bytes());
+        Skill::new(SKILL_URI, fm, SkillResources::Files(vec![res]))
+    }
+
+    /// Builds an Axum [`Router`] mounting Streamable HTTP at `/mcp`.
+    pub fn into_streamable_http_router(self) -> Router {
+        let data_dir = (*self.data_dir).clone();
+        let service = StreamableHttpService::new(
+            move || Ok(Self::new(data_dir.clone())),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default(),
+        );
+        Router::new().nest_service("/mcp", service)
+    }
+}
+
+#[tool_router]
+impl HomeworkyMcpServer {
+    /// Dry-run quota planner (`homeworky plan`). Makes zero model calls.
+    #[tool(
+        name = "plan",
+        description = "Dry-run quota planner over a job folder; makes zero model calls and optionally writes work/<job-id>/plan.json."
+    )]
+    pub async fn plan(
+        &self,
+        Parameters(params): Parameters<PlanParams>,
+    ) -> Result<Json<PlanOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let reqs = Requirements::read_from_file(&layout.requirements_path())
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let config = Config::load_or_default(&self.data_dir)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let ledger = read_ledger(&layout.ledger_path())
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let env = SystemProbeEnv;
+        let inv = detect_routes(
+            &env,
+            &config,
+            params.local_url.as_deref(),
+            Duration::from_secs(1),
+        );
+        let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
+        let plan = compute_plan(&input);
+        let plan_path = if params.write {
+            let p = layout.plan_path();
+            plan.write_to_file(&p)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            Some(p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let plan_val: serde_json::Value = serde_json::from_str(&plan.to_json().to_compact_string())
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(Json(PlanOutput {
+            job_id: params.job_id,
+            plan_path,
+            plan: plan_val,
+        }))
+    }
+
+    /// Stage 1 intake (`homeworky intake`): writes `framing-brief.md`, `requirements.json`, and `questions.json`.
+    #[tool(
+        name = "start",
+        description = "Run Stage 1 intake for a job against an existing local profile, writing framing-brief.md, requirements.json, and non-secret elicitation gaps in questions.json."
+    )]
+    pub async fn start(
+        &self,
+        Parameters(params): Parameters<StartParams>,
+    ) -> Result<Json<StartOutput>, McpError> {
+        let store = ProfileStore::new(&self.data_dir);
+        let profile = store
+            .load(&params.profile_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let req = IntakeRequest {
+            job_id: params.job_id.clone(),
+            sources: vec![IntakeSource::PastedText {
+                label: "mcp-prompt.txt".into(),
+                content: params.prompt_text,
+            }],
+            explicit_date: params.explicit_date,
+            level_override: None,
+            today: CivilDate::today_utc(),
+        };
+        let res = run_intake(&self.data_dir, &profile, &req)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let gaps: Vec<ElicitationGap> = res
+            .requirements
+            .open_gaps
+            .iter()
+            .filter(|g| g.answer.is_none())
+            .map(|g| ElicitationGap {
+                id: g.id.clone(),
+                field: g.field.clone(),
+                question: g.question.clone(),
+                secret: false,
+            })
+            .collect();
+        let form_schema = build_form_elicitation_schema(&gaps);
+        Ok(Json(StartOutput {
+            job_id: res.layout.job_id().to_owned(),
+            work_dir: res.layout.work_dir().to_string_lossy().into_owned(),
+            output_dir: res.layout.output_dir().to_string_lossy().into_owned(),
+            output_mode: res
+                .requirements
+                .output_mode
+                .map_or_else(|| "missing".into(), |m| m.as_str().to_owned()),
+            tasks: res.requirements.tasks.len(),
+            rubric_criteria: res.requirements.rubric.len(),
+            questions_path: res.layout.questions_path().to_string_lossy().into_owned(),
+            open_questions: gaps,
+            elicitation_form_schema: form_schema,
+        }))
+    }
+
+    /// Inspect job folder progress and deliverables.
+    #[tool(
+        name = "status",
+        description = "Inspect the current state of a job folder (completed stages, open questions in questions.json, and sibling output/<job-id>/ deliverables)."
+    )]
+    pub async fn status(
+        &self,
+        Parameters(params): Parameters<JobIdParams>,
+    ) -> Result<Json<StatusOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let reqs_opt = Requirements::read_from_file(&layout.requirements_path()).ok();
+        let pending_gaps: Vec<ElicitationGap> = reqs_opt.as_ref().map_or_default(|r| {
+            r.open_gaps
+                .iter()
+                .filter(|g| g.answer.is_none())
+                .map(|g| ElicitationGap {
+                    id: g.id.clone(),
+                    field: g.field.clone(),
+                    question: g.question.clone(),
+                    secret: false,
+                })
+                .collect()
+        });
+        let deliverable_path = [
+            layout.output_dir().join("deliverable.md"),
+            layout.output_dir().join("filled-draft.md"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned());
+        let study_guide_path = layout
+            .study_guide_path()
+            .is_file()
+            .then(|| layout.study_guide_path().to_string_lossy().into_owned());
+        let handoff_path = layout
+            .handoff_path()
+            .is_file()
+            .then(|| layout.handoff_path().to_string_lossy().into_owned());
+
+        let quick_lessons_lint_issues = if let (Some(reqs), Ok(bind), Ok(guide)) = (
+            reqs_opt.as_ref(),
+            ProfileBind::read_from_job(&layout),
+            fs::read_to_string(layout.study_guide_path()),
+        ) {
+            Some(lint_quick_lessons(&guide, &bind, reqs).len())
+        } else {
+            None
+        };
+
+        let mut completed_stages = Vec::new();
+        if layout.requirements_path().is_file() {
+            completed_stages.push("intake".into());
+        }
+        if layout.sources_path().is_file() {
+            completed_stages.push("research".into());
+        }
+        if layout.outline_path().is_file() {
+            completed_stages.push("outline".into());
+        }
+        if layout.draft_dir().join("full-draft.md").is_file() {
+            completed_stages.push("build".into());
+        }
+        if layout.qa_report_path().is_file() {
+            completed_stages.push("qa".into());
+        }
+        if deliverable_path.is_some() {
+            completed_stages.push("voice".into());
+        }
+
+        Ok(Json(StatusOutput {
+            job_id: params.job_id,
+            completed_stages,
+            has_receipt: layout.receipt_path().is_file(),
+            open_questions: pending_gaps.len(),
+            pending_gaps,
+            deliverable_path,
+            study_guide_path,
+            handoff_path,
+            quick_lessons_lint_issues,
+        }))
+    }
+
+    /// Answer an open non-secret question in shared `questions.json` (same file as `homeworky answer`).
+    #[tool(
+        name = "answer",
+        description = "Record a non-secret user answer in work/<job-id>/questions.json (shared with the CLI `homeworky answer` command)."
+    )]
+    pub async fn answer(
+        &self,
+        Parameters(params): Parameters<AnswerParams>,
+    ) -> Result<Json<AnswerOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let gap = answer_question(
+            &self.data_dir,
+            &params.job_id,
+            &params.question_id,
+            &params.value,
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        Ok(Json(AnswerOutput {
+            job_id: params.job_id,
+            question_id: gap.id,
+            field: gap.field,
+            value: params.value,
+            questions_path: layout.questions_path().to_string_lossy().into_owned(),
+        }))
+    }
+
+    /// Run or resume Stages 2..=9 against a local loopback OpenAI-compatible endpoint.
+    #[tool(
+        name = "resume",
+        description = "Run or resume Stages 2 through 9 for a job against a loopback OpenAI-compatible server, writing the deliverable to output/<job-id>/ first, then study-guide.md, handoff.md, and receipt.json."
+    )]
+    pub async fn resume(
+        &self,
+        Parameters(params): Parameters<ResumeParams>,
+    ) -> Result<Json<ResumeOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let url = params
+            .local_url
+            .unwrap_or_else(|| DEFAULT_LOCAL_ENDPOINT.to_owned());
+        let adapter = LocalOpenAiAdapter::from_url(&url, Duration::from_secs(120))
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let tone = match params.tone.as_deref() {
+            Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
+            None => FunTone::Chill,
+        };
+        let judge_model = params.judge_model.unwrap_or_else(|| params.model.clone());
+        let data_dir = (*self.data_dir).clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let opts = PipelineRunOptions {
+                writer: (&adapter, params.model),
+                judge: (&adapter, judge_model),
+                versions: params.versions.unwrap_or(1).max(1),
+                max_loops: params.max_loops.unwrap_or(1),
+                voice: VoiceOptions {
+                    retonr_binary: None,
+                    export_docx: false,
+                    fun_tone: tone,
+                },
+                resume: true,
+            };
+            run_full_pipeline(&data_dir, &layout, &opts)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        Ok(Json(ResumeOutput {
+            job_id: params.job_id,
+            deliverable_path: res.delivery.deliverable_path.to_string_lossy().into_owned(),
+            study_guide_path: res.delivery.study_guide_path.to_string_lossy().into_owned(),
+            handoff_path: res.delivery.handoff_path.to_string_lossy().into_owned(),
+            receipt_path: res.delivery.receipt_path.to_string_lossy().into_owned(),
+            resumed_skipped_stages: res
+                .resumed_skipped_stages
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            quick_lessons_lint_issues: res.delivery.quick_lessons_lint.len(),
+            draft_notice:
+                "Output is a draft to consider. Review it, verify sources, edit it, and own it."
+                    .into(),
+        }))
+    }
+
+    /// Read `work/<job-id>/receipt.json` (hosts, models, refusals, and `retonr` limits).
+    #[tool(
+        name = "receipt",
+        description = "Read work/<job-id>/receipt.json summarizing hosts, models, terminal refusals, QA checks, and retonr limits (never contains keys or tokens)."
+    )]
+    pub async fn receipt(
+        &self,
+        Parameters(params): Parameters<JobIdParams>,
+    ) -> Result<Json<ReceiptOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let raw = fs::read_to_string(layout.receipt_path())
+            .map_err(|e| McpError::invalid_params(format!("receipt not found: {e}"), None))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        Ok(Json(ReceiptOutput {
+            job_id: params.job_id,
+            receipt_path: layout.receipt_path().to_string_lossy().into_owned(),
+            receipt: val,
+        }))
+    }
+
+    /// Opt-in `Quiz me` study sheet generator (>= 20 questions with click-to-show answers).
+    #[tool(
+        name = "quiz",
+        description = "Opt-in Quiz me study sheet (>= 20 mixed questions with click-to-show answers) grounded in a job's sources, draft, and Quick lessons."
+    )]
+    pub async fn quiz(
+        &self,
+        Parameters(params): Parameters<QuizParams>,
+    ) -> Result<Json<QuizOutput>, McpError> {
+        let layout = self
+            .data_dir
+            .job(&params.job_id)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let reqs = Requirements::read_from_file(&layout.requirements_path())
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let bind = ProfileBind::read_from_job(&layout)
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let tone = match params.tone.as_deref() {
+            Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
+            None => FunTone::Chill,
+        };
+        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+        let draft = fs::read_to_string(layout.output_dir().join("deliverable.md"))
+            .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
+            .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+            .unwrap_or_default();
+        let bank = generate_quiz_bank(&params.job_id, &reqs, &bind, &sources, &draft, tone);
+        let sheet = render_quiz_sheet(&bank, bind.effective_level());
+        Ok(Json(QuizOutput {
+            job_id: params.job_id,
+            question_count: bank.questions.len(),
+            tone: tone.as_str().to_owned(),
+            markdown_sheet: sheet,
+        }))
+    }
+}
+
+#[allow(clippy::unused_async_trait_impl)]
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for HomeworkyMcpServer {
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25])
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills()
+                .build(),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28)
+        .with_server_info(Implementation::new(
+            "homeworky-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(
+            "Stateless MCP 2026-07-28 server over local homeworky job folders. Bounded grant: job verbs only (no profile admin, credentials, or arbitrary filesystem access).",
+        )
+    }
+
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListSkillsResult, McpError>> + Send + '_ {
+        std::future::ready(Ok(ListSkillsResult::with_all_items(vec![
+            Self::bundled_skill(),
+        ])))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<GetSkillResult, McpError>> + Send + '_ {
+        std::future::ready(if request.uri == SKILL_URI {
+            Ok(GetSkillResult::new(Self::bundled_skill()))
+        } else {
+            Err(McpError::invalid_params(
+                format!("unknown skill uri '{}'", request.uri),
+                None,
+            ))
+        })
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListResourcesResult, McpError>> + Send + '_ {
+        let res = Resource::new(SKILL_URI, "homeworky SKILL.md")
+            .with_mime_type("text/markdown")
+            .with_description("Portable homeworky Agent Skill wrapper over the CLI.");
+        std::future::ready(Ok(ListResourcesResult::with_all_items(vec![res])))
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ReadResourceResponse, McpError>> + Send + '_ {
+        std::future::ready(if request.uri == SKILL_URI {
+            let content = ResourceContents::text(SKILL_MD, SKILL_URI);
+            Ok(ReadResourceResult::new(vec![content]).into())
+        } else {
+            Err(McpError::resource_not_found(
+                format!("resource '{}' not found", request.uri),
+                None,
+            ))
+        })
+    }
+}
+
+/// Builds a non-secret JSON Schema form descriptor for MCP form-mode elicitation.
+#[must_use]
+pub fn build_form_elicitation_schema(gaps: &[ElicitationGap]) -> Option<serde_json::Value> {
+    if gaps.is_empty() {
+        return None;
+    }
+    let mut props = serde_json::Map::new();
+    for g in gaps {
+        props.insert(
+            g.id.clone(),
+            serde_json::json!({
+                "type": "string",
+                "title": g.field,
+                "description": g.question
+            }),
+        );
+    }
+    Some(serde_json::json!({
+        "type": "object",
+        "properties": props,
+        "additionalProperties": false
+    }))
+}
+
+/// Serves MCP over `stdio` (all diagnostic logging stays strictly on `stderr`).
+///
+/// # Errors
+///
+/// Returns an error if the stdio MCP transport fails to initialize or serve.
+pub async fn serve_stdio(data_dir: DataDir) -> Result<(), Box<dyn std::error::Error>> {
+    let server = HomeworkyMcpServer::new(data_dir);
+    let running = server.serve(rmcp::transport::stdio()).await?;
+    let _ = running.waiting().await?;
+    Ok(())
+}
+
+/// Serves MCP Streamable HTTP strictly on a loopback address (`127.0.0.1` or `::1`).
+///
+/// # Errors
+///
+/// Returns an error if `addr` is not loopback or binding fails.
+pub async fn serve_http_loopback(
+    data_dir: DataDir,
+    addr: SocketAddr,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !addr.ip().is_loopback() {
+        return Err(
+            format!("refusing to bind MCP Streamable HTTP on non-loopback address {addr}").into(),
+        );
+    }
+    let router = HomeworkyMcpServer::new(data_dir).into_streamable_http_router();
+    let listener = TcpListener::bind(addr).await?;
+    eprintln!("homeworky-mcp listening on http://{addr}/mcp (MCP 2026-07-28, loopback-only)");
+    axum::serve(listener, router).await?;
+    Ok(())
+}

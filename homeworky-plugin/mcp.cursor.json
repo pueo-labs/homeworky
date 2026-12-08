@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "homeworky": {
+      "command": "${CURSOR_PLUGIN_ROOT}/../target/release/homeworky-mcp",
+      "args": [],
+      "env": {},
+      "transport": "stdio",
+      "protocolVersion": "2026-07-28"
+    }
+  }
+}

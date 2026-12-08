@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/homeworky-mcp"]
+resolver = "3"
+
 [package]
 name = "homeworky"
 version = "0.0.0"

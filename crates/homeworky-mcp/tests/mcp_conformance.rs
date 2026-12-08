@@ -1,0 +1,380 @@
+//! MCP 2026-07-28 protocol conformance, Streamable HTTP loopback, Skills extension,
+//! CLI-parity elicitation (`questions.json`), and bounded-grant security tests.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+use homeworky::cli;
+use homeworky::paths::DataDir;
+use homeworky::profile::{EducationLevel, Profile, ProfileStore};
+use homeworky_mcp::{
+    AnswerParams, HomeworkyMcpServer, JobIdParams, PlanParams, QuizParams, ResumeParams, SKILL_MD,
+    SKILL_URI, StartParams, serve_http_loopback,
+};
+use http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use rmcp::ServerHandler;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::ProtocolVersion;
+use tower::ServiceExt as _;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_data_dir(tag: &str) -> DataDir {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("homeworky-mcp-{tag}-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    DataDir::new(root)
+}
+
+fn spawn_mock_loopback_openai() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).is_err() {
+                continue;
+            }
+            let mut content_len = 0usize;
+            loop {
+                let mut hdr = String::new();
+                if reader.read_line(&mut hdr).is_err() || hdr.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = hdr.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            let _ = reader.read_exact(&mut body_buf);
+            let body_str = String::from_utf8_lossy(&body_buf);
+
+            let json_resp = if req_line.starts_with("GET /v1/models") {
+                r#"{"object":"list","data":[{"id":"mock-local-model"}]}"#.to_owned()
+            } else {
+                let content = if body_str.to_ascii_lowercase().contains("outline") {
+                    "# Outline\\n\\n## Core Evidence\\n- Support claim [S1]\\n\\n## Counterargument\\n- Address limits [S1]\\n"
+                } else {
+                    "## Core Evidence\\n\\nRainwater cisterns cut peak urban runoff by 35 percent in 2025 studies [S1].\\n\\n## Counterargument\\n\\nUpfront installation costs can be offset through municipal rebates [S1].\\n"
+                };
+                format!(
+                    r#"{{"id":"chatcmpl-1","object":"chat.completion","model":"mock-local-model","choices":[{{"index":0,"message":{{"role":"assistant","content":"{content}"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":40,"completion_tokens":35}}}}"#
+                )
+            };
+
+            let mut stream = reader.into_inner();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                json_resp.len(),
+                json_resp
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(Shutdown::Write);
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn post_mcp_2026_07_28(
+    app: &axum::Router,
+    method: &str,
+    mcp_name: Option<&str>,
+    body: String,
+) -> (StatusCode, String) {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header("host", "127.0.0.1")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", method);
+    if let Some(name) = mcp_name {
+        builder = builder.header("mcp-name", name);
+    }
+    let req = builder
+        .body(axum::body::Body::from(body))
+        .expect("build mcp request");
+    let resp = app.clone().oneshot(req).await.expect("mcp request");
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn streamable_http_2026_07_28_discover_tools_and_skills_conform() {
+    let data = temp_data_dir("http-conformance");
+    let server = HomeworkyMcpServer::new(data.clone());
+    assert!(
+        server
+            .supported_protocol_versions()
+            .contains(&ProtocolVersion::V_2026_07_28)
+    );
+    let info = server.get_info();
+    assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
+    assert!(info.capabilities.tools.is_some());
+    assert!(info.capabilities.resources.is_some());
+    assert!(info.capabilities.extensions.is_some());
+
+    let app = server.into_streamable_http_router();
+
+    // 1. Mandatory 2026-07-28 `server/discover` over Streamable HTTP (SEP-2243 headers + SEP-2567 _meta).
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let (status, text) = post_mcp_2026_07_28(
+        &app,
+        "server/discover",
+        None,
+        format!(r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{{meta}}}}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "discover body: {text}");
+    assert!(text.contains("2026-07-28"), "discover response: {text}");
+    assert!(text.contains("homeworky-mcp"), "discover response: {text}");
+    assert!(!text.contains("sampling"), "must not advertise sampling");
+    assert!(!text.contains("roots"), "must not advertise roots");
+
+    // 2. `tools/list` verifies bounded grant + JSON Schema `outputSchema` on every tool.
+    let (list_status, list_text) = post_mcp_2026_07_28(
+        &app,
+        "tools/list",
+        None,
+        format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{{meta}}}}}"#),
+    )
+    .await;
+    assert_eq!(list_status, StatusCode::OK, "tools/list body: {list_text}");
+    for tool in [
+        "plan", "start", "status", "answer", "resume", "receipt", "quiz",
+    ] {
+        assert!(list_text.contains(tool), "missing tool {tool}");
+    }
+    assert!(
+        list_text.contains("outputSchema"),
+        "tools/list must expose outputSchema"
+    );
+    assert!(!list_text.contains("profile_set"));
+    assert!(!list_text.contains("read_file"));
+
+    // 3. SEP-2640 `skills/list` and `resources/read` serve SKILL.md with verified digest.
+    let (skill_status, skill_text) = post_mcp_2026_07_28(
+        &app,
+        "skills/list",
+        None,
+        format!(r#"{{"jsonrpc":"2.0","id":3,"method":"skills/list","params":{{{meta}}}}}"#),
+    )
+    .await;
+    assert_eq!(
+        skill_status,
+        StatusCode::OK,
+        "skills/list body: {skill_text}"
+    );
+    assert!(skill_text.contains(SKILL_URI), "got {skill_text}");
+    assert!(
+        skill_text.contains("sha256:"),
+        "missing skill sha256 digest"
+    );
+
+    let (read_status, read_text) = post_mcp_2026_07_28(
+        &app,
+        "resources/read",
+        Some(SKILL_URI),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{{"uri":"{SKILL_URI}",{meta}}}}}"#
+        ),
+    )
+    .await;
+    assert_eq!(
+        read_status,
+        StatusCode::OK,
+        "resources/read body: {read_text}"
+    );
+    assert!(read_text.contains("requires homeworky binary on PATH"));
+    assert!(SKILL_MD.contains("homeworky run"));
+
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[tokio::test]
+async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security() {
+    let data = temp_data_dir("cli-parity");
+    let profile = Profile {
+        id: "student1".into(),
+        name: "Casey Kim".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        course: Some("Civics 10".into()),
+    };
+    ProfileStore::new(&data)
+        .save(&profile)
+        .expect("save profile");
+
+    let server = HomeworkyMcpServer::new(data.clone());
+    let mock_url = spawn_mock_loopback_openai();
+
+    // 1. Start (Stage 1 intake) returns open gaps in shared `questions.json` + elicitation form schema.
+    let started = server
+        .start(Parameters(StartParams {
+            job_id: "rainwater-mcp".into(),
+            profile_id: "student1".into(),
+            prompt_text: "Title: Urban Rainwater Harvesting\n1. Explain how cisterns reduce runoff.\n2. Address installation cost trade-offs.\n".into(),
+            explicit_date: Some("2026-12-07".into()),
+        }))
+        .await
+        .expect("start")
+        .0;
+    assert!(!started.open_questions.is_empty());
+    assert!(started.open_questions.iter().all(|q| !q.secret));
+    assert!(started.elicitation_form_schema.is_some());
+
+    // 2. Answer Q1 through MCP, then answer Q2 through CLI — both write the exact same `questions.json`!
+    let q1 = started.open_questions[0].id.clone();
+    let ans = server
+        .answer(Parameters(AnswerParams {
+            job_id: "rainwater-mcp".into(),
+            question_id: q1.clone(),
+            value: "compose".into(),
+        }))
+        .await
+        .expect("mcp answer")
+        .0;
+    assert_eq!(ans.question_id, q1);
+
+    if started.open_questions.len() > 1 {
+        let q2 = started.open_questions[1].id.clone();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = cli::run(
+            &[
+                "--data-dir".into(),
+                data.root().to_string_lossy().into_owned(),
+                "answer".into(),
+                "rainwater-mcp".into(),
+                "--id".into(),
+                q2,
+                "--value".into(),
+                "No rubric".into(),
+            ],
+            &mut std::io::Cursor::new(Vec::new()),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    }
+
+    // 3. Dry-run `plan` writes `plan.json`.
+    let planned = server
+        .plan(Parameters(PlanParams {
+            job_id: "rainwater-mcp".into(),
+            local_url: Some(mock_url.clone()),
+            write: true,
+        }))
+        .await
+        .expect("plan")
+        .0;
+    assert!(planned.plan_path.is_some());
+
+    // 4. `resume` runs Stages 2..=9 against local loopback and delivers output/<job-id>/.
+    let resumed = server
+        .resume(Parameters(ResumeParams {
+            job_id: "rainwater-mcp".into(),
+            model: "mock-local-model".into(),
+            judge_model: None,
+            local_url: Some(mock_url),
+            versions: Some(1),
+            max_loops: Some(1),
+            tone: Some("chill".into()),
+        }))
+        .await
+        .expect("resume")
+        .0;
+    assert!(std::path::Path::new(&resumed.deliverable_path).is_file());
+    assert!(std::path::Path::new(&resumed.study_guide_path).is_file());
+    assert!(std::path::Path::new(&resumed.handoff_path).is_file());
+    assert_eq!(resumed.quick_lessons_lint_issues, 0);
+
+    verify_delivered_status_receipt_quiz(&server, "rainwater-mcp").await;
+    verify_mcp_security_boundaries(&server, &data).await;
+
+    let _ = fs::remove_dir_all(data.root());
+}
+
+async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_id: &str) {
+    let st = server
+        .status(Parameters(JobIdParams {
+            job_id: job_id.into(),
+        }))
+        .await
+        .expect("status")
+        .0;
+    for stage in ["intake", "research", "outline", "build", "qa", "voice"] {
+        assert!(
+            st.completed_stages.iter().any(|s| s == stage),
+            "missing completed stage {stage}"
+        );
+    }
+    assert!(st.has_receipt);
+    assert_eq!(st.quick_lessons_lint_issues, Some(0));
+
+    let rcpt = server
+        .receipt(Parameters(JobIdParams {
+            job_id: job_id.into(),
+        }))
+        .await
+        .expect("receipt")
+        .0;
+    assert_eq!(rcpt.receipt["job_id"], job_id);
+
+    let qz = server
+        .quiz(Parameters(QuizParams {
+            job_id: job_id.into(),
+            tone: Some("plain".into()),
+        }))
+        .await
+        .expect("quiz")
+        .0;
+    assert!(qz.question_count >= 20);
+    assert!(
+        qz.markdown_sheet
+            .contains("<details><summary>Show answer</summary>")
+    );
+}
+
+async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &DataDir) {
+    assert!(
+        server
+            .status(Parameters(JobIdParams {
+                job_id: "../escape".into(),
+            }))
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .resume(Parameters(ResumeParams {
+                job_id: "rainwater-mcp".into(),
+                model: "m".into(),
+                judge_model: None,
+                local_url: Some("https://evil.example".into()),
+                versions: None,
+                max_loops: None,
+                tone: None,
+            }))
+            .await
+            .is_err()
+    );
+    let non_loopback: std::net::SocketAddr = "0.0.0.0:9876".parse().expect("addr");
+    assert!(
+        serve_http_loopback(data.clone(), non_loopback)
+            .await
+            .is_err()
+    );
+}
