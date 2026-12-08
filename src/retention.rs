@@ -542,6 +542,59 @@ pub fn prune_dry_run(
     Ok(report)
 }
 
+/// Result of running `homeworky prune --apply` over `<data-dir>/work/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PruneApplyReport {
+    /// Underlying dry-run scan results.
+    pub scan: PruneReport,
+    /// Work folders actually deleted (never inside `output/` or `profiles/`).
+    pub deleted: Vec<PruneEntry>,
+    /// Any deletion attempts refused at apply time or failed due to I/O.
+    pub failed: Vec<PruneRefusal>,
+}
+
+/// Deletes unpinned `work/<job-id>/` folders older than the configured retention window.
+///
+/// Safety guarantees:
+/// - Re-validates every candidate through [`validate_prunable_target`] immediately before removal.
+/// - Never follows symlinks.
+/// - Never touches `output/` or `profiles/`.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if scanning fails.
+pub fn prune_apply(
+    data_dir: &DataDir,
+    now_secs: u64,
+    override_days: Option<u64>,
+) -> Result<PruneApplyReport, RetentionError> {
+    let scan = prune_dry_run(data_dir, now_secs, override_days)?;
+    let mut deleted = Vec::new();
+    let mut failed = Vec::new();
+
+    for entry in &scan.would_prune {
+        match validate_prunable_target(data_dir, &entry.path) {
+            Ok(safe_path) => match fs::remove_dir_all(&safe_path) {
+                Ok(()) => deleted.push(entry.clone()),
+                Err(err) => failed.push(PruneRefusal {
+                    path: entry.path.clone(),
+                    reason: format!("remove_dir_all failed: {err}"),
+                }),
+            },
+            Err(err) => failed.push(PruneRefusal {
+                path: entry.path.clone(),
+                reason: err.to_string(),
+            }),
+        }
+    }
+
+    Ok(PruneApplyReport {
+        scan,
+        deleted,
+        failed,
+    })
+}
+
 fn read_job_retention_state(
     path: &Path,
     now_secs: u64,

@@ -37,7 +37,35 @@ The fuller write-up, including a short note on responsibility, is in [docs/why.m
 - You're responsible for how you use the output.
 - This is not legal advice.
 
-Status: private, docs-first. The code is a compiling skeleton that names the pipeline stages. Nothing calls a model yet. The plan is in [ROADMAP.md](ROADMAP.md).
+Status: implemented across Waves 1 through 10. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md).
+
+## Interface
+
+One Rust engine sits behind every surface: CLI, Agent Skills, Agent Plugins 1.0, MCP `2026-07-28`, native TUI, and the pure native cross-platform desktop app (Light, Dark, Phosphor Green CRT, and Amber CRT themes).
+
+### Deliverable and Handoff (Dark Theme)
+
+The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids.
+
+![homeworky native desktop app in Dark theme showing a delivered essay and operator handoff](docs/screenshots/gui-dark-deliverable.png)
+
+### Quick Lessons and Study Guide (Light Theme)
+
+Every job includes an optional, skippable study guide opening with 2-minute and 15-minute Quick lessons, labeled `[judgment]` tutor insights, click-to-show check answers, and local OS read-aloud.
+
+![homeworky native desktop app in Light theme showing 15-minute Quick lessons with click-to-show answer](docs/screenshots/gui-light-quick-lessons.png)
+
+### Opt-In Quiz Me with Fun Mode (Phosphor Green CRT)
+
+`Quiz me` runs only when requested, generates 20+ mixed questions grounded in the job's sources and draft, supports a tone dial (`Plain`, `Chill`, `Hype`, `Unhinged`), and never gates answers or tracks streaks.
+
+![homeworky native desktop app in Phosphor Green CRT theme showing opt-in Quiz me with Hype tone](docs/screenshots/gui-phosphor-quiz.png)
+
+### Local-First Routes and Native Surfaces (Amber CRT)
+
+Read-only loopback discovery with explicit opt-in gates for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
+
+![homeworky native desktop app in Amber CRT theme showing local-first routes and native surfaces](docs/screenshots/tui-amber-routes.png)
 
 ## Pipeline
 
@@ -198,13 +226,48 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 | Agent and contributor rules, including invariants | [AGENTS.md](AGENTS.md) |
 | Research notes with sources | [docs/research/README.md](docs/research/README.md) |
 
+## Quick Start
+
+### CLI (Reference Surface, Zero External Dependencies)
+
+```console
+cargo run -p homeworky --locked -- stages
+cargo run -p homeworky --locked -- profile set me --name "Alex Rivera" --level grade-10 --locale en-US
+cargo run -p homeworky --locked -- routes
+cargo run -p homeworky --locked -- intake --job essay-1 --profile me --file prompt.txt
+cargo run -p homeworky --locked -- plan --job essay-1 --write
+cargo run -p homeworky --locked -- run essay-1 --model gemma4:e2b --local-url http://127.0.0.1:11434
+cargo run -p homeworky --locked -- quiz essay-1 --sheet --tone chill
+cargo run -p homeworky --locked -- read essay-1 --2m --script
+cargo run -p homeworky --locked -- retune essay-1 --feedback "stronger counterargument"
+cargo run -p homeworky --locked -- prune            # dry-run by default
+cargo run -p homeworky --locked -- prune --apply    # deletes old unpinned work/ only; never touches output/ or profiles/
+```
+
+### Agent-First Surfaces (Skills, Plugins 1.0, MCP 2026-07-28)
+
+- **Portable Agent Skill**: [`skills/homeworky/SKILL.md`](skills/homeworky/SKILL.md) (validated in CI with `skills-ref validate`).
+- **Agent Plugins 1.0 Package**: [`homeworky-plugin/`](homeworky-plugin/plugin.json) with [`mcp.json`](homeworky-plugin/mcp.json), Claude Code shim [`.claude-plugin/plugin.json`](homeworky-plugin/.claude-plugin/plugin.json), and Cursor `${CURSOR_PLUGIN_ROOT}` shim [`mcp.cursor.json`](homeworky-plugin/mcp.cursor.json).
+- **MCP `2026-07-28` Server (`rmcp 3.12.1`)**:
+  ```console
+  cargo run -p homeworky-mcp --locked                        # stdio transport (default, logs on stderr)
+  cargo run -p homeworky-mcp --locked -- --http 127.0.0.1:8765  # loopback Streamable HTTP at /mcp
+  ```
+
+### Native Terminal UI and Native Desktop App (Windows, Linux, macOS)
+
+```console
+cargo run -p homeworky-tui --locked     # keyboard-first native TUI (ratatui + crossterm)
+cargo run -p homeworky-gui --locked     # pure native desktop app (Slint + AccessKit; no Electron or webview)
+```
+
 ## Development
 
 ```console
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo run --locked -- stages
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run -p homeworky --locked -- stages
 ```
 
 CI runs the same commands on the organization's self-hosted Linux runners. This repository is private, which is the only reason it can use them.

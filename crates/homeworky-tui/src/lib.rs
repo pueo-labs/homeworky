@@ -1,0 +1,817 @@
+//! Keyboard-first terminal UI (`homeworky-tui`) built over the local `homeworky` engine.
+//!
+//! Features:
+//! - Reads directly from `homeworky`'s `DataDir` (`work/`, `output/`, `profiles/`).
+//! - Four visual themes (`Dark`, `Light`, `Phosphor Green CRT`, `Amber CRT`) toggled with `t`.
+//! - Five views (`1`-`5` or `Tab`): Jobs Dashboard, Deliverable & Handoff, Quick Lessons
+//!   & Study Guide, Opt-in Quiz Me (with tone dial `m` and click/key-to-reveal answers),
+//!   and Local Routes Inventory.
+//! - Clear empty and error states; never gates the deliverable behind optional learning aids.
+
+use std::fs;
+use std::io;
+use std::time::Duration;
+
+use homeworky::fun::{FunTone, render_local_meme_card};
+use homeworky::paths::DataDir;
+use homeworky::profile::ProfileBind;
+use homeworky::quiz::{QuizBank, generate_quiz_bank};
+use homeworky::retention::Config;
+use homeworky::routes::{SystemProbeEnv, detect_routes};
+use homeworky::schema::Requirements;
+use homeworky::sources::read_source_records;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Wrap};
+
+/// Visual theme for the TUI (defaulting to Dark; includes Light + CRT themes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TuiTheme {
+    /// Clean dark theme.
+    #[default]
+    Dark,
+    /// Clean high-contrast light theme.
+    Light,
+    /// Retro phosphor green CRT terminal theme.
+    PhosphorGreen,
+    /// Retro amber CRT terminal theme.
+    AmberCrt,
+}
+
+impl TuiTheme {
+    /// Cycles to the next theme.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::PhosphorGreen,
+            Self::PhosphorGreen => Self::AmberCrt,
+            Self::AmberCrt => Self::Dark,
+        }
+    }
+
+    /// Human-readable theme name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::PhosphorGreen => "Phosphor Green CRT",
+            Self::AmberCrt => "Amber CRT",
+        }
+    }
+
+    /// Palette `(bg, fg, accent, muted, border)`.
+    #[must_use]
+    pub const fn palette(self) -> (Color, Color, Color, Color, Color) {
+        match self {
+            Self::Dark => (
+                Color::Rgb(15, 23, 42),
+                Color::Rgb(226, 232, 240),
+                Color::Rgb(56, 189, 248),
+                Color::Rgb(148, 163, 184),
+                Color::Rgb(51, 65, 85),
+            ),
+            Self::Light => (
+                Color::Rgb(248, 250, 252),
+                Color::Rgb(15, 23, 42),
+                Color::Rgb(37, 99, 235),
+                Color::Rgb(100, 116, 139),
+                Color::Rgb(203, 213, 225),
+            ),
+            Self::PhosphorGreen => (
+                Color::Rgb(5, 17, 10),
+                Color::Rgb(74, 246, 108),
+                Color::Rgb(134, 255, 160),
+                Color::Rgb(34, 150, 62),
+                Color::Rgb(22, 92, 42),
+            ),
+            Self::AmberCrt => (
+                Color::Rgb(18, 12, 4),
+                Color::Rgb(255, 176, 0),
+                Color::Rgb(255, 210, 90),
+                Color::Rgb(176, 118, 12),
+                Color::Rgb(102, 68, 10),
+            ),
+        }
+    }
+}
+
+/// Active screen tab inside the TUI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveTab {
+    /// Jobs list & pipeline stage overview.
+    #[default]
+    Dashboard,
+    /// Primary deliverable & handoff viewer.
+    Deliverable,
+    /// Study guide & Quick lessons (2-min / 15-min / full).
+    StudyGuide,
+    /// Opt-in Quiz me player (20+ questions, fun tone dial).
+    QuizMe,
+    /// Read-only local-first route inventory.
+    Routes,
+}
+
+impl ActiveTab {
+    /// All tabs in display order.
+    pub const ALL: [Self; 5] = [
+        Self::Dashboard,
+        Self::Deliverable,
+        Self::StudyGuide,
+        Self::QuizMe,
+        Self::Routes,
+    ];
+
+    /// Numeric index (`0..5`).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Dashboard => 0,
+            Self::Deliverable => 1,
+            Self::StudyGuide => 2,
+            Self::QuizMe => 3,
+            Self::Routes => 4,
+        }
+    }
+
+    /// Display label.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Dashboard => "1:Jobs",
+            Self::Deliverable => "2:Deliverable",
+            Self::StudyGuide => "3:Quick Lessons",
+            Self::QuizMe => "4:Quiz Me",
+            Self::Routes => "5:Routes",
+        }
+    }
+
+    /// Advances to the next tab.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Dashboard => Self::Deliverable,
+            Self::Deliverable => Self::StudyGuide,
+            Self::StudyGuide => Self::QuizMe,
+            Self::QuizMe => Self::Routes,
+            Self::Routes => Self::Dashboard,
+        }
+    }
+}
+
+/// Loaded snapshot of one job for display in the TUI.
+#[derive(Clone, Debug)]
+pub struct JobSummary {
+    /// Job identifier.
+    pub job_id: String,
+    /// Assignment title.
+    pub title: String,
+    /// Profile level & locale summary.
+    pub profile_badge: String,
+    /// Number of completed stages (`0..=9`).
+    pub completed_stages: usize,
+    /// Deliverable Markdown body.
+    pub deliverable: String,
+    /// Handoff note body.
+    pub handoff: String,
+    /// Study guide body (with Quick lessons).
+    pub study_guide: String,
+    /// Generated opt-in Quiz bank (`>= 20` questions).
+    pub quiz: Option<QuizBank>,
+}
+
+/// Stateful TUI model testable headlessly with `ratatui::backend::TestBackend`.
+#[derive(Clone, Debug)]
+pub struct TuiApp {
+    /// Active theme.
+    pub theme: TuiTheme,
+    /// Active tab.
+    pub tab: ActiveTab,
+    /// Loaded jobs from `DataDir`.
+    pub jobs: Vec<JobSummary>,
+    /// Selected job index.
+    pub selected_job: usize,
+    /// Vertical scroll offset for Markdown panels.
+    pub scroll: u16,
+    /// Active Quick lessons filter (`0`=2 min, `1`=15 min, `2`=Full guide).
+    pub guide_slice: usize,
+    /// Whether hidden check answers are revealed in Study Guide / Quiz Me.
+    pub reveal_answer: bool,
+    /// Current question index in opt-in Quiz Me.
+    pub quiz_index: usize,
+    /// Fun tone dial for Quiz Me.
+    pub tone: FunTone,
+    /// Read-only route inventory lines.
+    pub route_lines: Vec<String>,
+    /// Status banner message.
+    pub status_message: String,
+}
+
+impl TuiApp {
+    /// Loads all jobs and local route inventory from `data_dir`.
+    #[must_use]
+    pub fn load(data_dir: &DataDir) -> Self {
+        let jobs = scan_jobs(data_dir, FunTone::Chill);
+        let config = Config::load_or_default(data_dir).unwrap_or_default();
+        let inv = detect_routes(&SystemProbeEnv, &config, None, Duration::from_millis(400));
+        let route_lines = inv
+            .routes
+            .iter()
+            .map(|r| {
+                format!(
+                    "{:<14} {:<24} [{}] {}",
+                    r.id,
+                    r.status.as_str(),
+                    r.billing.as_str(),
+                    r.detail
+                )
+            })
+            .collect();
+        let status_message = if jobs.is_empty() {
+            "No jobs yet. Run `homeworky intake` to start a job.".into()
+        } else {
+            format!(
+                "Loaded {} job(s). Deliverable comes first; Quick lessons & Quiz me are optional.",
+                jobs.len()
+            )
+        };
+        Self {
+            theme: TuiTheme::Dark,
+            tab: ActiveTab::Dashboard,
+            jobs,
+            selected_job: 0,
+            scroll: 0,
+            guide_slice: 0,
+            reveal_answer: false,
+            quiz_index: 0,
+            tone: FunTone::Chill,
+            route_lines,
+            status_message,
+        }
+    }
+
+    /// Returns the currently selected job, if any.
+    #[must_use]
+    pub fn current_job(&self) -> Option<&JobSummary> {
+        self.jobs.get(self.selected_job)
+    }
+
+    /// Handles one logical navigation key. Returns `true` when the user requests quit (`q`).
+    pub fn handle_key(&mut self, key: char) -> bool {
+        match key {
+            'q' | 'Q' => return true,
+            't' | 'T' => {
+                self.theme = self.theme.next();
+                self.status_message = format!("Theme: {}", self.theme.label());
+            }
+            '\t' => {
+                self.tab = self.tab.next();
+                self.scroll = 0;
+            }
+            '1' => {
+                self.tab = ActiveTab::Dashboard;
+                self.scroll = 0;
+            }
+            '2' => {
+                self.tab = ActiveTab::Deliverable;
+                self.scroll = 0;
+            }
+            '3' => {
+                self.tab = ActiveTab::StudyGuide;
+                self.scroll = 0;
+            }
+            '4' => {
+                self.tab = ActiveTab::QuizMe;
+                self.scroll = 0;
+            }
+            '5' => {
+                self.tab = ActiveTab::Routes;
+                self.scroll = 0;
+            }
+            'j' => {
+                if self.tab == ActiveTab::Dashboard && !self.jobs.is_empty() {
+                    self.selected_job = (self.selected_job + 1) % self.jobs.len();
+                    self.quiz_index = 0;
+                } else {
+                    self.scroll = self.scroll.saturating_add(2);
+                }
+            }
+            'k' => {
+                if self.tab == ActiveTab::Dashboard && !self.jobs.is_empty() {
+                    self.selected_job = (self.selected_job + self.jobs.len() - 1) % self.jobs.len();
+                    self.quiz_index = 0;
+                } else {
+                    self.scroll = self.scroll.saturating_sub(2);
+                }
+            }
+            's' => {
+                self.guide_slice = (self.guide_slice + 1) % 3;
+                self.scroll = 0;
+            }
+            ' ' => {
+                self.reveal_answer = !self.reveal_answer;
+            }
+            'n' => {
+                if let Some(job) = self.current_job()
+                    && let Some(q) = &job.quiz
+                    && !q.questions.is_empty()
+                {
+                    self.quiz_index = (self.quiz_index + 1) % q.questions.len();
+                    self.reveal_answer = false;
+                }
+            }
+            'm' => {
+                self.tone = match self.tone {
+                    FunTone::Plain => FunTone::Chill,
+                    FunTone::Chill => FunTone::Hype,
+                    FunTone::Hype => FunTone::Unhinged,
+                    FunTone::Unhinged => FunTone::Plain,
+                };
+                self.status_message = format!("Fun tone: {}", self.tone);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Renders the complete TUI frame onto `frame`.
+    pub fn render(&self, frame: &mut Frame<'_>) {
+        let (bg, fg, accent, muted, border) = self.theme.palette();
+        let base_style = Style::default().bg(bg).fg(fg);
+        let area = frame.area();
+        frame.render_widget(Block::default().style(base_style), area);
+
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(10),
+                Constraint::Length(3),
+            ])
+            .split(area);
+
+        self.render_header(frame, chunks[0], accent, muted, border, base_style);
+        match self.tab {
+            ActiveTab::Dashboard => {
+                self.render_dashboard(frame, chunks[1], accent, muted, border, base_style);
+            }
+            ActiveTab::Deliverable => {
+                self.render_deliverable(frame, chunks[1], accent, border, base_style);
+            }
+            ActiveTab::StudyGuide => {
+                self.render_study_guide(frame, chunks[1], accent, border, base_style);
+            }
+            ActiveTab::QuizMe => {
+                self.render_quiz(frame, chunks[1], accent, muted, border, base_style);
+            }
+            ActiveTab::Routes => {
+                self.render_routes(frame, chunks[1], accent, border, base_style);
+            }
+        }
+        self.render_footer(frame, chunks[2], accent, muted, border, base_style);
+    }
+
+    fn render_header(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        muted: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let titles: Vec<Line<'_>> = ActiveTab::ALL
+            .iter()
+            .map(|t| Line::from(Span::raw(t.title())))
+            .collect();
+        let tabs = Tabs::new(titles)
+            .select(self.tab.index())
+            .style(base.fg(muted))
+            .highlight_style(
+                Style::default()
+                    .fg(accent)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        format!(" homeworky TUI | Theme: {} ", self.theme.label()),
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(tabs, area);
+    }
+
+    fn render_dashboard(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        muted: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(38), Constraint::Percentage(62)])
+            .split(area);
+
+        let items: Vec<ListItem<'_>> = if self.jobs.is_empty() {
+            vec![ListItem::new(
+                "No jobs found. Run `homeworky intake` to begin.",
+            )]
+        } else {
+            self.jobs
+                .iter()
+                .enumerate()
+                .map(|(i, j)| {
+                    let marker = if i == self.selected_job { "> " } else { "  " };
+                    let style = if i == self.selected_job {
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD)
+                    } else {
+                        base
+                    };
+                    ListItem::new(format!(
+                        "{marker}{} [{}/9] {}",
+                        j.job_id, j.completed_stages, j.profile_badge
+                    ))
+                    .style(style)
+                })
+                .collect()
+        };
+        let list = List::new(items).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(border))
+                .title(" Local Jobs (j/k to select) ")
+                .style(base),
+        );
+        frame.render_widget(list, cols[0]);
+
+        let detail_text = self.current_job().map_or_else(
+            || {
+                "Empty workspace.\n\nQuick start:\n1. homeworky profile set me --name \"Your Name\" --level grade-10\n2. homeworky intake --job essay-1 --profile me --file prompt.txt\n3. homeworky run essay-1 --model gemma4:e2b\n\nOutput is always a draft to consider. Deliverable comes first."
+                    .to_owned()
+            },
+            |job| {
+                format!(
+                    "Title: {}\nProfile: {}\nPipeline progress: {}/9 stages complete\n\n--- Handoff Summary ---\n{}",
+                    job.title, job.profile_badge, job.completed_stages, job.handoff
+                )
+            },
+        );
+        let detail = Paragraph::new(detail_text)
+            .wrap(Wrap { trim: false })
+            .style(base.fg(if self.jobs.is_empty() {
+                muted
+            } else {
+                base.fg.unwrap_or(Color::White)
+            }))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(" Selected Job & Handoff ")
+                    .style(base),
+            );
+        frame.render_widget(detail, cols[1]);
+    }
+
+    fn render_deliverable(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let body = self.current_job().map_or_else(
+            || "No deliverable selected. Run a job first.".into(),
+            |j| j.deliverable.clone(),
+        );
+        let para = Paragraph::new(body)
+            .scroll((self.scroll, 0))
+            .wrap(Wrap { trim: false })
+            .style(base)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        " Deliverable (Draft to Consider | j/k scroll) ",
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(para, area);
+    }
+
+    fn render_study_guide(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let slice_label = match self.guide_slice {
+            0 => "2 minutes",
+            1 => "15 minutes",
+            _ => "Full study guide",
+        };
+        let raw = self.current_job().map_or_else(
+            || "No study guide available for this job yet.".into(),
+            |j| slice_study_guide(&j.study_guide, self.guide_slice, self.reveal_answer),
+        );
+        let para = Paragraph::new(raw)
+            .scroll((self.scroll, 0))
+            .wrap(Wrap { trim: false })
+            .style(base)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        format!(" Study Guide & Quick Lessons [{slice_label}] (s: size | Space: reveal) "),
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(para, area);
+    }
+
+    fn render_quiz(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        muted: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let content = if let Some(job) = self.current_job()
+            && let Some(bank) = &job.quiz
+            && let Some(q) = bank.questions.get(self.quiz_index)
+        {
+            let card = render_local_meme_card(
+                self.tone,
+                &homeworky::profile::EducationLevel::Grade(10),
+                "Optional practice round. Space reveals answer; n for next.",
+            );
+            let answer_block = if self.reveal_answer {
+                format!(
+                    "\n[Answer]\n{}\n\n[Why]\n{} (Quick lessons: {})",
+                    q.expected_answer, q.explanation, q.lesson_ref
+                )
+            } else {
+                "\n[Answer hidden - press Space to reveal (never gated)]".into()
+            };
+            format!(
+                "{card}\n\nQuestion {}/{} [{}] (Tone: {})\n\n{}{answer_block}",
+                q.number,
+                bank.questions.len(),
+                q.kind.as_str(),
+                self.tone,
+                q.prompt
+            )
+        } else {
+            "Select a job to launch opt-in Quiz me (20+ mixed questions, zero streaks).".into()
+        };
+        let para = Paragraph::new(content)
+            .wrap(Wrap { trim: false })
+            .style(if self.current_job().is_some() {
+                base
+            } else {
+                base.fg(muted)
+            })
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        " Opt-in Quiz Me (Space: reveal | n: next | m: tone) ",
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(para, area);
+    }
+
+    fn render_routes(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let body = if self.route_lines.is_empty() {
+            "No routes probed.".into()
+        } else {
+            self.route_lines.join("\n")
+        };
+        let para = Paragraph::new(body)
+            .wrap(Wrap { trim: false })
+            .style(base)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        " Local-First Routes (Read-Only Probe) ",
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(para, area);
+    }
+
+    fn render_footer(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        muted: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let line = Line::from(vec![
+            Span::styled(
+                " Keys: ",
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "1-5/Tab views | j/k move | t theme | s guide size | Space reveal | n next quiz | m tone | q quit  ",
+                Style::default().fg(muted),
+            ),
+            Span::raw(&self.status_message),
+        ]);
+        let footer = Paragraph::new(line).style(base).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(border)),
+        );
+        frame.render_widget(footer, area);
+    }
+}
+
+fn scan_jobs(data_dir: &DataDir, tone: FunTone) -> Vec<JobSummary> {
+    let mut ids = Vec::new();
+    for root in [data_dir.work_root(), data_dir.output_root().to_path_buf()] {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir()
+                    && let Some(name) = entry.file_name().to_str()
+                    && !ids.iter().any(|existing| existing == name)
+                {
+                    ids.push(name.to_owned());
+                }
+            }
+        }
+    }
+    ids.sort();
+
+    let mut out = Vec::new();
+    for id in ids {
+        let Ok(layout) = data_dir.job(&id) else {
+            continue;
+        };
+        let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
+        let bind = ProfileBind::read_from_job(&layout).ok();
+        let title = reqs
+            .as_ref()
+            .map_or_else(|| id.clone(), |r| r.title.clone());
+        let profile_badge = bind.as_ref().map_or_else(
+            || "unbound".into(),
+            |b| format!("{} / {}", b.effective_level().as_canonical(), b.locale),
+        );
+        let deliverable = fs::read_to_string(layout.output_dir().join("deliverable.md"))
+            .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
+            .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+            .unwrap_or_else(|_| "Not drafted yet. Run `homeworky run` to generate.".into());
+        let handoff = fs::read_to_string(layout.handoff_path())
+            .unwrap_or_else(|_| "Handoff will appear after Stage 9 delivery.".into());
+        let study_guide = fs::read_to_string(layout.study_guide_path())
+            .unwrap_or_else(|_| "Study guide & Quick lessons will appear after Stage 9.".into());
+        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+        let quiz = match (reqs.as_ref(), bind.as_ref()) {
+            (Some(r), Some(b)) => Some(generate_quiz_bank(&id, r, b, &sources, &deliverable, tone)),
+            _ => None,
+        };
+        let mut completed = 0;
+        if layout.requirements_path().is_file() {
+            completed += 1;
+        }
+        if layout.sources_path().is_file() {
+            completed += 1;
+        }
+        if layout.outline_path().is_file() {
+            completed += 1;
+        }
+        if layout.draft_dir().join("full-draft.md").is_file() {
+            completed += 2;
+        }
+        if layout.qa_report_path().is_file() {
+            completed += 2;
+        }
+        if layout.output_dir().join("deliverable.md").is_file()
+            || layout.output_dir().join("filled-draft.md").is_file()
+        {
+            completed += 2;
+        }
+
+        out.push(JobSummary {
+            job_id: id,
+            title,
+            profile_badge,
+            completed_stages: completed.min(9),
+            deliverable,
+            handoff,
+            study_guide,
+            quiz,
+        });
+    }
+    out
+}
+
+fn slice_study_guide(md: &str, slice: usize, reveal: bool) -> String {
+    let raw = match slice {
+        0 => md.find("### 2 minutes").map_or(md, |s| {
+            let rest = &md[s..];
+            rest.find("### 15 minutes").map_or(rest, |e| &rest[..e])
+        }),
+        1 => md.find("### 15 minutes").map_or(md, |s| {
+            let rest = &md[s..];
+            rest.find("\n## ").map_or(rest, |e| &rest[..e])
+        }),
+        _ => md,
+    };
+    let mut out = String::new();
+    for line in raw.lines() {
+        if let Some(start) = line.find("<details><summary>Show answer</summary>")
+            && let Some(end) = line.find("</details>")
+        {
+            let ans = &line[start + "<details><summary>Show answer</summary>".len()..end];
+            if reveal {
+                out.push_str("   [Revealed Answer] ");
+                out.push_str(ans.trim());
+            } else {
+                out.push_str("   [Hidden Answer - press Space to reveal]");
+            }
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Runs the interactive terminal UI until the user quits (`q`).
+///
+/// # Errors
+///
+/// Returns [`io::Error`] if terminal setup, drawing, or input polling fails.
+pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
+    use crossterm::event::{self, Event, KeyCode};
+    use crossterm::execute;
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::CrosstermBackend;
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut app = TuiApp::load(data_dir);
+    let result = loop {
+        if let Err(err) = terminal.draw(|f| app.render(f)) {
+            break Err(err);
+        }
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+        {
+            let quit = match key.code {
+                KeyCode::Char(c) => app.handle_key(c),
+                KeyCode::Tab => app.handle_key('\t'),
+                KeyCode::Down => app.handle_key('j'),
+                KeyCode::Up => app.handle_key('k'),
+                KeyCode::Esc => true,
+                _ => false,
+            };
+            if quit {
+                break Ok(());
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    result
+}

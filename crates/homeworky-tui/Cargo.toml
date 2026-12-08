@@ -1,0 +1,21 @@
+[package]
+name = "homeworky-tui"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+description = "Keyboard-first native terminal UI over the local homeworky engine."
+publish = false
+
+[dependencies]
+crossterm = "0.29.0"
+homeworky = { path = "../.." }
+ratatui = "0.30.2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

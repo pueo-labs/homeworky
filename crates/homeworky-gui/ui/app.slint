@@ -1,0 +1,912 @@
+import { Button, ScrollView, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
+
+export struct JobRow {
+    job-id: string,
+    title: string,
+    badge: string,
+    stages-text: string,
+}
+
+export component MainWindow inherits Window {
+    title: "homeworky - Local-First Drafting Studio";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 960px;
+    min-height: 640px;
+
+    // 0 = Light, 1 = Dark, 2 = Phosphor Green CRT, 3 = Amber CRT
+    in-out property <int> theme-mode: 1;
+    // 0 = Deliverable, 1 = Quick Lessons, 2 = Quiz Me, 3 = New Intake, 4 = Routes & About
+    in-out property <int> active-tab: 0;
+    // 0 = 2 min, 1 = 15 min, 2 = Full guide
+    in-out property <int> guide-slice: 1;
+    // 0 = plain, 1 = chill, 2 = hype, 3 = unhinged
+    in-out property <int> tone-mode: 1;
+
+    in-out property <[JobRow]> jobs: [];
+    in-out property <int> selected-job-index: 0;
+
+    in-out property <string> active-job-title: "No job selected";
+    in-out property <string> active-job-meta: "Create a job via Intake or the CLI";
+    in-out property <string> deliverable-text: "";
+    in-out property <string> handoff-text: "";
+    in-out property <string> study-guide-text: "";
+    in-out property <string> hidden-check-answer: "";
+    in-out property <bool> check-revealed: false;
+
+    in-out property <string> quiz-header: "Opt-in Quiz Me";
+    in-out property <string> quiz-card: "";
+    in-out property <string> quiz-prompt: "";
+    in-out property <string> quiz-user-input: "";
+    in-out property <string> quiz-feedback: "";
+    in-out property <string> quiz-answer: "";
+    in-out property <bool> quiz-revealed: false;
+
+    in-out property <string> intake-job-id: "essay-01";
+    in-out property <string> intake-profile-id: "demo";
+    in-out property <string> intake-prompt: "";
+    in-out property <string> routes-text: "";
+    in-out property <string> status-banner: "Local-first engine ready. Output is always a draft to consider.";
+
+    callback select-job(int);
+    callback set-theme(int);
+    callback set-tab(int);
+    callback set-guide-slice(int);
+    callback toggle-check-reveal();
+    callback trigger-read-aloud();
+    callback set-tone(int);
+    callback check-quiz-answer(string);
+    callback reveal-quiz-answer();
+    callback next-quiz-question();
+    callback submit-intake(string, string, string);
+
+    // Dynamic palette across Light, Dark, Phosphor Green CRT, and Amber CRT
+    property <color> bg-root: theme-mode == 0 ? #F8FAFC
+                            : theme-mode == 1 ? #0B1120
+                            : theme-mode == 2 ? #041008
+                            : #120B03;
+    property <color> bg-sidebar: theme-mode == 0 ? #FFFFFF
+                               : theme-mode == 1 ? #111827
+                               : theme-mode == 2 ? #071A0E
+                               : #1B1105;
+    property <color> bg-card: theme-mode == 0 ? #FFFFFF
+                            : theme-mode == 1 ? #151F32
+                            : theme-mode == 2 ? #0A2213
+                            : #211507;
+    property <color> bg-pill: theme-mode == 0 ? #EFF6FF
+                            : theme-mode == 1 ? #1E293B
+                            : theme-mode == 2 ? #10361D
+                            : #332009;
+    property <color> border-subtle: theme-mode == 0 ? #E2E8F0
+                                  : theme-mode == 1 ? #263449
+                                  : theme-mode == 2 ? #1B5E30
+                                  : #5C3A0E;
+    property <color> fg-primary: theme-mode == 0 ? #0F172A
+                               : theme-mode == 1 ? #F1F5F9
+                               : theme-mode == 2 ? #4AF66C
+                               : #FFB000;
+    property <color> fg-secondary: theme-mode == 0 ? #475569
+                                 : theme-mode == 1 ? #94A3B8
+                                 : theme-mode == 2 ? #28B44B
+                                 : #C88614;
+    property <color> accent: theme-mode == 0 ? #2563EB
+                           : theme-mode == 1 ? #38BDF8
+                           : theme-mode == 2 ? #6EFF8E
+                           : #FFC94A;
+    property <color> accent-fg: theme-mode == 0 ? #FFFFFF : #090D16;
+
+    background: bg-root;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Top Header Bar
+        Rectangle {
+            height: 58px;
+            background: bg-sidebar;
+            border-width: 1px;
+            border-color: border-subtle;
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 16px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        y: 14px;
+                        border-radius: 7px;
+                        background: accent;
+                        Text {
+                            text: "hw";
+                            color: accent-fg;
+                            font-size: 13px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "homeworky";
+                            color: fg-primary;
+                            font-size: 17px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Local-First Multi-Route Drafting Studio";
+                            color: fg-secondary;
+                            font-size: 11px;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        y: 16px;
+                        border-radius: 13px;
+                        background: bg-pill;
+                        border-width: 1px;
+                        border-color: border-subtle;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: "Draft to consider | Zero Telemetry";
+                                color: accent;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Theme Switcher Pills
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    padding-top: 13px;
+                    padding-bottom: 13px;
+
+                    for item[idx] in ["Light", "Dark", "Phosphor CRT", "Amber CRT"] : Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: theme-mode == idx ? accent : bg-pill;
+                        border-width: 1px;
+                        border-color: theme-mode == idx ? accent : border-subtle;
+                        accessible-role: button;
+                        accessible-label: "Switch theme to " + item;
+
+                        TouchArea {
+                            clicked => {
+                                theme-mode = idx;
+                                root.set-theme(idx);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: item;
+                                color: theme-mode == idx ? accent-fg : fg-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Workspace Body
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Left Navigation + Jobs Sidebar
+            Rectangle {
+                width: 268px;
+                background: bg-sidebar;
+                border-width: 1px;
+                border-color: border-subtle;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "SURFACES";
+                        color: fg-secondary;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                    }
+
+                    for nav[nidx] in [
+                        "1. Deliverable & Handoff",
+                        "2. Quick Lessons & Guide",
+                        "3. Quiz Me (Opt-In)",
+                        "4. New Intake",
+                        "5. Routes & About"
+                    ] : Rectangle {
+                        height: 36px;
+                        border-radius: 7px;
+                        background: active-tab == nidx ? bg-pill : transparent;
+                        border-width: active-tab == nidx ? 1px : 0px;
+                        border-color: accent;
+                        accessible-role: tab;
+                        accessible-label: nav;
+
+                        TouchArea {
+                            clicked => {
+                                active-tab = nidx;
+                                root.set-tab(nidx);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            Text {
+                                text: nav;
+                                color: active-tab == nidx ? accent : fg-primary;
+                                font-size: 13px;
+                                font-weight: active-tab == nidx ? 700 : 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: border-subtle; }
+
+                    Text {
+                        text: "LOCAL JOBS";
+                        color: fg-secondary;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            if jobs.length == 0 : Text {
+                                text: "No local jobs yet.\nOpen '4. New Intake' or run `homeworky intake`.";
+                                color: fg-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            for job[jidx] in jobs : Rectangle {
+                                height: 58px;
+                                border-radius: 8px;
+                                background: selected-job-index == jidx ? bg-pill : bg-card;
+                                border-width: 1px;
+                                border-color: selected-job-index == jidx ? accent : border-subtle;
+                                accessible-role: button;
+                                accessible-label: "Select job " + job.title;
+
+                                TouchArea {
+                                    clicked => {
+                                        selected-job-index = jidx;
+                                        root.select-job(jidx);
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    padding: 9px;
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: job.job-id;
+                                            color: fg-primary;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: job.stages-text;
+                                            color: accent;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    Text {
+                                        text: job.badge;
+                                        color: fg-secondary;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 46px;
+                        border-radius: 8px;
+                        background: bg-pill;
+                        border-width: 1px;
+                        border-color: border-subtle;
+                        VerticalLayout {
+                            padding: 8px;
+                            alignment: center;
+                            Text {
+                                text: "Native Rust + Slint | No Electron";
+                                color: accent;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "output/ is never auto-deleted";
+                                color: fg-secondary;
+                                font-size: 10px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Content Canvas
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 20px;
+                spacing: 14px;
+
+                // Active Job Title Header
+                HorizontalLayout {
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: active-job-title;
+                            color: fg-primary;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: active-job-meta;
+                            color: fg-secondary;
+                            font-size: 12px;
+                        }
+                    }
+                }
+
+                // TAB 0: Deliverable & Handoff
+                if active-tab == 0 : HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+
+                    // Primary Deliverable Card (written FIRST)
+                    Rectangle {
+                        horizontal-stretch: 3;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "PRIMARY DELIVERABLE (output/<job-id>/)";
+                                    color: accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                }
+                                Text {
+                                    text: "Written first - never gated";
+                                    color: fg-secondary;
+                                    font-size: 11px;
+                                }
+                            }
+                            Rectangle { height: 1px; background: border-subtle; }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    padding-right: 10px;
+                                    Text {
+                                        text: deliverable-text;
+                                        color: fg-primary;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Concise Handoff Card
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            Text {
+                                text: "OPERATOR HANDOFF & NEXT STEPS";
+                                color: accent;
+                                font-size: 11px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                            }
+                            Rectangle { height: 1px; background: border-subtle; }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    padding-right: 10px;
+                                    Text {
+                                        text: handoff-text;
+                                        color: fg-primary;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 1: Quick Lessons & Study Guide
+                if active-tab == 1 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for sl[sidx] in ["2 Minutes (Ear-First)", "15 Minutes (With Check)", "Full Study Guide"] : Rectangle {
+                                height: 34px;
+                                border-radius: 7px;
+                                background: guide-slice == sidx ? accent : bg-card;
+                                border-width: 1px;
+                                border-color: guide-slice == sidx ? accent : border-subtle;
+                                TouchArea {
+                                    clicked => {
+                                        guide-slice = sidx;
+                                        root.set-guide-slice(sidx);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    Text {
+                                        text: sl;
+                                        color: guide-slice == sidx ? accent-fg : fg-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: check-revealed ? "Hide Check Answer" : "Show Answer";
+                                clicked => { root.toggle-check-reveal(); }
+                            }
+                            Button {
+                                text: "Read Aloud (Local OS TTS)";
+                                clicked => { root.trigger-read-aloud(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 12px;
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: study-guide-text;
+                                        color: fg-primary;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                    if check-revealed && hidden-check-answer != "" : Rectangle {
+                                        border-radius: 8px;
+                                        background: bg-pill;
+                                        border-width: 1px;
+                                        border-color: accent;
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 4px;
+                                            Text {
+                                                text: "OPTIONAL CHECK ANSWER (Click-to-Show)";
+                                                color: accent;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: hidden-check-answer;
+                                                color: fg-primary;
+                                                font-size: 13px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: Opt-in Quiz Me
+                if active-tab == 2 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: quiz-header;
+                            color: accent;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            for tn[tidx] in ["Plain", "Chill", "Hype", "Unhinged"] : Rectangle {
+                                height: 30px;
+                                border-radius: 6px;
+                                background: tone-mode == tidx ? accent : bg-card;
+                                border-width: 1px;
+                                border-color: tone-mode == tidx ? accent : border-subtle;
+                                TouchArea {
+                                    clicked => {
+                                        tone-mode = tidx;
+                                        root.set-tone(tidx);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: tn;
+                                        color: tone-mode == tidx ? accent-fg : fg-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 14px;
+                            alignment: start;
+
+                            if quiz-card != "" : Rectangle {
+                                height: 76px;
+                                border-radius: 8px;
+                                background: bg-pill;
+                                border-width: 1px;
+                                border-color: accent;
+                                VerticalLayout {
+                                    padding: 12px;
+                                    alignment: center;
+                                    Text {
+                                        text: quiz-card;
+                                        color: accent;
+                                        font-family: "Consolas";
+                                        font-size: 12px;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: quiz-prompt;
+                                color: fg-primary;
+                                font-size: 16px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+
+                            Rectangle {
+                                height: 42px;
+                                border-radius: 8px;
+                                background: bg-root;
+                                border-width: 1px;
+                                border-color: border-subtle;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    TextInput {
+                                        text <=> quiz-user-input;
+                                        color: fg-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+
+                                Rectangle {
+                                    height: 36px;
+                                    border-radius: 7px;
+                                    background: accent;
+                                    accessible-role: button;
+                                    accessible-label: "Check Answer";
+                                    TouchArea {
+                                        clicked => { root.check-quiz-answer(quiz-user-input); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        Text {
+                                            text: "Check Answer";
+                                            color: accent-fg;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 36px;
+                                    border-radius: 7px;
+                                    background: bg-pill;
+                                    border-width: 1px;
+                                    border-color: border-subtle;
+                                    accessible-role: button;
+                                    accessible-label: "Reveal Answer";
+                                    TouchArea {
+                                        clicked => { root.reveal-quiz-answer(); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        Text {
+                                            text: "Reveal Answer";
+                                            color: fg-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 36px;
+                                    border-radius: 7px;
+                                    background: bg-pill;
+                                    border-width: 1px;
+                                    border-color: border-subtle;
+                                    accessible-role: button;
+                                    accessible-label: "Next Question";
+                                    TouchArea {
+                                        clicked => { root.next-quiz-question(); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        Text {
+                                            text: "Next Question";
+                                            color: fg-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if quiz-feedback != "" : Rectangle {
+                                border-radius: 8px;
+                                background: bg-pill;
+                                border-width: 1px;
+                                border-color: accent;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: quiz-feedback;
+                                        color: accent;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    if quiz-revealed : Text {
+                                        text: quiz-answer;
+                                        color: fg-primary;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 3: New Intake Form
+                if active-tab == 3 : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: bg-card;
+                    border-width: 1px;
+                    border-color: border-subtle;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+                        Text {
+                            text: "STAGE 1 INTAKE (Local Framing Brief + Requirements Schema)";
+                            color: accent;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Job ID"; color: fg-secondary; font-size: 12px; }
+                                LineEdit { text <=> intake-job-id; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                Text { text: "Profile ID"; color: fg-secondary; font-size: 12px; }
+                                LineEdit { text <=> intake-profile-id; }
+                            }
+                        }
+                        Text { text: "Assignment Prompt / Brief Text"; color: fg-secondary; font-size: 12px; }
+                        TextEdit {
+                            vertical-stretch: 1;
+                            text <=> intake-prompt;
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: "Run Stage 1 Intake";
+                                primary: true;
+                                clicked => { root.submit-intake(intake-job-id, intake-profile-id, intake-prompt); }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 4: Routes & About (includes AboutSlint for Royalty-Free 2.0)
+                if active-tab == 4 : HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+                    Rectangle {
+                        horizontal-stretch: 3;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+                            alignment: start;
+                            Text {
+                                text: "LOCAL-FIRST ROUTE INVENTORY (Read-Only Probe)";
+                                color: accent;
+                                font-size: 11px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                            }
+                            Rectangle { height: 1px; background: border-subtle; }
+                            Text {
+                                text: routes-text;
+                                color: fg-primary;
+                                font-family: "Consolas";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        border-radius: 10px;
+                        background: bg-card;
+                        border-width: 1px;
+                        border-color: border-subtle;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+                            alignment: start;
+                            Text {
+                                text: "ABOUT HOMEWORKY";
+                                color: accent;
+                                font-size: 11px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                            }
+                            Rectangle { height: 1px; background: border-subtle; }
+                            Text {
+                                text: "Apache-2.0 core engine (zero dependencies). Pure native desktop UI built with Slint (no Electron, no webview, built-in AccessKit accessibility).";
+                                color: fg-primary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Surfaces sharing one engine:\n- CLI (`homeworky`)\n- Terminal UI (`homeworky-tui`, ratatui)\n- Native Desktop (`homeworky-gui`, Slint)\n- MCP 2026-07-28 (`homeworky-mcp`, rmcp 3.12)\n- Agent Skills + Agent Plugins 1.0";
+                                color: fg-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            AboutSlint {
+                                preferred-height: 110px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Status Bar
+        Rectangle {
+            height: 30px;
+            background: bg-sidebar;
+            border-width: 1px;
+            border-color: border-subtle;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                alignment: space-between;
+                Text {
+                    text: status-banner;
+                    color: fg-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "homeworky native desktop | CLI + MCP 2026-07-28 + Agent Plugins 1.0";
+                    color: fg-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

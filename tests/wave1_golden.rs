@@ -423,9 +423,9 @@ fn cli_end_to_end_profile_intake_pin_and_prune() {
     assert_eq!(code, 0);
     assert!(out.contains("Prune dry-run"));
 
-    let (code, _, err) = run_cmd(&["prune", "--apply"], "");
-    assert_eq!(code, 2);
-    assert!(err.contains("not enabled in Wave 1"));
+    let (code, out, err) = run_cmd(&["prune", "--apply"], "");
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Prune apply"));
 
     // Verify validate_prunable_target refuses output/ and profiles/
     assert!(validate_prunable_target(&data, data.output_root()).is_err());

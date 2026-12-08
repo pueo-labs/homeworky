@@ -18,7 +18,7 @@ use crate::planner::{PlanInput, compute_plan, read_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
 use crate::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
-use crate::retention::{Config, now_epoch_secs, prune_dry_run, set_job_pinned};
+use crate::retention::{Config, now_epoch_secs, prune_apply, prune_dry_run, set_job_pinned};
 use crate::routes::{
     DEFAULT_LOCAL_ENDPOINT, LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes,
     format_inventory_text, is_valid_opt_in_route, policy_notice_for,
@@ -562,15 +562,13 @@ fn run_prune_cmd<W: Write, E: Write>(
     stderr: &mut E,
 ) -> u8 {
     let mut override_days = None;
+    let mut apply = false;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
             "--apply" => {
-                let _ = writeln!(
-                    stderr,
-                    "error: prune --apply is not enabled in Wave 1 (dry-run only; nothing was deleted)"
-                );
-                return 2;
+                apply = true;
+                idx += 1;
             }
             "--days" => {
                 let Some(val) = args.get(idx + 1) else {
@@ -590,6 +588,40 @@ fn run_prune_cmd<W: Write, E: Write>(
                 return 2;
             }
         }
+    }
+
+    if apply {
+        return match prune_apply(data_dir, now_epoch_secs(), override_days) {
+            Ok(applied) => {
+                let _ = writeln!(
+                    stdout,
+                    "Prune apply (retention_days={}, output/ and profiles/ are never auto-deleted):",
+                    applied.scan.retention_days
+                );
+                let _ = writeln!(stdout, "  deleted: {}", applied.deleted.len());
+                for entry in &applied.deleted {
+                    let _ = writeln!(
+                        stdout,
+                        "    - {} ({} days old >= {} days)",
+                        entry.job_id, entry.age_days, entry.retention_days
+                    );
+                }
+                let _ = writeln!(
+                    stdout,
+                    "  skipped_pinned: {}",
+                    applied.scan.skipped_pinned.len()
+                );
+                let _ = writeln!(stdout, "  kept_recent: {}", applied.scan.kept_recent.len());
+                if !applied.failed.is_empty() {
+                    let _ = writeln!(stdout, "  failed: {}", applied.failed.len());
+                }
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                1
+            }
+        };
     }
 
     match prune_dry_run(data_dir, now_epoch_secs(), override_days) {

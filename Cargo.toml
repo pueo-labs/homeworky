@@ -1,5 +1,10 @@
 [workspace]
-members = [".", "crates/homeworky-mcp"]
+members = [
+    ".",
+    "crates/homeworky-mcp",
+    "crates/homeworky-tui",
+    "crates/homeworky-gui",
+]
 resolver = "3"
 
 [package]
