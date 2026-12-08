@@ -6,11 +6,16 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
+use std::time::Duration;
+
 use crate::Stage;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::paths::{DataDir, default_data_dir};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
 use crate::retention::{Config, now_epoch_secs, prune_dry_run, set_job_pinned};
+use crate::routes::{
+    SystemProbeEnv, detect_routes, format_inventory_text, is_valid_opt_in_route, policy_notice_for,
+};
 
 /// Executes the `homeworky` CLI with the given arguments and I/O streams.
 ///
@@ -46,6 +51,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
             0
         }
         Some("profile") => run_profile(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("prune") => run_prune_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -623,10 +629,127 @@ fn run_pin_cmd<W: Write, E: Write>(
     }
 }
 
+fn run_routes_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    match args.first().map(String::as_str) {
+        Some("enable") => run_routes_toggle(data_dir, &args[1..], true, stdout, stderr),
+        Some("disable") => run_routes_toggle(data_dir, &args[1..], false, stdout, stderr),
+        _ => run_routes_probe(data_dir, args, stdout, stderr),
+    }
+}
+
+fn run_routes_probe<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut as_json = false;
+    let mut local_url: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            "--local-url" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --local-url");
+                    return 2;
+                };
+                local_url = Some(val.clone());
+                idx += 2;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let env = SystemProbeEnv;
+    let inv = detect_routes(&env, &config, local_url.as_deref(), Duration::from_secs(2));
+    if as_json {
+        let _ = write!(stdout, "{}", inv.to_json().to_pretty_string());
+    } else {
+        let _ = write!(stdout, "{}", format_inventory_text(&inv));
+    }
+    0
+}
+
+fn run_routes_toggle<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    enable: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(route_id) = args.first() else {
+        let verb = if enable { "enable" } else { "disable" };
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky routes {verb} <route-id> [--accept-policy]"
+        );
+        return 2;
+    };
+    if !is_valid_opt_in_route(route_id) {
+        let _ = writeln!(stderr, "error: unknown opt-in route '{route_id}'");
+        return 2;
+    }
+
+    let mut config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+
+    if enable {
+        let accepted = args[1..].iter().any(|a| a == "--accept-policy");
+        if let Some(notice) = policy_notice_for(route_id) {
+            let _ = writeln!(stdout, "Policy notice for '{route_id}': {notice}");
+            if !accepted {
+                let _ = writeln!(
+                    stderr,
+                    "error: pass --accept-policy after reviewing the policy notice to enable '{route_id}'"
+                );
+                return 2;
+            }
+        }
+        if !config.enabled_routes.iter().any(|r| r == route_id) {
+            config.enabled_routes.push(route_id.clone());
+            config.enabled_routes.sort();
+        }
+    } else {
+        config.enabled_routes.retain(|r| r != route_id);
+    }
+
+    if let Err(err) = config.save(data_dir) {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+    let state = if enable { "enabled" } else { "disabled" };
+    let _ = writeln!(stdout, "Route '{route_id}' is now {state}.");
+    0
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | intake | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | intake | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -641,6 +764,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  profile                Manage local profiles (list, show, set, advance)"
+    );
+    let _ = writeln!(
+        out,
+        "  routes                 Read-only probe of local loopback, env keys, and official CLIs"
     );
     let _ = writeln!(
         out,

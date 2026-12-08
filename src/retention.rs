@@ -35,6 +35,14 @@ pub struct Config {
     pub retention_days: u64,
     /// Optional custom `output/` directory (must never live inside `work/`).
     pub output_dir: Option<PathBuf>,
+    /// Optional configured loopback OpenAI-compatible base URL (for example `http://127.0.0.1:11434`).
+    pub local_endpoint: Option<String>,
+    /// Explicitly opted-in non-local route identifiers (never stores keys or tokens).
+    pub enabled_routes: Vec<String>,
+    /// User-set spend cap per run for metered routes, in US cents.
+    pub paid_cap_per_run_cents: Option<u64>,
+    /// User-set spend cap per week for metered routes, in US cents.
+    pub paid_cap_per_week_cents: Option<u64>,
 }
 
 impl Default for Config {
@@ -43,6 +51,10 @@ impl Default for Config {
             schema_version: RETENTION_SCHEMA_VERSION,
             retention_days: DEFAULT_RETENTION_DAYS,
             output_dir: None,
+            local_endpoint: None,
+            enabled_routes: Vec::new(),
+            paid_cap_per_run_cents: None,
+            paid_cap_per_week_cents: None,
         }
     }
 }
@@ -56,10 +68,27 @@ impl Config {
             Some(p) => JsonValue::string(p.to_string_lossy().into_owned()),
             None => JsonValue::Null,
         };
+        let ep_val = match &self.local_endpoint {
+            Some(ep) => JsonValue::string(ep),
+            None => JsonValue::Null,
+        };
+        let run_cap = self
+            .paid_cap_per_run_cents
+            .map_or(JsonValue::Null, JsonValue::u64);
+        let week_cap = self
+            .paid_cap_per_week_cents
+            .map_or(JsonValue::Null, JsonValue::u64);
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("retention_days".into(), JsonValue::u64(self.retention_days)),
             ("output_dir".into(), out_val),
+            ("local_endpoint".into(), ep_val),
+            (
+                "enabled_routes".into(),
+                JsonValue::Array(self.enabled_routes.iter().map(JsonValue::string).collect()),
+            ),
+            ("paid_cap_per_run_cents".into(), run_cap),
+            ("paid_cap_per_week_cents".into(), week_cap),
             (
                 "never_auto_delete".into(),
                 JsonValue::Array(
@@ -95,10 +124,29 @@ impl Config {
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
             Some(_) => return Err(RetentionError::InvalidMetadata("invalid output_dir")),
         };
+        let local_endpoint = match val.get("local_endpoint") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid local_endpoint")),
+        };
+        let mut enabled_routes = Vec::new();
+        if let Some(arr) = val.get_array("enabled_routes") {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    enabled_routes.push(s.to_owned());
+                }
+            }
+        }
+        let paid_cap_per_run_cents = val.get_u64("paid_cap_per_run_cents");
+        let paid_cap_per_week_cents = val.get_u64("paid_cap_per_week_cents");
         Ok(Self {
             schema_version: version,
             retention_days,
             output_dir,
+            local_endpoint,
+            enabled_routes,
+            paid_cap_per_run_cents,
+            paid_cap_per_week_cents,
         })
     }
 

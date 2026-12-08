@@ -7,11 +7,14 @@ use std::fmt;
 
 pub mod cli;
 pub mod helpers;
+pub mod http;
 pub mod intake;
 pub mod json;
 pub mod paths;
 pub mod profile;
 pub mod retention;
+pub mod retonr;
+pub mod routes;
 pub mod schema;
 
 /// One step of the pipeline, in execution order.
