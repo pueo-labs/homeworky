@@ -43,3 +43,18 @@ jobs:
         run: cargo test --locked
       - name: Run the binary
         run: cargo run --locked --quiet -- stages
+      - name: Validate portable Agent Skill
+        # Runs the official skills-ref validator as a CI tool only (not a Rust crate).
+        run: |
+          SKILLS_REF_SRC="git+https://github.com/agentskills/agentskills@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref"
+          if command -v uvx >/dev/null 2>&1; then
+            uvx --from "$SKILLS_REF_SRC" skills-ref validate skills/homeworky
+          elif [ -x "$HOME/.local/bin/uvx" ]; then
+            "$HOME/.local/bin/uvx" --from "$SKILLS_REF_SRC" skills-ref validate skills/homeworky
+          else
+            VENV_DIR="$(mktemp -d)"
+            trap 'rm -rf "$VENV_DIR"' EXIT
+            python3 -m venv "$VENV_DIR"
+            "$VENV_DIR/bin/pip" install --quiet --no-input "$SKILLS_REF_SRC"
+            "$VENV_DIR/bin/skills-ref" validate skills/homeworky
+          fi

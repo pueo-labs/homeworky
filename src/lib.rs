@@ -1,10 +1,18 @@
 //! homeworky: a local-first, quota-aware pipeline that turns one assignment,
 //! or any long-form brief, into one reviewed draft to consider.
 //!
-//! This crate is a docs-first skeleton. It names the pipeline stages and
-//! nothing else. Behavior arrives wave by wave; see `ROADMAP.md`.
+//! One engine behind every surface; see `ROADMAP.md` and `docs/architecture.md`.
 
 use std::fmt;
+
+pub mod cli;
+pub mod helpers;
+pub mod intake;
+pub mod json;
+pub mod paths;
+pub mod profile;
+pub mod retention;
+pub mod schema;
 
 /// One step of the pipeline, in execution order.
 ///
@@ -14,30 +22,30 @@ use std::fmt;
 /// `docs/architecture.md` for what each stage reads and writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Ingest the assignment, rubric, and formatting rules into a per-job workspace folder.
-    Ingest,
-    /// Fan out deep research across the user's AI tools and sources into `research/`.
+    /// Intake the assignment, bind the profile, build the framing brief, and extract requirements.
+    Intake,
+    /// Gather course readings, optional Nemalo lookups, authorized transcripts, and fan-out research.
     Research,
-    /// Outline, checked against the assignment's tasks and formatting requirements.
+    /// Outline from multi-perspective passes, checked against tasks and formatting requirements.
     Outline,
-    /// Build out the sections or components.
+    /// Build out the sections, components, or form answers pitched to the bound profile.
     Build,
-    /// Read the whole draft through and refine it.
+    /// Read the whole draft through and refine flow, gaps, and repetition.
     Refine,
-    /// Run more research and refinement loops where gaps show up.
+    /// Run bounded research and refinement loops where gaps show up.
     Loop,
-    /// Check the draft against the rubric and requirements: citations, length, format.
+    /// Critique and fix the draft against the rubric, framing brief, and profile level.
     Qa,
-    /// Refine the writing itself.
+    /// Refine the writing itself under a diff guard preserving facts, quotes, and citations.
     Polish,
-    /// Voice: the user rewrites in their own voice, or retonr does it at scale.
+    /// Voice pass (user slow path or retonr), then write deliverable, study guide, and handoff to `output/`.
     Voice,
 }
 
 impl Stage {
     /// Every stage, in execution order.
     pub const ALL: [Stage; 9] = [
-        Stage::Ingest,
+        Stage::Intake,
         Stage::Research,
         Stage::Outline,
         Stage::Build,
@@ -52,7 +60,7 @@ impl Stage {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Stage::Ingest => "ingest",
+            Stage::Intake => "intake",
             Stage::Research => "research",
             Stage::Outline => "outline",
             Stage::Build => "build",
@@ -88,8 +96,8 @@ mod tests {
     }
 
     #[test]
-    fn ingest_is_first_and_voice_is_last() {
-        assert_eq!(Stage::ALL.first(), Some(&Stage::Ingest));
+    fn intake_is_first_and_voice_is_last() {
+        assert_eq!(Stage::ALL.first(), Some(&Stage::Intake));
         assert_eq!(Stage::ALL.last(), Some(&Stage::Voice));
     }
 

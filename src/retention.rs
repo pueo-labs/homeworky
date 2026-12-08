@@ -1,0 +1,655 @@
+//! Retention metadata, job pinning, and safe dry-run pruning for `work/` folders.
+//!
+//! Default retention for `work/` is 180 days counted from the job's last write.
+//! `output/`, `profiles/`, and `config.json` are never auto-deleted. Prune never
+//! follows symlinks out of `work/` and refuses any path that would touch `output/`
+//! or `profiles/`.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json::{self, JsonError, JsonValue};
+use crate::paths::{DataDir, JobLayout, PathError, is_same_or_nested, validate_id};
+
+/// Default retention window for job working folders, in days.
+pub const DEFAULT_RETENTION_DAYS: u64 = 180;
+
+/// Seconds per day used for retention age arithmetic.
+pub const SECS_PER_DAY: u64 = 86_400;
+
+/// Current config and job-metadata schema version.
+pub const RETENTION_SCHEMA_VERSION: u64 = 1;
+
+/// Directories and files that are never auto-deleted.
+pub const NEVER_AUTO_DELETE: [&str; 3] = ["output", "profiles", "config.json"];
+
+/// Persistent configuration stored at `<data-dir>/config.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Schema version.
+    pub schema_version: u64,
+    /// Retention window for `work/<job-id>/` folders, in days (default: 180).
+    pub retention_days: u64,
+    /// Optional custom `output/` directory (must never live inside `work/`).
+    pub output_dir: Option<PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            schema_version: RETENTION_SCHEMA_VERSION,
+            retention_days: DEFAULT_RETENTION_DAYS,
+            output_dir: None,
+        }
+    }
+}
+
+impl Config {
+    /// Serializes this configuration to a [`JsonValue`], explicitly recording the
+    /// non-prunable paths alongside `retention_days`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let out_val = match &self.output_dir {
+            Some(p) => JsonValue::string(p.to_string_lossy().into_owned()),
+            None => JsonValue::Null,
+        };
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(self.schema_version)),
+            ("retention_days".into(), JsonValue::u64(self.retention_days)),
+            ("output_dir".into(), out_val),
+            (
+                "never_auto_delete".into(),
+                JsonValue::Array(
+                    NEVER_AUTO_DELETE
+                        .iter()
+                        .map(|s| JsonValue::string(*s))
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
+    /// Parses [`Config`] from JSON text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError`] on parse failure or unsupported schema version.
+    pub fn from_json_str(raw: &str) -> Result<Self, RetentionError> {
+        let val = json::parse(raw)?;
+        let version = val
+            .get_u64("schema_version")
+            .ok_or(RetentionError::InvalidMetadata("missing schema_version"))?;
+        if version != RETENTION_SCHEMA_VERSION {
+            return Err(RetentionError::InvalidMetadata(
+                "unsupported config schema_version",
+            ));
+        }
+        let retention_days = val
+            .get_u64("retention_days")
+            .unwrap_or(DEFAULT_RETENTION_DAYS);
+        let output_dir = match val.get("output_dir") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(PathBuf::from(s)),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid output_dir")),
+        };
+        Ok(Self {
+            schema_version: version,
+            retention_days,
+            output_dir,
+        })
+    }
+
+    /// Loads `<data-dir>/config.json`, or returns [`Config::default()`] if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError`] if the file exists but cannot be read or parsed.
+    pub fn load_or_default(data_dir: &DataDir) -> Result<Self, RetentionError> {
+        let path = data_dir.config_path();
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)?;
+        Self::from_json_str(&raw)
+    }
+
+    /// Saves `<data-dir>/config.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError::Io`] if writing fails.
+    pub fn save(&self, data_dir: &DataDir) -> Result<(), RetentionError> {
+        fs::create_dir_all(data_dir.root())?;
+        fs::write(data_dir.config_path(), self.to_json().to_pretty_string())?;
+        Ok(())
+    }
+}
+
+/// Retention metadata recorded in `work/<job-id>/meta.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobMeta {
+    /// Schema version.
+    pub schema_version: u64,
+    /// Validated job identifier.
+    pub job_id: String,
+    /// Creation timestamp (Unix epoch seconds).
+    pub created_epoch_secs: u64,
+    /// Last write timestamp (Unix epoch seconds), used to compute retention age.
+    pub last_write_epoch_secs: u64,
+    /// Whether this work folder is pinned so prune skips it.
+    pub pinned: bool,
+    /// Optional per-job retention window override, in days.
+    pub retention_days_override: Option<u64>,
+}
+
+impl JobMeta {
+    /// Creates new metadata for `job_id` stamped with `now_epoch_secs`.
+    #[must_use]
+    pub fn new(job_id: impl Into<String>, now_epoch_secs: u64) -> Self {
+        Self {
+            schema_version: RETENTION_SCHEMA_VERSION,
+            job_id: job_id.into(),
+            created_epoch_secs: now_epoch_secs,
+            last_write_epoch_secs: now_epoch_secs,
+            pinned: false,
+            retention_days_override: None,
+        }
+    }
+
+    /// Serializes metadata to a [`JsonValue`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let override_val = match self.retention_days_override {
+            Some(days) => JsonValue::u64(days),
+            None => JsonValue::Null,
+        };
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(self.schema_version)),
+            ("job_id".into(), JsonValue::string(&self.job_id)),
+            (
+                "created_epoch_secs".into(),
+                JsonValue::u64(self.created_epoch_secs),
+            ),
+            (
+                "last_write_epoch_secs".into(),
+                JsonValue::u64(self.last_write_epoch_secs),
+            ),
+            ("pinned".into(), JsonValue::Bool(self.pinned)),
+            ("retention_days_override".into(), override_val),
+        ])
+    }
+
+    /// Parses [`JobMeta`] from JSON text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError`] if fields are missing or invalid.
+    pub fn from_json_str(raw: &str) -> Result<Self, RetentionError> {
+        let val = json::parse(raw)?;
+        let version = val
+            .get_u64("schema_version")
+            .ok_or(RetentionError::InvalidMetadata("missing schema_version"))?;
+        if version != RETENTION_SCHEMA_VERSION {
+            return Err(RetentionError::InvalidMetadata(
+                "unsupported meta schema_version",
+            ));
+        }
+        let job_id = val
+            .get_str("job_id")
+            .ok_or(RetentionError::InvalidMetadata("missing job_id"))?
+            .to_owned();
+        validate_id(&job_id)?;
+        let created_epoch_secs =
+            val.get_u64("created_epoch_secs")
+                .ok_or(RetentionError::InvalidMetadata(
+                    "missing created_epoch_secs",
+                ))?;
+        let last_write_epoch_secs =
+            val.get_u64("last_write_epoch_secs")
+                .ok_or(RetentionError::InvalidMetadata(
+                    "missing last_write_epoch_secs",
+                ))?;
+        let pinned = val
+            .get_bool("pinned")
+            .ok_or(RetentionError::InvalidMetadata("missing pinned"))?;
+        let retention_days_override = match val.get("retention_days_override") {
+            None | Some(JsonValue::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or(RetentionError::InvalidMetadata(
+                "invalid retention_days_override",
+            ))?),
+        };
+        Ok(Self {
+            schema_version: version,
+            job_id,
+            created_epoch_secs,
+            last_write_epoch_secs,
+            pinned,
+            retention_days_override,
+        })
+    }
+
+    /// Writes `meta.json` into a job's working directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError::Io`] on write failure.
+    pub fn write_to_job(&self, job: &JobLayout) -> Result<(), RetentionError> {
+        fs::write(job.meta_path(), self.to_json().to_pretty_string())?;
+        Ok(())
+    }
+
+    /// Reads `meta.json` from a job's working directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetentionError`] on read or parse failure.
+    pub fn read_from_job(job: &JobLayout) -> Result<Self, RetentionError> {
+        let raw = fs::read_to_string(job.meta_path())?;
+        Self::from_json_str(&raw)
+    }
+}
+
+/// Returns the current Unix timestamp in seconds.
+#[must_use]
+pub fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Pins or unpins a job's working folder so `prune` skips it until unpinned.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if the job folder does not exist or metadata cannot be saved.
+pub fn set_job_pinned(
+    data_dir: &DataDir,
+    job_id: &str,
+    pinned: bool,
+) -> Result<JobMeta, RetentionError> {
+    let job = data_dir.job(job_id)?;
+    if !job.work_dir().is_dir() {
+        return Err(RetentionError::JobNotFound(job_id.to_owned()));
+    }
+    let now = now_epoch_secs();
+    let mut meta = if job.meta_path().exists() {
+        JobMeta::read_from_job(&job)?
+    } else {
+        JobMeta::new(job_id, now)
+    };
+    meta.pinned = pinned;
+    meta.last_write_epoch_secs = now;
+    meta.write_to_job(&job)?;
+    Ok(meta)
+}
+
+/// One work folder evaluated during a prune dry run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PruneEntry {
+    /// Job identifier.
+    pub job_id: String,
+    /// Full path under `work/`.
+    pub path: PathBuf,
+    /// Computed age in whole days.
+    pub age_days: u64,
+    /// Effective retention threshold in days.
+    pub retention_days: u64,
+}
+
+/// One path rejected during prune for safety reasons (for example symlink escape).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PruneRefusal {
+    /// Path that was refused.
+    pub path: PathBuf,
+    /// Reason the path was refused.
+    pub reason: String,
+}
+
+/// Result of running a dry-run prune scan over `<data-dir>/work/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Effective default retention threshold in days.
+    pub retention_days: u64,
+    /// Work folders that are older than the retention window and would be pruned.
+    pub would_prune: Vec<PruneEntry>,
+    /// Work folders skipped because they are pinned.
+    pub skipped_pinned: Vec<PruneEntry>,
+    /// Work folders still within their retention window.
+    pub kept_recent: Vec<PruneEntry>,
+    /// Entries refused because they are symlinks or escape `work/` or touch protected dirs.
+    pub refused: Vec<PruneRefusal>,
+}
+
+/// Validates that `candidate` is a safe child inside `work_root` and cannot touch `output/`
+/// or `profiles/` or escape `work/` via symlinks or traversal.
+///
+/// # Errors
+///
+/// Returns [`RetentionError::UnsafePath`] if the candidate violates any boundary check.
+pub fn validate_prunable_target(
+    data_dir: &DataDir,
+    candidate: &Path,
+) -> Result<PathBuf, RetentionError> {
+    let work_root = data_dir.work_root();
+    if is_same_or_nested(candidate, data_dir.output_root()) {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "refusing path inside protected output/ directory".into(),
+        });
+    }
+    if is_same_or_nested(candidate, &data_dir.profiles_dir()) {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "refusing path inside protected profiles/ directory".into(),
+        });
+    }
+    if !is_same_or_nested(candidate, &work_root) || candidate == work_root {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "refusing path outside work/ directory".into(),
+        });
+    }
+
+    let meta = fs::symlink_metadata(candidate)?;
+    if meta.file_type().is_symlink() {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "refusing symlink inside work/ (prune never follows symlinks)".into(),
+        });
+    }
+
+    let canon_work = fs::canonicalize(&work_root)?;
+    let canon_cand = fs::canonicalize(candidate)?;
+    if !canon_cand.starts_with(&canon_work) || canon_cand == canon_work {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "canonical path escapes work/ boundary".into(),
+        });
+    }
+
+    // Verify no symlinked directory inside the job folder escapes work/.
+    if contains_escaping_symlink(&canon_cand, &canon_work)? {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "nested symlink escapes work/ boundary".into(),
+        });
+    }
+
+    Ok(canon_cand)
+}
+
+fn contains_escaping_symlink(dir: &Path, canon_work: &Path) -> Result<bool, io::Error> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            match fs::canonicalize(&path) {
+                Ok(target) if target.starts_with(canon_work) => {}
+                _ => return Ok(true),
+            }
+        } else if meta.is_dir() && contains_escaping_symlink(&path, canon_work)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Scans `<data-dir>/work/` and reports which job folders would be removed without deleting anything.
+///
+/// `output/`, `profiles/`, and `config.json` are never touched.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if configuration or directory scanning fails.
+pub fn prune_dry_run(
+    data_dir: &DataDir,
+    now_secs: u64,
+    override_days: Option<u64>,
+) -> Result<PruneReport, RetentionError> {
+    let config = Config::load_or_default(data_dir)?;
+    let retention_days = override_days.unwrap_or(config.retention_days);
+    let mut report = PruneReport {
+        retention_days,
+        would_prune: Vec::new(),
+        skipped_pinned: Vec::new(),
+        kept_recent: Vec::new(),
+        refused: Vec::new(),
+    };
+
+    let work_root = data_dir.work_root();
+    if !work_root.exists() {
+        return Ok(report);
+    }
+
+    let work_meta = fs::symlink_metadata(&work_root)?;
+    if work_meta.file_type().is_symlink() {
+        return Err(RetentionError::UnsafePath {
+            path: work_root,
+            reason: "work/ root itself is a symlink".into(),
+        });
+    }
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(&work_root)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            report.refused.push(PruneRefusal {
+                path,
+                reason: "non-UTF-8 directory name".into(),
+            });
+            continue;
+        };
+
+        if let Err(err) = validate_prunable_target(data_dir, &path) {
+            report.refused.push(PruneRefusal {
+                path,
+                reason: err.to_string(),
+            });
+            continue;
+        }
+
+        if validate_id(&name).is_err() {
+            report.refused.push(PruneRefusal {
+                path,
+                reason: format!("invalid job directory name '{name}'"),
+            });
+            continue;
+        }
+
+        let (last_write, pinned, job_retention_days) =
+            match read_job_retention_state(&path, now_secs, retention_days, override_days) {
+                Ok(state) => state,
+                Err(reason) => {
+                    report.refused.push(PruneRefusal { path, reason });
+                    continue;
+                }
+            };
+
+        let age_secs = now_secs.saturating_sub(last_write);
+        let age_days = age_secs / SECS_PER_DAY;
+        let entry = PruneEntry {
+            job_id: name,
+            path,
+            age_days,
+            retention_days: job_retention_days,
+        };
+
+        if pinned {
+            report.skipped_pinned.push(entry);
+        } else if age_secs >= job_retention_days.saturating_mul(SECS_PER_DAY) {
+            report.would_prune.push(entry);
+        } else {
+            report.kept_recent.push(entry);
+        }
+    }
+
+    Ok(report)
+}
+
+fn read_job_retention_state(
+    path: &Path,
+    now_secs: u64,
+    default_days: u64,
+    override_days: Option<u64>,
+) -> Result<(u64, bool, u64), String> {
+    let meta_path = path.join("meta.json");
+    if meta_path.exists() {
+        let raw =
+            fs::read_to_string(&meta_path).map_err(|err| format!("unreadable meta.json: {err}"))?;
+        let meta =
+            JobMeta::from_json_str(&raw).map_err(|err| format!("invalid meta.json: {err}"))?;
+        Ok((
+            meta.last_write_epoch_secs,
+            meta.pinned,
+            override_days
+                .or(meta.retention_days_override)
+                .unwrap_or(default_days),
+        ))
+    } else {
+        let modified = fs::metadata(path)
+            .map_err(|err| format!("unreadable directory metadata: {err}"))?
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(now_secs, |d| d.as_secs());
+        Ok((modified, false, default_days))
+    }
+}
+
+/// Errors produced by retention metadata or prune safety checks.
+#[derive(Debug)]
+pub enum RetentionError {
+    /// Target job folder was not found.
+    JobNotFound(String),
+    /// Metadata JSON was invalid.
+    InvalidMetadata(&'static str),
+    /// A path violated the `work/` containment or symlink boundary.
+    UnsafePath {
+        /// Offending path.
+        path: PathBuf,
+        /// Explanation.
+        reason: String,
+    },
+    /// Invalid identifier or layout rule.
+    Path(PathError),
+    /// JSON parse error.
+    Json(JsonError),
+    /// Filesystem I/O error.
+    Io(io::Error),
+}
+
+impl fmt::Display for RetentionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::JobNotFound(id) => write!(f, "job work folder '{id}' not found"),
+            Self::InvalidMetadata(msg) => write!(f, "invalid retention metadata: {msg}"),
+            Self::UnsafePath { path, reason } => {
+                write!(f, "unsafe prune path '{}': {reason}", path.display())
+            }
+            Self::Path(err) => write!(f, "{err}"),
+            Self::Json(err) => write!(f, "{err}"),
+            Self::Io(err) => write!(f, "I/O error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for RetentionError {}
+
+impl From<PathError> for RetentionError {
+    fn from(value: PathError) -> Self {
+        Self::Path(value)
+    }
+}
+
+impl From<JsonError> for RetentionError {
+    fn from(value: JsonError) -> Self {
+        Self::Json(value)
+    }
+}
+
+impl From<io::Error> for RetentionError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+
+    #[test]
+    fn dry_run_selects_old_skips_pinned_and_protects_output_and_profiles() {
+        let tmp = env::temp_dir().join(format!("homeworky-retention-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data = DataDir::new(&tmp);
+        data.ensure_base_dirs().expect("base dirs");
+
+        let now = 200 * SECS_PER_DAY;
+
+        // Old unpinned job (190 days old -> would prune).
+        let old_job = data.job("old-job").expect("old job");
+        old_job.create_work_tree().expect("old work");
+        old_job.create_output_dir().expect("old output");
+        fs::write(old_job.output_dir().join("essay.md"), "finished").expect("write output");
+        JobMeta::new("old-job", 10 * SECS_PER_DAY)
+            .write_to_job(&old_job)
+            .expect("write old meta");
+
+        // Old pinned job (190 days old, pinned -> skipped).
+        let pinned_job = data.job("pinned-job").expect("pinned job");
+        pinned_job.create_work_tree().expect("pinned work");
+        let mut pinned_meta = JobMeta::new("pinned-job", 10 * SECS_PER_DAY);
+        pinned_meta.pinned = true;
+        pinned_meta
+            .write_to_job(&pinned_job)
+            .expect("write pinned meta");
+
+        // Recent job (5 days old -> kept).
+        let recent_job = data.job("recent-job").expect("recent job");
+        recent_job.create_work_tree().expect("recent work");
+        JobMeta::new("recent-job", 195 * SECS_PER_DAY)
+            .write_to_job(&recent_job)
+            .expect("write recent meta");
+
+        let report = prune_dry_run(&data, now, None).expect("dry run succeeds");
+        assert_eq!(report.retention_days, DEFAULT_RETENTION_DAYS);
+        assert_eq!(report.would_prune.len(), 1);
+        assert_eq!(report.would_prune[0].job_id, "old-job");
+        assert_eq!(report.skipped_pinned.len(), 1);
+        assert_eq!(report.skipped_pinned[0].job_id, "pinned-job");
+        assert_eq!(report.kept_recent.len(), 1);
+        assert_eq!(report.kept_recent[0].job_id, "recent-job");
+
+        // Dry run must NOT delete anything, and output/ must remain untouched.
+        assert!(old_job.work_dir().exists());
+        assert!(old_job.output_dir().join("essay.md").exists());
+
+        // Refuses paths touching output/, profiles/, or escaping work/.
+        assert!(validate_prunable_target(&data, &data.output_root().join("old-job")).is_err());
+        assert!(validate_prunable_target(&data, &data.profiles_dir().join("alex.json")).is_err());
+        assert!(
+            validate_prunable_target(&data, &data.work_root().join("..").join("output")).is_err()
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn config_round_trips_with_default_180_days() {
+        let cfg = Config::default();
+        assert_eq!(cfg.retention_days, 180);
+        let text = cfg.to_json().to_pretty_string();
+        assert!(text.contains("never_auto_delete"));
+        let decoded = Config::from_json_str(&text).expect("decode config");
+        assert_eq!(decoded, cfg);
+    }
+}

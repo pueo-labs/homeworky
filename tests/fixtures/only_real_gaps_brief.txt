@@ -1,0 +1,19 @@
+# Policy Brief on Municipal Composting
+
+Course: Civic Policy Seminar
+Unit: Municipal Waste Reduction
+Level: Undergraduate
+Readings: City Solid Waste Audit (2025)
+
+Prompt: Compose a white paper of 1,200-1,500 words recommending whether the city should adopt curbside food-scrap collection.
+Use Chicago style citations and include a standard header with your name and date (YYYY-MM-DD).
+
+1. Evaluate startup and operating costs using the 2025 audit.
+2. Compare diversion rates in two peer cities.
+3. Recommend a phased rollout plan.
+
+| Criterion | Weight | Description |
+| --- | --- | --- |
+| Recommendation Clarity | 35% | Decision stated up front and supported by trade-offs |
+| Fiscal Analysis | 35% | Grounded in audit figures with citations |
+| Feasibility | 30% | Concrete rollout timeline and risk mitigation |

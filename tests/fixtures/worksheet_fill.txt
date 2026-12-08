@@ -1,0 +1,20 @@
+# Linear Equations Practice Worksheet
+
+Course: Algebra 1
+Unit: Solving Two-Step Linear Equations
+Level: 8th grade
+Due date: December 14, 2026
+
+Name: ______________________
+Date: ______________________
+
+Directions: Complete the worksheet and show your work on this sheet for every problem.
+
+1. Solve for x: 3x + 7 = 22. Answer: ____
+2. Solve for y: 5y - 12 = 18. Answer: ____
+3. Solve for m: -2m + 9 = 1. Answer: ____
+4. A bike rental costs $8 plus $3 per hour. Write and solve an equation to find how many hours you can rent a bike for $23. Answer: ____
+
+Rubric:
+- Accuracy (60%): Correct final value for each equation
+- Steps Shown (40%): Each inverse operation written clearly

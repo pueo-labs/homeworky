@@ -1,0 +1,997 @@
+//! Deterministic, pure-function helpers for intake, layout, length, and formatting analysis.
+//!
+//! No model calls and no network access.
+
+use crate::profile::EducationLevel;
+use crate::schema::{OutputMode, RequirementTask, RubricCriterion, SlotStatus};
+
+/// Default words per double-spaced academic page.
+pub const DEFAULT_WORDS_PER_PAGE: usize = 250;
+
+/// Extracted document heading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    /// Heading depth (`1`..=`6`).
+    pub level: u8,
+    /// Cleaned heading text.
+    pub text: String,
+    /// 1-based line number in the source document.
+    pub line: usize,
+}
+
+/// Recognized citation style conventions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CitationStyle {
+    /// American Psychological Association (APA).
+    Apa,
+    /// Modern Language Association (MLA).
+    Mla,
+    /// Chicago Manual of Style.
+    Chicago,
+    /// IEEE numeric bracket style.
+    Ieee,
+    /// Harvard author-date style.
+    Harvard,
+    /// Turabian notes-bibliography style.
+    Turabian,
+}
+
+impl CitationStyle {
+    /// Canonical display label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Apa => "APA",
+            Self::Mla => "MLA",
+            Self::Chicago => "Chicago",
+            Self::Ieee => "IEEE",
+            Self::Harvard => "Harvard",
+            Self::Turabian => "Turabian",
+        }
+    }
+}
+
+/// Header, name, and date slot requirements detected in an assignment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeaderSlots {
+    /// Whether a structured header block is requested.
+    pub has_header_block: bool,
+    /// Whether a name field or header slot is requested.
+    pub has_name_slot: bool,
+    /// Whether a date field or header slot is requested.
+    pub has_date_slot: bool,
+    /// Explicit date format string requested by the assignment, if detected.
+    pub detected_date_format: Option<String>,
+    /// Ordered list of slot labels detected (for example `["name", "date", "course"]`).
+    pub slots: Vec<String>,
+}
+
+impl HeaderSlots {
+    /// Returns `true` if a course/class slot was detected.
+    #[must_use]
+    pub fn has_course_slot(&self) -> bool {
+        self.slots.iter().any(|s| s == "course")
+    }
+
+    /// Returns `true` if an instructor/teacher slot was detected.
+    #[must_use]
+    pub fn has_instructor_slot(&self) -> bool {
+        self.slots.iter().any(|s| s == "instructor")
+    }
+}
+
+/// Length constraints extracted from an assignment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LengthBounds {
+    /// Minimum word count, if stated.
+    pub word_min: Option<u64>,
+    /// Maximum word count, if stated.
+    pub word_max: Option<u64>,
+    /// Minimum page count, if stated.
+    pub page_min: Option<u64>,
+    /// Maximum page count, if stated.
+    pub page_max: Option<u64>,
+}
+
+/// Counts whitespace-delimited words containing at least one alphanumeric character.
+#[must_use]
+pub fn count_words(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|token| token.chars().any(char::is_alphanumeric))
+        .count()
+}
+
+/// Counts non-whitespace Unicode scalar values (used for character budgets in unspaced scripts
+/// such as Japanese or Chinese).
+#[must_use]
+pub fn count_chars_no_space(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+/// Estimates fractional page count from a word count and words-per-page rate.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn estimate_pages(word_count: usize, words_per_page: usize) -> f64 {
+    let divisor = if words_per_page == 0 {
+        DEFAULT_WORDS_PER_PAGE
+    } else {
+        words_per_page
+    };
+    word_count as f64 / divisor as f64
+}
+
+/// Estimates rounded-up whole page count (`0` when `word_count == 0`).
+#[must_use]
+pub fn estimate_pages_ceil(word_count: usize, words_per_page: usize) -> usize {
+    if word_count == 0 {
+        return 0;
+    }
+    let divisor = if words_per_page == 0 {
+        DEFAULT_WORDS_PER_PAGE
+    } else {
+        words_per_page
+    };
+    word_count.div_ceil(divisor)
+}
+
+/// Extracts Markdown ATX headings (`#`..`######`), Setext headings (`===`/`---`),
+/// and top-level `Part N:` / `Section N:` lines.
+#[must_use]
+pub fn extract_headings(text: &str) -> Vec<Heading> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut headings = Vec::new();
+    let mut in_fence = false;
+
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+
+        // ATX heading: `# Title`
+        if trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&hashes) {
+                let rest = &trimmed[hashes..];
+                if rest.starts_with(' ') || rest.starts_with('\t') {
+                    let clean = rest.trim().trim_end_matches('#').trim();
+                    if !clean.is_empty() {
+                        #[allow(clippy::cast_possible_truncation)]
+                        headings.push(Heading {
+                            level: hashes as u8,
+                            text: clean.to_owned(),
+                            line: idx + 1,
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Setext heading: underline on the next line.
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('|')
+            && !trimmed.starts_with('-')
+            && idx + 1 < lines.len()
+        {
+            let next = lines[idx + 1].trim();
+            if next.len() >= 3 && next.bytes().all(|b| b == b'=') {
+                headings.push(Heading {
+                    level: 1,
+                    text: trimmed.to_owned(),
+                    line: idx + 1,
+                });
+                continue;
+            }
+            if next.len() >= 3 && next.bytes().all(|b| b == b'-') {
+                headings.push(Heading {
+                    level: 2,
+                    text: trimmed.to_owned(),
+                    line: idx + 1,
+                });
+            }
+        }
+    }
+
+    headings
+}
+
+/// Detects explicit or in-text citation styles present in `text`, in deterministic priority order.
+#[must_use]
+pub fn detect_citation_styles(text: &str) -> Vec<CitationStyle> {
+    let mut found = Vec::new();
+    let tokens: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+
+    let has_word = |w: &str| tokens.iter().any(|t| t == w);
+
+    if has_word("apa") {
+        push_unique(&mut found, CitationStyle::Apa);
+    }
+    if has_word("mla") {
+        push_unique(&mut found, CitationStyle::Mla);
+    }
+    if has_word("chicago") {
+        push_unique(&mut found, CitationStyle::Chicago);
+    }
+    if has_word("ieee") {
+        push_unique(&mut found, CitationStyle::Ieee);
+    }
+    if has_word("harvard") {
+        push_unique(&mut found, CitationStyle::Harvard);
+    }
+    if has_word("turabian") {
+        push_unique(&mut found, CitationStyle::Turabian);
+    }
+
+    // Fallback in-text heuristic when no explicit style name is written.
+    if found.is_empty() {
+        if has_author_year_citation(text) {
+            push_unique(&mut found, CitationStyle::Apa);
+        } else if has_author_page_citation(text) {
+            push_unique(&mut found, CitationStyle::Mla);
+        } else if has_numeric_bracket_citation(text) {
+            push_unique(&mut found, CitationStyle::Ieee);
+        }
+    }
+
+    found
+}
+
+fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    if !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+fn has_author_year_citation(text: &str) -> bool {
+    // Pattern like "(Smith, 2024)" or "(Garcia, 1999, p. 12)"
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'('
+            && let Some(end_rel) = text[i + 1..].find(')')
+        {
+            let inner = &text[i + 1..i + 1 + end_rel];
+            if let Some((left, right)) = inner.split_once(',') {
+                let left = left.trim();
+                let right = right.trim();
+                let starts_upper = left.chars().next().is_some_and(char::is_uppercase);
+                let has_year = right.split(|c: char| !c.is_ascii_digit()).any(|part| {
+                    part.len() == 4 && (part.starts_with("19") || part.starts_with("20"))
+                });
+                if starts_upper && has_year {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_author_page_citation(text: &str) -> bool {
+    // Pattern like "(Smith 42)" with no comma and a short page number
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'('
+            && let Some(end_rel) = text[i + 1..].find(')')
+        {
+            let inner = text[i + 1..i + 1 + end_rel].trim();
+            if inner.contains(',') {
+                continue;
+            }
+            let parts: Vec<&str> = inner.split_whitespace().collect();
+            if parts.len() == 2 {
+                let author = parts[0];
+                let page = parts[1];
+                let author_ok = author.chars().next().is_some_and(char::is_uppercase)
+                    && author.chars().all(|c| c.is_alphabetic() || c == '-');
+                let page_ok =
+                    (1..=3).contains(&page.len()) && page.bytes().all(|c| c.is_ascii_digit());
+                if author_ok && page_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_numeric_bracket_citation(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'['
+            && let Some(end_rel) = text[i + 1..].find(']')
+        {
+            let inner = text[i + 1..i + 1 + end_rel].trim();
+            if !inner.is_empty() && inner.len() <= 3 && inner.bytes().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Detects header block requirements, name/date/course/instructor slots, and explicit date format.
+#[must_use]
+pub fn detect_header_slots(text: &str) -> HeaderSlots {
+    let lower = text.to_ascii_lowercase();
+    let mut out = HeaderSlots::default();
+    let mut has_course = false;
+    let mut has_instructor = false;
+
+    for line in text.lines() {
+        let l = line.trim().to_ascii_lowercase();
+        if l.starts_with("name:") || l.starts_with("student name:") || l.starts_with("student:") {
+            out.has_name_slot = true;
+        }
+        if l.starts_with("date:") {
+            out.has_date_slot = true;
+        }
+        if l.starts_with("course:") || l.starts_with("class:") || l.starts_with("period:") {
+            has_course = true;
+        }
+        if l.starts_with("instructor:") || l.starts_with("teacher:") || l.starts_with("professor:")
+        {
+            has_instructor = true;
+        }
+    }
+
+    if lower.contains("mla header")
+        || lower.contains("standard header")
+        || lower.contains("include a header")
+        || lower.contains("header with")
+        || lower.contains("running head")
+        || lower.contains("title page")
+        || (out.has_name_slot && out.has_date_slot)
+    {
+        out.has_header_block = true;
+    }
+
+    if lower.contains("mla header") {
+        out.has_name_slot = true;
+        out.has_date_slot = true;
+        has_course = true;
+        has_instructor = true;
+        out.detected_date_format = Some("D Month YYYY".into());
+    }
+
+    if lower.contains("your name")
+        || lower.contains("name and date")
+        || lower.contains("name, date")
+    {
+        out.has_name_slot = true;
+    }
+    if lower.contains("the date") || lower.contains("name and date") || lower.contains("name, date")
+    {
+        out.has_date_slot = true;
+    }
+
+    if text.contains("YYYY-MM-DD") {
+        out.detected_date_format = Some("YYYY-MM-DD".into());
+    } else if text.contains("MM/DD/YYYY") {
+        out.detected_date_format = Some("MM/DD/YYYY".into());
+    } else if text.contains("DD/MM/YYYY") {
+        out.detected_date_format = Some("DD/MM/YYYY".into());
+    } else if text.contains("DD.MM.YYYY") {
+        out.detected_date_format = Some("DD.MM.YYYY".into());
+    }
+
+    if out.has_name_slot {
+        out.slots.push("name".into());
+    }
+    if out.has_date_slot {
+        out.slots.push("date".into());
+    }
+    if has_course {
+        out.slots.push("course".into());
+    }
+    if has_instructor {
+        out.slots.push("instructor".into());
+    }
+
+    out
+}
+
+/// Parses rubric criteria from Markdown tables or bulleted/numbered rubric lines.
+#[must_use]
+pub fn parse_rubric_table(text: &str) -> Vec<RubricCriterion> {
+    let lines: Vec<&str> = text.lines().collect();
+    let table_criteria = parse_markdown_rubric_tables(&lines);
+    if !table_criteria.is_empty() {
+        return table_criteria;
+    }
+    parse_bulleted_rubric(&lines)
+}
+
+fn parse_markdown_rubric_tables(lines: &[&str]) -> Vec<RubricCriterion> {
+    let mut criteria = Vec::new();
+    let mut idx = 0;
+    while idx + 2 < lines.len() {
+        let header = lines[idx].trim();
+        let sep = lines[idx + 1].trim();
+        if header.starts_with('|') && is_markdown_separator(sep) {
+            let cols = split_table_row(header);
+            let cols_lower: Vec<String> = cols.iter().map(|c| c.to_ascii_lowercase()).collect();
+            let looks_like_rubric = cols_lower.iter().any(|c| {
+                c.contains("criterion")
+                    || c.contains("criteria")
+                    || c.contains("category")
+                    || c.contains("rubric")
+                    || c.contains("weight")
+                    || c.contains("points")
+                    || c.contains("score")
+            });
+            if looks_like_rubric {
+                let weight_col = cols_lower.iter().position(|c| {
+                    c.contains("weight")
+                        || c.contains("point")
+                        || c.contains("pts")
+                        || c.contains('%')
+                });
+                let desc_col = cols_lower.iter().position(|c| {
+                    c.contains("desc")
+                        || c.contains("expect")
+                        || c.contains("detail")
+                        || c.contains("excellent")
+                        || c.contains("proficient")
+                        || c.contains("standard")
+                });
+                idx = collect_rubric_rows(lines, idx + 2, weight_col, desc_col, &mut criteria);
+                continue;
+            }
+        }
+        idx += 1;
+    }
+    criteria
+}
+
+fn collect_rubric_rows(
+    lines: &[&str],
+    start: usize,
+    weight_col: Option<usize>,
+    desc_col: Option<usize>,
+    criteria: &mut Vec<RubricCriterion>,
+) -> usize {
+    let mut row_idx = start;
+    while row_idx < lines.len() {
+        let row = lines[row_idx].trim();
+        if !row.starts_with('|') {
+            break;
+        }
+        let cells = split_table_row(row);
+        if let Some(name) = cells.first()
+            && !name.is_empty()
+            && !name.eq_ignore_ascii_case("total")
+        {
+            let weight = weight_col
+                .and_then(|c| cells.get(c))
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let description = desc_col
+                .and_then(|c| cells.get(c))
+                .cloned()
+                .unwrap_or_else(|| {
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != 0 && Some(i) != weight_col)
+                        .map(|(_, s)| s.as_str())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                });
+            let id = format!("R{}", criteria.len() + 1);
+            criteria.push(RubricCriterion {
+                id,
+                name: name.clone(),
+                weight,
+                description,
+                status: SlotStatus::Quoted,
+            });
+        }
+        row_idx += 1;
+    }
+    row_idx
+}
+
+fn parse_bulleted_rubric(lines: &[&str]) -> Vec<RubricCriterion> {
+    let mut criteria = Vec::new();
+    let mut in_rubric = false;
+    for raw in lines {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.starts_with('#') || lower.ends_with("rubric:") || lower == "rubric" {
+            in_rubric = lower.contains("rubric");
+            continue;
+        }
+        if !in_rubric || trimmed.is_empty() {
+            continue;
+        }
+        let body = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| strip_number_prefix(trimmed));
+        if let Some(item) = body
+            && let Some((head, desc)) = item.split_once(':')
+        {
+            let (name, weight) = split_name_and_weight(head.trim());
+            if !name.is_empty() {
+                let id = format!("R{}", criteria.len() + 1);
+                criteria.push(RubricCriterion {
+                    id,
+                    name,
+                    weight,
+                    description: desc.trim().to_owned(),
+                    status: SlotStatus::Quoted,
+                });
+            }
+        }
+    }
+    criteria
+}
+
+fn is_markdown_separator(line: &str) -> bool {
+    if !line.starts_with('|') {
+        return false;
+    }
+    let cells = split_table_row(line);
+    !cells.is_empty()
+        && cells
+            .iter()
+            .all(|c| !c.is_empty() && c.bytes().all(|b| matches!(b, b'-' | b':' | b' ')))
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_start_matches('|').trim_end_matches('|');
+    trimmed
+        .split('|')
+        .map(|cell| cell.trim().to_owned())
+        .collect()
+}
+
+fn split_name_and_weight(head: &str) -> (String, Option<String>) {
+    if let (Some(open), Some(close)) = (head.rfind('('), head.rfind(')'))
+        && close > open
+    {
+        let inside = head[open + 1..close].trim();
+        let name = head[..open].trim();
+        if inside.chars().any(|c| c.is_ascii_digit()) {
+            return (name.to_owned(), Some(inside.to_owned()));
+        }
+    }
+    (head.to_owned(), None)
+}
+
+/// Extracts numbered tasks, problems, or explicit checklist requirements.
+#[must_use]
+pub fn extract_numbered_tasks(text: &str) -> Vec<RequirementTask> {
+    let mut tasks = Vec::new();
+    let mut in_rubric_table = false;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.starts_with('#') {
+            in_rubric_table = lower.contains("rubric");
+            continue;
+        }
+        if lower == "rubric:" || lower == "rubric" {
+            in_rubric_table = true;
+            continue;
+        }
+        if trimmed.starts_with('|') {
+            continue;
+        }
+        if in_rubric_table && !trimmed.is_empty() {
+            // Leave rubric block once we hit another clear section.
+            if lower.starts_with("tasks")
+                || lower.starts_with("questions")
+                || lower.starts_with("problems")
+            {
+                in_rubric_table = false;
+            } else {
+                continue;
+            }
+        }
+
+        let extracted = strip_number_prefix(trimmed)
+            .or_else(|| strip_problem_prefix(trimmed))
+            .or_else(|| trimmed.strip_prefix("- [ ] ").map(str::trim));
+
+        if let Some(desc) = extracted
+            && !desc.is_empty()
+        {
+            let number = (tasks.len() + 1) as u64;
+            let optional = desc.to_ascii_lowercase().starts_with("(optional)")
+                || desc.to_ascii_lowercase().starts_with("optional:");
+            tasks.push(RequirementTask {
+                id: format!("T{number}"),
+                number,
+                description: desc.to_owned(),
+                required: !optional,
+                status: SlotStatus::Quoted,
+            });
+        }
+    }
+
+    tasks
+}
+
+fn strip_number_prefix(line: &str) -> Option<&str> {
+    let digits_len = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 || digits_len > 3 {
+        return None;
+    }
+    let rest = &line[digits_len..];
+    if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+        return Some(after.trim());
+    }
+    None
+}
+
+fn strip_problem_prefix(line: &str) -> Option<&str> {
+    let lower = line.to_ascii_lowercase();
+    for prefix in ["problem ", "question ", "task ", "q"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && digits <= 3 {
+                let offset = prefix.len() + digits;
+                let tail = &line[offset..];
+                if let Some(after) = tail
+                    .strip_prefix(": ")
+                    .or_else(|| tail.strip_prefix(". "))
+                    .or_else(|| tail.strip_prefix(") "))
+                {
+                    return Some(after.trim());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts word-count and page-count bounds when explicitly stated in the assignment.
+#[must_use]
+pub fn extract_length_bounds(text: &str) -> LengthBounds {
+    let mut bounds = LengthBounds::default();
+    let lower = text.to_ascii_lowercase();
+    let tokens: Vec<String> = lower
+        .split_whitespace()
+        .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    for (i, tok) in tokens.iter().enumerate() {
+        let is_word_unit = tok == "word" || tok == "words";
+        let is_page_unit = tok == "page" || tok == "pages";
+        if !is_word_unit && !is_page_unit {
+            continue;
+        }
+        if i == 0 {
+            continue;
+        }
+        let prev = &tokens[i - 1];
+
+        // Case 1: hyphenated range `500-750 words` or `3-5 pages`
+        if let Some((a, b)) = prev.split_once('-')
+            && let (Some(min), Some(max)) = (parse_count(a), parse_count(b))
+        {
+            if is_word_unit {
+                bounds.word_min = Some(min);
+                bounds.word_max = Some(max);
+            } else {
+                bounds.page_min = Some(min);
+                bounds.page_max = Some(max);
+            }
+            continue;
+        }
+
+        // Case 2: `500 to 750 words` or `between 500 and 750 words`
+        if i >= 3
+            && (tokens[i - 2] == "to" || tokens[i - 2] == "and")
+            && let (Some(min), Some(max)) = (parse_count(&tokens[i - 3]), parse_count(prev))
+        {
+            if is_word_unit {
+                bounds.word_min = Some(min);
+                bounds.word_max = Some(max);
+            } else {
+                bounds.page_min = Some(min);
+                bounds.page_max = Some(max);
+            }
+            continue;
+        }
+
+        // Case 3: single bound `at least 500 words`, `maximum 1000 words`, `minimum 3 pages`, `800 words`
+        if let Some(num) = parse_count(prev) {
+            let two_back = i
+                .checked_sub(2)
+                .and_then(|idx| tokens.get(idx))
+                .map(String::as_str);
+            let three_back = i
+                .checked_sub(3)
+                .and_then(|idx| tokens.get(idx))
+                .map(String::as_str);
+            let is_min = matches!(two_back, Some("minimum" | "min" | "least"))
+                || (three_back == Some("at") && two_back == Some("least"));
+            let is_max = matches!(two_back, Some("maximum" | "max" | "most" | "under"))
+                || (three_back == Some("at") && two_back == Some("most"))
+                || (three_back == Some("up") && two_back == Some("to"));
+
+            if is_word_unit {
+                if is_min {
+                    bounds.word_min = Some(num);
+                } else if is_max {
+                    bounds.word_max = Some(num);
+                } else if bounds.word_min.is_none() && bounds.word_max.is_none() {
+                    bounds.word_min = Some(num);
+                    bounds.word_max = Some(num);
+                }
+            } else if is_min {
+                bounds.page_min = Some(num);
+            } else if is_max {
+                bounds.page_max = Some(num);
+            } else if bounds.page_min.is_none() && bounds.page_max.is_none() {
+                bounds.page_min = Some(num);
+                bounds.page_max = Some(num);
+            }
+        }
+    }
+
+    bounds
+}
+
+fn parse_count(raw: &str) -> Option<u64> {
+    let cleaned: String = raw.chars().filter(|&c| c != ',').collect();
+    if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let value = cleaned.parse::<u64>().ok()?;
+    if value == 0 { None } else { Some(value) }
+}
+
+/// Extracts an explicitly labeled due date line if present.
+#[must_use]
+pub fn extract_due_date(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in ["due date:", "due:", "submit by:", "deadline:"] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let offset = trimmed.len() - rest.len();
+                let value = trimmed[offset..].trim();
+                if !value.is_empty() {
+                    return Some(value.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts explicitly labeled course and unit lines if present.
+#[must_use]
+pub fn extract_course_and_unit(text: &str) -> (Option<String>, Option<String>) {
+    let mut course = None;
+    let mut unit = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if course.is_none() {
+            for prefix in ["course:", "class:", "subject:"] {
+                if let Some(rest) = lower.strip_prefix(prefix) {
+                    let offset = trimmed.len() - rest.len();
+                    let val = trimmed[offset..].trim();
+                    if !val.is_empty() && !is_blank_placeholder(val) {
+                        course = Some(val.to_owned());
+                    }
+                }
+            }
+        }
+        if unit.is_none() {
+            for prefix in ["unit:", "module:", "chapter:", "topic:"] {
+                if let Some(rest) = lower.strip_prefix(prefix) {
+                    let offset = trimmed.len() - rest.len();
+                    let val = trimmed[offset..].trim();
+                    if !val.is_empty() && !is_blank_placeholder(val) {
+                        unit = Some(val.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    (course, unit)
+}
+
+fn is_blank_placeholder(val: &str) -> bool {
+    val.chars().all(|c| matches!(c, '_' | '-' | '.' | ' '))
+}
+
+/// Extracts an explicitly stated grade or education level from the assignment text, if any.
+#[must_use]
+pub fn extract_expected_level(text: &str) -> Option<EducationLevel> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        for prefix in ["level:", "grade:", "grade level:", "expected level:"] {
+            if let Some(rest) = lower.strip_prefix(prefix) {
+                let offset = trimmed.len() - rest.len();
+                let val = trimmed[offset..].trim();
+                if let Ok(lvl) = EducationLevel::parse(val) {
+                    return Some(lvl);
+                }
+            }
+        }
+    }
+
+    let lower = text.to_ascii_lowercase();
+    for (needle, grade) in [
+        ("1st grade", 1),
+        ("first grade", 1),
+        ("2nd grade", 2),
+        ("second grade", 2),
+        ("3rd grade", 3),
+        ("third grade", 3),
+        ("4th grade", 4),
+        ("fourth grade", 4),
+        ("5th grade", 5),
+        ("fifth grade", 5),
+        ("6th grade", 6),
+        ("sixth grade", 6),
+        ("7th grade", 7),
+        ("seventh grade", 7),
+        ("8th grade", 8),
+        ("eighth grade", 8),
+        ("9th grade", 9),
+        ("ninth grade", 9),
+        ("10th grade", 10),
+        ("tenth grade", 10),
+        ("11th grade", 11),
+        ("eleventh grade", 11),
+        ("12th grade", 12),
+        ("twelfth grade", 12),
+    ] {
+        if lower.contains(needle) {
+            return Some(EducationLevel::Grade(grade));
+        }
+    }
+    if lower.contains("undergraduate") {
+        return Some(EducationLevel::Undergraduate);
+    }
+    if lower.contains("phd") || lower.contains("doctoral") {
+        return Some(EducationLevel::Phd);
+    }
+    None
+}
+
+/// Detects `fill`, `compose`, or `both` strictly from explicit cues in the assignment text.
+///
+/// Returns `None` when the text lacks clear cues so intake asks instead of guessing.
+#[must_use]
+pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
+    let lower = text.to_ascii_lowercase();
+
+    let fill_cues = lower.contains("worksheet")
+        || lower.contains("fill in the blank")
+        || lower.contains("fill-in-the-blank")
+        || lower.contains("fill out the form")
+        || lower.contains("complete the worksheet")
+        || lower.contains("complete the table")
+        || lower.contains("show your work on this sheet")
+        || text.contains("____")
+        || lower.contains("answer: _");
+
+    let compose_cues = lower.contains("write an essay")
+        || lower.contains("write a paper")
+        || lower.contains("write a report")
+        || lower.contains("compose an essay")
+        || lower.contains("compose a")
+        || lower.contains("analytical essay")
+        || lower.contains("argumentative essay")
+        || lower.contains("persuasive essay")
+        || lower.contains("research paper")
+        || lower.contains("book report")
+        || lower.contains("literature review")
+        || lower.contains("lab report")
+        || lower.contains("white paper")
+        || lower.contains("thesis statement")
+        || (lower.contains("essay") && (lower.contains("words") || lower.contains("pages")));
+
+    match (fill_cues, compose_cues) {
+        (true, true) => Some(OutputMode::Both),
+        (true, false) => Some(OutputMode::Fill),
+        (false, true) => Some(OutputMode::Compose),
+        (false, false) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_words_chars_and_pages() {
+        assert_eq!(count_words("Hello, world! 2026 -- test."), 4);
+        assert_eq!(count_words("   \n\t "), 0);
+        assert_eq!(count_chars_no_space("a b\nc"), 3);
+        assert_eq!(estimate_pages_ceil(0, 250), 0);
+        assert_eq!(estimate_pages_ceil(250, 250), 1);
+        assert_eq!(estimate_pages_ceil(251, 250), 2);
+        assert!((estimate_pages(500, 250) - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn extracts_markdown_and_setext_headings() {
+        let doc = "# Main Title\n\nIntro\n\n## Methods\n\n```\n# Not a heading\n```\n\nDiscussion\n----------\n";
+        let headings = extract_headings(doc);
+        assert_eq!(headings.len(), 3);
+        assert_eq!(headings[0].level, 1);
+        assert_eq!(headings[0].text, "Main Title");
+        assert_eq!(headings[1].level, 2);
+        assert_eq!(headings[1].text, "Methods");
+        assert_eq!(headings[2].level, 2);
+        assert_eq!(headings[2].text, "Discussion");
+    }
+
+    #[test]
+    fn detects_citation_styles_and_header_slots() {
+        assert_eq!(
+            detect_citation_styles("Format using MLA 9th edition."),
+            vec![CitationStyle::Mla]
+        );
+        assert_eq!(
+            detect_citation_styles("Prior work shows this (Rivera, 2024)."),
+            vec![CitationStyle::Apa]
+        );
+        assert_eq!(
+            detect_citation_styles("See reference [12] for details."),
+            vec![CitationStyle::Ieee]
+        );
+
+        let slots = detect_header_slots(
+            "Include an MLA header with your name and date.\nName: ____\nDate: ____",
+        );
+        assert!(slots.has_header_block);
+        assert!(slots.has_name_slot);
+        assert!(slots.has_date_slot);
+        assert_eq!(slots.detected_date_format.as_deref(), Some("D Month YYYY"));
+    }
+
+    #[test]
+    fn parses_rubric_tables_tasks_and_lengths() {
+        let doc = "\
+# Essay Prompt
+Write an analytical essay of 800-1,000 words.
+Due date: December 15, 2026
+
+1. State a clear thesis.
+2. Cite at least three primary sources.
+
+| Criterion | Weight | Description |
+| --- | --- | --- |
+| Thesis | 30% | Clear, arguable claim |
+| Evidence | 40% | Primary source citations |
+";
+        let rubric = parse_rubric_table(doc);
+        assert_eq!(rubric.len(), 2);
+        assert_eq!(rubric[0].name, "Thesis");
+        assert_eq!(rubric[0].weight.as_deref(), Some("30%"));
+
+        let tasks = extract_numbered_tasks(doc);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].id, "T1");
+
+        let bounds = extract_length_bounds(doc);
+        assert_eq!(bounds.word_min, Some(800));
+        assert_eq!(bounds.word_max, Some(1000));
+        assert_eq!(extract_due_date(doc).as_deref(), Some("December 15, 2026"));
+        assert_eq!(detect_output_mode(doc), Some(OutputMode::Compose));
+    }
+}

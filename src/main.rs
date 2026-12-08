@@ -1,29 +1,14 @@
-//! The `homeworky` command line. Only `stages` and `--version` exist so far.
+//! The `homeworky` command line entrypoint.
 
+use std::io;
 use std::process::ExitCode;
 
-use homeworky::Stage;
-
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("stages") => {
-            for (index, stage) in Stage::ALL.iter().enumerate() {
-                println!("{}. {stage}", index + 1);
-            }
-            ExitCode::SUCCESS
-        }
-        Some("--version" | "version") => {
-            println!("homeworky {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        _ => {
-            eprintln!(
-                "homeworky {}: docs-first skeleton",
-                env!("CARGO_PKG_VERSION")
-            );
-            eprintln!("usage: homeworky stages | --version");
-            ExitCode::from(2)
-        }
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let stdin = io::stdin();
+    let mut stdin_lock = stdin.lock();
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
+    let code = homeworky::cli::run(&args, &mut stdin_lock, &mut stdout, &mut stderr);
+    ExitCode::from(code)
 }
