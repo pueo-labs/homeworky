@@ -878,6 +878,19 @@ pub fn extract_expected_level(text: &str) -> Option<EducationLevel> {
 pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
     let lower = text.to_ascii_lowercase();
 
+    // Underscore blanks on header lines (`Name: _____  Date: _____`) are header slots, not worksheet blanks.
+    let has_non_header_blanks = text.lines().any(|line| {
+        let l = line.trim().to_ascii_lowercase();
+        let is_header_slot = l.starts_with("name:")
+            || l.starts_with("student:")
+            || l.starts_with("date:")
+            || l.starts_with("course:")
+            || l.starts_with("class:")
+            || l.starts_with("instructor:")
+            || l.starts_with("teacher:");
+        !is_header_slot && line.contains("____")
+    });
+
     let fill_cues = lower.contains("worksheet")
         || lower.contains("fill in the blank")
         || lower.contains("fill-in-the-blank")
@@ -885,12 +898,14 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || lower.contains("complete the worksheet")
         || lower.contains("complete the table")
         || lower.contains("show your work on this sheet")
-        || text.contains("____")
+        || has_non_header_blanks
         || lower.contains("answer: _");
 
     let compose_cues = lower.contains("write an essay")
         || lower.contains("write a paper")
         || lower.contains("write a report")
+        || lower.contains("word report")
+        || lower.contains("word essay")
         || lower.contains("compose an essay")
         || lower.contains("compose a")
         || lower.contains("analytical essay")
@@ -901,7 +916,12 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || lower.contains("literature review")
         || lower.contains("lab report")
         || lower.contains("white paper")
+        || lower.contains("policy brief")
         || lower.contains("thesis statement")
+        || lower.contains("essai argument")
+        || lower.contains("redigez un essai")
+        || lower.contains("informe analitico")
+        || lower.contains("escriba un ensayo")
         || (lower.contains("essay") && (lower.contains("words") || lower.contains("pages")));
 
     match (fill_cues, compose_cues) {

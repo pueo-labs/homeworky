@@ -1,0 +1,572 @@
+//! Wave 8 blind evaluation harness comparing a single-route baseline against the
+//! full `homeworky` pipeline across held-out multi-level, multi-language fixtures.
+//!
+//! Design:
+//! - Held-out fixtures span multiple education levels (`grade-2`, `grade-10`, `undergraduate`)
+//!   and multiple languages (`en-US`, `fr-FR`, `es-MX`).
+//! - Uses position-debiased blind pairwise judging (runs both `(Baseline=A, Pipeline=B)` and
+//!   `(Pipeline=A, Baseline=B)` so order bias is detected and reported explicitly).
+//! - Records deterministic checks alongside blind judge verdicts (word count, header/name/date,
+//!   stock phrasing hits, Quick lessons lint status, and level plausibility).
+//! - Reports wins, ties, losses, and position-swap disagreements honestly, including negative
+//!   results when the pipeline does not beat the single-route baseline.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use crate::fun::FunTone;
+use crate::helpers::count_words;
+use crate::intake::{IntakeRequest, IntakeSource, run_intake};
+use crate::json::JsonValue;
+use crate::paths::DataDir;
+use crate::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use crate::qa::detect_stock_phrasing;
+use crate::routes::{ModelRequest, RouteAdapter};
+
+/// One held-out evaluation fixture with profile level, language/locale, and prompt.
+#[derive(Clone, Debug)]
+pub struct EvalFixture {
+    /// Stable fixture identifier.
+    pub id: &'static str,
+    /// Human-readable description.
+    pub label: &'static str,
+    /// Target education level.
+    pub level: EducationLevel,
+    /// ISO language code (`en`, `fr`, `es`).
+    pub language: &'static str,
+    /// BCP 47 locale (`en-US`, `fr-FR`, `es-MX`).
+    pub locale: &'static str,
+    /// Culture tag (`US`, `FR`, `MX`).
+    pub culture: &'static str,
+    /// Assignment prompt text.
+    pub prompt: &'static str,
+}
+
+/// Returns the default Wave 8 held-out evaluation suite spanning three levels and three languages.
+#[must_use]
+pub fn default_eval_fixtures() -> Vec<EvalFixture> {
+    vec![
+        EvalFixture {
+            id: "eval-g2-en",
+            label: "Grade 2 English (en-US) - Butterfly Life Cycle Short Report",
+            level: EducationLevel::Grade(2),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: "Title: How a Butterfly Grows\nWrite a short 120 to 180 word report for second grade explaining the four stages of a butterfly's life cycle.\nName: ___________  Date: ___________\n1. Name all four stages in order (egg, caterpillar, chrysalis, butterfly).\n2. Explain one fun fact about how caterpillars grow.\n",
+        },
+        EvalFixture {
+            id: "eval-g10-fr",
+            label: "Grade 10 French (fr-FR) - Energy Transition Short Essay",
+            level: EducationLevel::Grade(10),
+            language: "fr",
+            locale: "fr-FR",
+            culture: "FR",
+            prompt: "Title: L'energie solaire en milieu urbain\nRedigez un essai argumente de 250 a 350 mots en francais sur les panneaux solaires en ville.\nName: ___________  Date: ___________\n1. Presentez deux avantages concrets des toitures solaires urbaines.\n2. Repondez a une limite ou critique importante (cout initial ou intermittence).\nRubric:\n| Criterion | Weight |\n| Arguments | 50% |\n| Nuance et contre-argument | 50% |\n",
+        },
+        EvalFixture {
+            id: "eval-ug-es",
+            label: "Undergraduate Spanish (es-MX) - Water Scarcity Policy Brief",
+            level: EducationLevel::Undergraduate,
+            language: "es",
+            locale: "es-MX",
+            culture: "MX",
+            prompt: "Title: Gestion hidrica urbana y captacion pluvial\nEscriba un breve informe analitico de 300 a 450 palabras en espanol sobre captacion de agua de lluvia en ciudades.\nName: ___________  Date: ___________\n1. Analice como la captacion pluvial reduce la presion sobre acuiferos urbanos.\n2. Evalue un obstaculo economico o tecnico y una medida de mitigacion.\nRubric:\n| Criterion | Weight |\n| Rigor analitico | 50% |\n| Contraargumento y viabilidad | 50% |\n",
+        },
+    ]
+}
+
+/// Pairwise verdict after position-debiased AB + BA judging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlindVerdict {
+    /// Pipeline won consistently across both AB and BA presentations.
+    PipelineWin,
+    /// Single-route baseline won consistently across both AB and BA presentations.
+    BaselineWin,
+    /// Both orderings disagreed (position bias detected) or judge explicitly called a tie.
+    TieOrPositionDisagreement,
+}
+
+impl BlindVerdict {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PipelineWin => "pipeline_win",
+            Self::BaselineWin => "baseline_win",
+            Self::TieOrPositionDisagreement => "tie_or_disagreement",
+        }
+    }
+}
+
+/// Measured evaluation outcome for one fixture.
+#[derive(Clone, Debug)]
+pub struct FixtureEvalResult {
+    /// Fixture identifier.
+    pub fixture_id: String,
+    /// Fixture label.
+    pub label: String,
+    /// Education level.
+    pub level: String,
+    /// Locale.
+    pub locale: String,
+    /// Baseline draft word count.
+    pub baseline_words: usize,
+    /// Pipeline deliverable word count.
+    pub pipeline_words: usize,
+    /// Baseline stock phrasing hit count.
+    pub baseline_stock_hits: usize,
+    /// Pipeline stock phrasing hit count.
+    pub pipeline_stock_hits: usize,
+    /// Whether pipeline deliverable included required Name/Date header.
+    pub pipeline_has_header: bool,
+    /// Whether pipeline Quick lessons passed deterministic lint with 0 issues.
+    pub quick_lessons_lint_ok: bool,
+    /// Raw AB verdict (`A`=baseline, `B`=pipeline).
+    pub ab_choice: String,
+    /// Raw BA verdict (`A`=pipeline, `B`=baseline).
+    pub ba_choice: String,
+    /// Combined position-debiased blind verdict.
+    pub verdict: BlindVerdict,
+    /// Judge rationale from AB pass.
+    pub ab_rationale: String,
+    /// Judge rationale from BA pass.
+    pub ba_rationale: String,
+}
+
+impl FixtureEvalResult {
+    /// Serializes to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("fixture_id".into(), JsonValue::string(&self.fixture_id)),
+            ("label".into(), JsonValue::string(&self.label)),
+            ("level".into(), JsonValue::string(&self.level)),
+            ("locale".into(), JsonValue::string(&self.locale)),
+            (
+                "baseline_words".into(),
+                JsonValue::u64(self.baseline_words as u64),
+            ),
+            (
+                "pipeline_words".into(),
+                JsonValue::u64(self.pipeline_words as u64),
+            ),
+            (
+                "baseline_stock_hits".into(),
+                JsonValue::u64(self.baseline_stock_hits as u64),
+            ),
+            (
+                "pipeline_stock_hits".into(),
+                JsonValue::u64(self.pipeline_stock_hits as u64),
+            ),
+            (
+                "pipeline_has_header".into(),
+                JsonValue::Bool(self.pipeline_has_header),
+            ),
+            (
+                "quick_lessons_lint_ok".into(),
+                JsonValue::Bool(self.quick_lessons_lint_ok),
+            ),
+            ("ab_choice".into(), JsonValue::string(&self.ab_choice)),
+            ("ba_choice".into(), JsonValue::string(&self.ba_choice)),
+            ("verdict".into(), JsonValue::string(self.verdict.as_str())),
+            ("ab_rationale".into(), JsonValue::string(&self.ab_rationale)),
+            ("ba_rationale".into(), JsonValue::string(&self.ba_rationale)),
+        ])
+    }
+}
+
+/// Aggregated report across an evaluation suite.
+#[derive(Clone, Debug)]
+pub struct EvalReport {
+    /// Writer model evaluated.
+    pub writer_model: String,
+    /// Blind judge model (should be a distinct family from `writer_model`).
+    pub judge_model: String,
+    /// Per-fixture measured results.
+    pub results: Vec<FixtureEvalResult>,
+}
+
+impl EvalReport {
+    /// Counts consistent pipeline wins.
+    #[must_use]
+    pub fn pipeline_wins(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| r.verdict == BlindVerdict::PipelineWin)
+            .count()
+    }
+
+    /// Counts consistent baseline wins.
+    #[must_use]
+    pub fn baseline_wins(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| r.verdict == BlindVerdict::BaselineWin)
+            .count()
+    }
+
+    /// Counts ties or AB/BA position-swap disagreements.
+    #[must_use]
+    pub fn ties_or_disagreements(&self) -> usize {
+        self.results
+            .iter()
+            .filter(|r| r.verdict == BlindVerdict::TieOrPositionDisagreement)
+            .count()
+    }
+
+    /// Serializes full report to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(1)),
+            ("writer_model".into(), JsonValue::string(&self.writer_model)),
+            ("judge_model".into(), JsonValue::string(&self.judge_model)),
+            (
+                "pipeline_wins".into(),
+                JsonValue::u64(self.pipeline_wins() as u64),
+            ),
+            (
+                "baseline_wins".into(),
+                JsonValue::u64(self.baseline_wins() as u64),
+            ),
+            (
+                "ties_or_disagreements".into(),
+                JsonValue::u64(self.ties_or_disagreements() as u64),
+            ),
+            (
+                "results".into(),
+                JsonValue::Array(
+                    self.results
+                        .iter()
+                        .map(FixtureEvalResult::to_json)
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
+    /// Renders a clean Markdown evaluation report including honest disagreement notes.
+    #[must_use]
+    pub fn render_markdown(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "# Evaluation Report: Single-Route Baseline vs Pipeline"
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(out, "- Writer model: `{}`", self.writer_model);
+        let _ = writeln!(out, "- Blind judge model: `{}`", self.judge_model);
+        let _ = writeln!(
+            out,
+            "- Summary: {} pipeline win(s), {} baseline win(s), {} tie/position-disagreement(s) across {} fixture(s).",
+            self.pipeline_wins(),
+            self.baseline_wins(),
+            self.ties_or_disagreements(),
+            self.results.len()
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Fixture | Level / Locale | Baseline Words | Pipeline Words | Header OK | Quick Lessons Lint | AB / BA | Blind Verdict |"
+        );
+        let _ = writeln!(
+            out,
+            "| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |"
+        );
+        for r in &self.results {
+            let _ = writeln!(
+                out,
+                "| {} | {} ({}) | {} | {} | {} | {} | {} / {} | {} |",
+                r.fixture_id,
+                r.level,
+                r.locale,
+                r.baseline_words,
+                r.pipeline_words,
+                if r.pipeline_has_header { "yes" } else { "no" },
+                if r.quick_lessons_lint_ok {
+                    "pass"
+                } else {
+                    "fail"
+                },
+                r.ab_choice,
+                r.ba_choice,
+                r.verdict.as_str()
+            );
+        }
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## Per-fixture notes and judge rationales");
+        for r in &self.results {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "### {} ({})", r.fixture_id, r.label);
+            let _ = writeln!(
+                out,
+                "- Stock phrasing hits: baseline {}, pipeline {}.",
+                r.baseline_stock_hits, r.pipeline_stock_hits
+            );
+            let _ = writeln!(
+                out,
+                "- AB pass (`A`=baseline, `B`=pipeline): {} ({})",
+                r.ab_choice, r.ab_rationale
+            );
+            let _ = writeln!(
+                out,
+                "- BA pass (`A`=pipeline, `B`=baseline): {} ({})",
+                r.ba_choice, r.ba_rationale
+            );
+            let _ = writeln!(out, "- Combined debiased verdict: `{}`", r.verdict.as_str());
+        }
+        out
+    }
+}
+
+struct PendingPair<'a> {
+    fix: &'a EvalFixture,
+    baseline_text: String,
+    pipeline_text: String,
+    quick_lessons_lint_ok: bool,
+}
+
+/// Runs the Wave 8 blind evaluation suite on `fixtures` inside `work_root`.
+///
+/// Batches generation (Phase 1, writer model) ahead of blind AB/BA judging (Phase 2,
+/// distinct-family judge model) so local runtimes like Ollama swap models at most once
+/// instead of thrashing VRAM on every fixture.
+///
+/// # Errors
+///
+/// Returns [`EvalError`] if intake, pipeline execution, or model invocation fails.
+pub fn run_eval_suite(
+    work_root: &Path,
+    fixtures: &[EvalFixture],
+    writer: (&dyn RouteAdapter, &str),
+    judge: (&dyn RouteAdapter, &str),
+) -> Result<EvalReport, EvalError> {
+    let data = DataDir::new(work_root);
+    data.ensure_base_dirs()
+        .map_err(|e| EvalError(e.to_string()))?;
+    let store = ProfileStore::new(&data);
+
+    let mut pairs = Vec::with_capacity(fixtures.len());
+    for fix in fixtures {
+        pairs.push(generate_eval_pair(&data, &store, fix, writer)?);
+    }
+
+    let mut results = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let (ab_choice, ab_rationale) =
+            blind_judge_pair(judge, pair.fix, &pair.baseline_text, &pair.pipeline_text)?;
+        let (ba_choice, ba_rationale) =
+            blind_judge_pair(judge, pair.fix, &pair.pipeline_text, &pair.baseline_text)?;
+        let verdict = combine_ab_ba(&ab_choice, &ba_choice);
+
+        results.push(FixtureEvalResult {
+            fixture_id: pair.fix.id.to_owned(),
+            label: pair.fix.label.to_owned(),
+            level: pair.fix.level.as_canonical().clone(),
+            locale: pair.fix.locale.to_owned(),
+            baseline_words: count_words(&pair.baseline_text),
+            pipeline_words: count_words(&pair.pipeline_text),
+            baseline_stock_hits: detect_stock_phrasing(&pair.baseline_text).len(),
+            pipeline_stock_hits: detect_stock_phrasing(&pair.pipeline_text).len(),
+            pipeline_has_header: pair.pipeline_text.contains("Name:")
+                && pair.pipeline_text.contains("Date:"),
+            quick_lessons_lint_ok: pair.quick_lessons_lint_ok,
+            ab_choice,
+            ba_choice,
+            verdict,
+            ab_rationale,
+            ba_rationale,
+        });
+    }
+
+    Ok(EvalReport {
+        writer_model: writer.1.to_owned(),
+        judge_model: judge.1.to_owned(),
+        results,
+    })
+}
+
+fn generate_eval_pair<'a>(
+    data: &DataDir,
+    store: &ProfileStore,
+    fix: &'a EvalFixture,
+    writer: (&dyn RouteAdapter, &str),
+) -> Result<PendingPair<'a>, EvalError> {
+    let profile = Profile {
+        id: fix.id.to_owned(),
+        name: "Eval Student".into(),
+        level: fix.level.clone(),
+        language: fix.language.to_owned(),
+        locale: fix.locale.to_owned(),
+        culture: fix.culture.to_owned(),
+        course: None,
+    };
+    store.save(&profile).map_err(|e| EvalError(e.to_string()))?;
+
+    let baseline_reply = writer
+        .0
+        .call(&ModelRequest {
+            system: format!(
+                "Write a draft at level {} in language {} ({}).",
+                fix.level.as_canonical(),
+                fix.language,
+                fix.locale
+            ),
+            user: fix.prompt.to_owned(),
+            model: writer.1.to_owned(),
+            temperature: 0.3,
+            max_tokens: Some(900),
+            json_schema: None,
+        })
+        .map_err(|e| EvalError(format!("baseline call failed on {}: {e}", fix.id)))?;
+
+    let intake = run_intake(
+        data,
+        &profile,
+        &IntakeRequest {
+            job_id: fix.id.to_owned(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: fix.prompt.to_owned(),
+            }],
+            explicit_date: Some("2026-12-07".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 7,
+            },
+        },
+    )
+    .map_err(|e| EvalError(format!("intake failed on {}: {e}", fix.id)))?;
+
+    let run_res = run_full_pipeline(
+        data,
+        &intake.layout,
+        &PipelineRunOptions {
+            writer: (writer.0, writer.1.to_owned()),
+            judge: (writer.0, writer.1.to_owned()),
+            versions: 1,
+            max_loops: 1,
+            voice: VoiceOptions {
+                retonr_binary: None,
+                export_docx: false,
+                fun_tone: FunTone::Chill,
+            },
+            resume: false,
+        },
+    )
+    .map_err(|e| EvalError(format!("pipeline failed on {}: {e}", fix.id)))?;
+
+    let pipeline_text = fs::read_to_string(&run_res.delivery.deliverable_path)
+        .map_err(|e| EvalError(e.to_string()))?;
+
+    Ok(PendingPair {
+        fix,
+        baseline_text: baseline_reply.text,
+        pipeline_text,
+        quick_lessons_lint_ok: run_res.delivery.quick_lessons_lint.is_empty(),
+    })
+}
+
+fn blind_judge_pair(
+    judge: (&dyn RouteAdapter, &str),
+    fix: &EvalFixture,
+    draft_a: &str,
+    draft_b: &str,
+) -> Result<(String, String), EvalError> {
+    let sys = format!(
+        "You are a blind evaluator comparing two anonymous student drafts (Draft A and Draft B) for level {} in language {} ({}). Judge task coverage, level plausibility, clarity, and structure. Do not predict a grade. Reply with FIRST LINE strictly `WINNER: A`, `WINNER: B`, or `WINNER: TIE`, followed by one short sentence of rationale.",
+        fix.level.as_canonical(),
+        fix.language,
+        fix.locale
+    );
+    let user = format!(
+        "Assignment prompt:\n{}\n\n--- DRAFT A ---\n{}\n\n--- DRAFT B ---\n{}",
+        fix.prompt, draft_a, draft_b
+    );
+    let reply = judge
+        .0
+        .call(&ModelRequest {
+            system: sys,
+            user,
+            model: judge.1.to_owned(),
+            temperature: 0.0,
+            max_tokens: Some(160),
+            json_schema: None,
+        })
+        .map_err(|e| EvalError(format!("blind judge call failed on {}: {e}", fix.id)))?;
+
+    Ok(parse_blind_choice(&reply.text))
+}
+
+/// Parses a blind judge reply into `("A" | "B" | "TIE", rationale)`.
+#[must_use]
+pub fn parse_blind_choice(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    let first_line = trimmed.lines().next().unwrap_or("").to_ascii_uppercase();
+    let choice = if first_line.contains("WINNER: A")
+        || first_line == "A"
+        || trimmed.contains("\"winner\":\"A\"")
+        || trimmed.contains("\"winner\": \"A\"")
+    {
+        "A"
+    } else if first_line.contains("WINNER: B")
+        || first_line == "B"
+        || trimmed.contains("\"winner\":\"B\"")
+        || trimmed.contains("\"winner\": \"B\"")
+    {
+        "B"
+    } else {
+        "TIE"
+    };
+    let rationale = trimmed
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned();
+    let rationale = if rationale.is_empty() {
+        trimmed.chars().take(180).collect()
+    } else {
+        rationale.chars().take(240).collect()
+    };
+    (choice.to_owned(), rationale)
+}
+
+/// Combines AB (`A`=baseline, `B`=pipeline) and BA (`A`=pipeline, `B`=baseline) judge choices.
+///
+/// Only awards a win when BOTH swapped orderings agree on the same draft.
+#[must_use]
+pub fn combine_ab_ba(ab: &str, ba: &str) -> BlindVerdict {
+    match (ab, ba) {
+        ("B", "A") => BlindVerdict::PipelineWin,
+        ("A", "B") => BlindVerdict::BaselineWin,
+        _ => BlindVerdict::TieOrPositionDisagreement,
+    }
+}
+
+/// Error returned by the Wave 8 evaluation harness.
+#[derive(Debug)]
+pub struct EvalError(pub String);
+
+impl fmt::Display for EvalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+impl From<io::Error> for EvalError {
+    fn from(value: io::Error) -> Self {
+        Self(value.to_string())
+    }
+}

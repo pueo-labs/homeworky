@@ -8,6 +8,7 @@ use std::fmt;
 pub mod cli;
 pub mod deliver;
 pub mod drafting;
+pub mod eval;
 pub mod fun;
 pub mod helpers;
 pub mod http;

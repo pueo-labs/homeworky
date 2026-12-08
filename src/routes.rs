@@ -713,7 +713,14 @@ impl RouteAdapter for LocalOpenAiAdapter {
         }
 
         let body = JsonValue::Object(fields).to_compact_string();
-        let resp = http::post_json(&self.endpoint, "/v1/chat/completions", &body, self.timeout)?;
+        let mut resp =
+            http::post_json(&self.endpoint, "/v1/chat/completions", &body, self.timeout)?;
+        // Retry once on transient local runner reload errors (500/503) on the exact same
+        // loopback endpoint and model; never retry refusals, 4xx, or quota limits.
+        if resp.status == 500 || resp.status == 503 {
+            std::thread::sleep(Duration::from_secs(2));
+            resp = http::post_json(&self.endpoint, "/v1/chat/completions", &body, self.timeout)?;
+        }
         let host = self.endpoint.host_label();
 
         if resp.status == 429 || resp.status == 402 {

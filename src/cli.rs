@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::Stage;
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
+use crate::eval::{default_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::paths::{DataDir, default_data_dir};
@@ -71,6 +72,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("retune") => run_retune_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("quiz") => run_quiz_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("read") => run_read_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("eval") => run_eval_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("prune") => run_prune_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("pin") => run_pin_cmd(&data_dir, &rest[1..], true, stdout, stderr),
@@ -1511,10 +1513,96 @@ fn run_read_cmd<W: Write, E: Write>(
     }
 }
 
+fn run_eval_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut local_url = DEFAULT_LOCAL_ENDPOINT.to_owned();
+    let mut writer_model: Option<String> = None;
+    let mut judge_model: Option<String> = None;
+    let mut as_json = false;
+    let mut report_out: Option<PathBuf> = None;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out") => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for {flag}");
+                    return 2;
+                };
+                match flag {
+                    "--local-url" => local_url.clone_from(val),
+                    "--writer-model" => writer_model = Some(val.clone()),
+                    "--judge-model" => judge_model = Some(val.clone()),
+                    "--out" => report_out = Some(PathBuf::from(val)),
+                    _ => {}
+                }
+                idx += 2;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let Some(writer_model) = writer_model else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--local-url <url>] [--json] [--out <report.md>]"
+        );
+        return 2;
+    };
+    let judge_model = judge_model.unwrap_or_else(|| writer_model.clone());
+    let adapter = match LocalOpenAiAdapter::from_url(&local_url, Duration::from_secs(180)) {
+        Ok(a) => a,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+
+    let fixtures = default_eval_fixtures();
+    let eval_dir = data_dir.root().join("eval-run");
+    match run_eval_suite(
+        &eval_dir,
+        &fixtures,
+        (&adapter, &writer_model),
+        (&adapter, &judge_model),
+    ) {
+        Ok(report) => {
+            let rendered = if as_json {
+                report.to_json().to_pretty_string()
+            } else {
+                report.render_markdown()
+            };
+            if let Some(path) = report_out
+                && let Err(err) = std::fs::write(&path, &rendered)
+            {
+                let _ = writeln!(stderr, "error: failed to write report: {err}");
+                return 1;
+            }
+            let _ = write!(stdout, "{rendered}");
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | research | run | resume | retune | quiz | read | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
