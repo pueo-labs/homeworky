@@ -235,7 +235,7 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
     assert!(started.open_questions.iter().all(|q| !q.secret));
     assert!(started.elicitation_form_schema.is_some());
 
-    // 2. Answer Q1 through MCP, then answer Q2 through CLI — both write the exact same `questions.json`!
+    // 2. Answer Q1 through MCP, then answer Q2 through CLI; both write the exact same `questions.json`.
     let q1 = started.open_questions[0].id.clone();
     let ans = server
         .answer(Parameters(AnswerParams {
