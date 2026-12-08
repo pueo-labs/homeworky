@@ -11,11 +11,13 @@ use std::time::Duration;
 use crate::Stage;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::paths::{DataDir, default_data_dir};
+use crate::planner::{PlanInput, compute_plan, read_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
 use crate::retention::{Config, now_epoch_secs, prune_dry_run, set_job_pinned};
 use crate::routes::{
     SystemProbeEnv, detect_routes, format_inventory_text, is_valid_opt_in_route, policy_notice_for,
 };
+use crate::schema::Requirements;
 
 /// Executes the `homeworky` CLI with the given arguments and I/O streams.
 ///
@@ -52,6 +54,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         }
         Some("profile") => run_profile(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("prune") => run_prune_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -746,10 +749,108 @@ fn run_routes_toggle<W: Write, E: Write>(
     0
 }
 
+fn run_plan_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut job_id: Option<String> = None;
+    let mut local_url: Option<String> = None;
+    let mut as_json = false;
+    let mut write_file = false;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--job" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --job");
+                    return 2;
+                };
+                job_id = Some(val.clone());
+                idx += 2;
+            }
+            "--local-url" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --local-url");
+                    return 2;
+                };
+                local_url = Some(val.clone());
+                idx += 2;
+            }
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            "--write" => {
+                write_file = true;
+                idx += 1;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+
+    let Some(job_id) = job_id else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"
+        );
+        return 2;
+    };
+    let layout = match data_dir.job(&job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let reqs = match Requirements::read_from_file(&layout.requirements_path()) {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let ledger = match read_ledger(&layout.ledger_path()) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+
+    let env = SystemProbeEnv;
+    let inv = detect_routes(&env, &config, local_url.as_deref(), Duration::from_secs(2));
+    let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
+    let plan = compute_plan(&input);
+
+    if write_file && let Err(err) = plan.write_to_file(&layout.plan_path()) {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+
+    if as_json {
+        let _ = write!(stdout, "{}", plan.to_json().to_pretty_string());
+    } else {
+        let _ = write!(stdout, "{}", plan.format_text());
+    }
+    0
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | intake | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | intake | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -768,6 +869,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  routes                 Read-only probe of local loopback, env keys, and official CLIs"
+    );
+    let _ = writeln!(
+        out,
+        "  plan                   Dry-run quota planner (calls nothing; writes plan.json with --write)"
     );
     let _ = writeln!(
         out,
