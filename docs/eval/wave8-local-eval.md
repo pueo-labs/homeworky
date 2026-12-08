@@ -43,3 +43,20 @@
    - Tighten Stage 3 outline section count caps proportionally to `word_count_max` so short briefs (<= 450 words) stay within 2 to 3 compact sections instead of expanding past the target length ceiling.
    - Re-run this same held-out harness across larger local writer families (`qwen3:30b`, `gemma4:26b`, `devstral-small-2:24b`) paired with human review to measure judge-vs-human agreement on level plausibility.
 
+## Follow-up validation after multilingual length budgeting (`v0.1.1`)
+
+After adding multilingual word/page bound parsing (`mots`, `palabras`, `paginas`, `worter`, `seiten`), proportional Stage 3 section caps (`recommended_outline_section_cap`), per-section Stage 4 word budgets, and Stage 5-6 over-budget trimming instructions, we re-ran the exact same held-out harness (`gemma4:e2b` writer vs `qwen2.5:14b` blind judge, `$0` local Ollama):
+
+| Fixture | Target Window | Baseline Words | Pipeline Words (`v0.1.0`) | Pipeline Words (`v0.1.1`) | Header OK | Quick Lessons Lint | AB / BA (`v0.1.1`) | Blind Verdict (`v0.1.1`) |
+| :--- | :--- | ---: | ---: | ---: | :---: | :---: | :---: | :--- |
+| eval-g2-en | 120 to 180 words | 128 | 192 (over) | **148 (in range)** | yes | pass | B / B | tie_or_disagreement |
+| eval-g10-fr | 250 to 350 mots | 207 (under) | 662 (over) | **329 (in range)** | yes | pass | B / A | pipeline_win |
+| eval-ug-es | 300 to 450 palabras | 244 (under) | 663 (over) | **336 (in range)** | yes | pass | A / B | baseline_win |
+
+**Key findings from the follow-up run:**
+
+- **Length-window adherence jumped from 0/3 to 3/3** across English, French, and Spanish (`148`, `329`, and `336` words), while the single-prompt baseline undershot the stated minimum on both non-English prompts (`207 < 250` on French, `244 < 300` on Spanish).
+- **Position-bias detection worked as designed**: on `eval-g2-en`, `qwen2.5:14b` picked slot `B` in both AB and BA orderings, which our debiased harness downgraded to `tie_or_disagreement` rather than counting a false win.
+- **Remaining gap**: on short Spanish policy briefs (`eval-ug-es`), the blind judge still preferred the shorter single-shot baseline despite its under-length word count, confirming that short briefs benefit from keeping multi-section prose tightly focused without over-fragmenting headings.
+
+

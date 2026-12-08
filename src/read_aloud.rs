@@ -189,6 +189,11 @@ fn strip_markdown(line: &str) -> String {
         .trim_start_matches("* ")
         .replace("**", "")
         .replace(['`', '_'], "")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
         .trim()
         .to_owned()
 }

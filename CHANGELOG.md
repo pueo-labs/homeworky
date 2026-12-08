@@ -2,6 +2,24 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.1.1] - 2026-12-08
+
+Quality, multilingual length-budgeting, CLI hardening, and test coverage polish release.
+
+### Improved
+
+- **Multilingual length-bound extraction (`src/helpers.rs`)**: `extract_length_bounds` now parses French (`mot`/`mots`), Spanish (`palabra`/`palabras`, `pagina`/`paginas`), and German (`wort`/`worter`, `seite`/`seiten`) units and range connectors (`a`, `et`, `y`, `bis`) with Latin diacritic folding.
+- **Word-budgeted drafting and tightening (`src/drafting.rs`, `src/qa.rs`)**:
+  - Stage 3 Outline receives explicit word/page bounds and proportional section-count caps (`recommended_outline_section_cap`) so short briefs do not fragment across excessive subsections.
+  - Stage 4 Build allocates per-section word budgets and proportional `max_tokens`, strips internal `[T<n>]` outline tags from rendered section headings (`clean_display_heading`), and removes duplicate leading headings.
+  - Stages 5 through 8 include explicit length-budget tightening guidance and suppress assistant preamble/commentary.
+  - Verified on live local Ollama (`gemma4:e2b` writer vs `qwen2.5:14b` blind judge): length-window adherence improved from 0/3 (`192`, `662`, `663` words) to **3/3** (`148`, `329`, `336` words); see `docs/eval/wave8-local-eval.md`.
+- **CLI, read-aloud, and conformance hardening (`src/cli.rs`, `src/read_aloud.rs`, `tests/`)**:
+  - `homeworky run` rejects `--versions 0` with exit code 2, and `research`/`run`/`resume`/`retune`/`eval` report corrupt `config.json` explicitly instead of silently falling back to defaults.
+  - `homeworky read` decodes HTML entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&#39;`) before local OS speech synthesis.
+  - `retonr` live conformance test accepts local dev builds reporting `"snapshot": "none"` alongside pinned `"snapshot-*"` releases.
+- **Test coverage**: added end-to-end CLI lifecycle and module tests (`tests/cli_and_module_coverage.rs`), raising workspace tests to 86 passing and core line coverage from 82.43% to 85.10% (`cli.rs` 76.29%, `fun.rs` 98.88%).
+
 ## [0.1.0] - 2026-12-08
 
 First complete milestone implementing Waves 0 through 10 across all surfaces.

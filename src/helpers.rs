@@ -663,12 +663,13 @@ fn strip_problem_prefix(line: &str) -> Option<&str> {
     None
 }
 
-/// Extracts word-count and page-count bounds when explicitly stated in the assignment.
+/// Extracts word-count and page-count bounds when explicitly stated in the assignment
+/// (English, French, Spanish, and German units and range connectors).
 #[must_use]
 pub fn extract_length_bounds(text: &str) -> LengthBounds {
     let mut bounds = LengthBounds::default();
-    let lower = text.to_ascii_lowercase();
-    let tokens: Vec<String> = lower
+    let folded = fold_latin_diacritics(&text.to_lowercase());
+    let tokens: Vec<String> = folded
         .split_whitespace()
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|t| !t.is_empty())
@@ -676,8 +677,14 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
         .collect();
 
     for (i, tok) in tokens.iter().enumerate() {
-        let is_word_unit = tok == "word" || tok == "words";
-        let is_page_unit = tok == "page" || tok == "pages";
+        let is_word_unit = matches!(
+            tok.as_str(),
+            "word" | "words" | "mot" | "mots" | "palabra" | "palabras" | "wort" | "worter"
+        );
+        let is_page_unit = matches!(
+            tok.as_str(),
+            "page" | "pages" | "pagina" | "paginas" | "seite" | "seiten"
+        );
         if !is_word_unit && !is_page_unit {
             continue;
         }
@@ -705,9 +712,12 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
             continue;
         }
 
-        // Case 2: `500 to 750 words` or `between 500 and 750 words`
+        // Case 2: `500 to 750 words`, `between 500 and 750 words`, `250 a 350 mots`, `300 a 450 palabras`
         if i >= 3
-            && (tokens[i - 2] == "to" || tokens[i - 2] == "and")
+            && matches!(
+                tokens[i - 2].as_str(),
+                "to" | "and" | "a" | "et" | "y" | "bis"
+            )
             && let (Some(left), Some(right)) = (parse_count(&tokens[i - 3]), parse_count(prev))
         {
             let (min, max) = if left <= right {

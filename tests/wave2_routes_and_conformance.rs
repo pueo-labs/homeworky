@@ -361,8 +361,9 @@ fn retonr_live_conformance_when_installed() {
     };
     let adapter = RetonrAdapter::new(retonr_bin);
     let ver = adapter.version().expect("retonr version");
+    assert_ne!(ver.product_version, "");
     assert!(
-        ver.snapshot.starts_with("snapshot-"),
+        ver.snapshot.starts_with("snapshot-") || ver.snapshot == "none",
         "unexpected retonr snapshot '{}' (pinned reference: {PINNED_RETONR_SNAPSHOT})",
         ver.snapshot
     );

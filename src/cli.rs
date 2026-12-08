@@ -1048,7 +1048,13 @@ fn run_research_cmd<W: Write, E: Write>(
         }
     };
 
-    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
     let adapter_opt = if let Some(m) = parsed.model {
         let ep = resolve_local_url(parsed.local_url.as_deref(), &config);
         match LocalOpenAiAdapter::from_url(&ep, Duration::from_secs(60)) {
@@ -1142,6 +1148,9 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                         versions = val
                             .parse::<usize>()
                             .map_err(|_| format!("invalid --versions '{val}'"))?;
+                        if versions == 0 {
+                            return Err("--versions must be at least 1".into());
+                        }
                     }
                     "--max-loops" => {
                         max_loops = val
@@ -1201,7 +1210,13 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
     let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
     let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
         Ok(a) => a,
@@ -1327,7 +1342,13 @@ fn run_retune_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
     let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
     let adapter_opt = if let Some(ref m) = parsed.model {
         match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
@@ -1640,7 +1661,13 @@ fn run_eval_cmd<W: Write, E: Write>(
         return 2;
     };
     let judge_model = judge_model.unwrap_or_else(|| writer_model.clone());
-    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let config = match Config::load_or_default(data_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
     let resolved_url = resolve_local_url(local_url.as_deref(), &config);
     let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(180)) {
         Ok(a) => a,
