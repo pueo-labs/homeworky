@@ -6,6 +6,7 @@
 use std::fmt;
 
 pub mod cli;
+pub mod drafting;
 pub mod helpers;
 pub mod http;
 pub mod intake;
