@@ -211,6 +211,10 @@ fn send_request(
 
     let mut raw = Vec::new();
     let mut buf = [0_u8; 8192];
+    let mut header_end: Option<usize> = None;
+    let mut expected_total: Option<usize> = None;
+    let mut is_chunked = false;
+
     loop {
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -219,8 +223,46 @@ fn send_request(
                     return Err(HttpError::ResponseTooLarge(MAX_RESPONSE_BYTES));
                 }
                 raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos);
+                    if let Ok(head) = std::str::from_utf8(&raw[..pos]) {
+                        for line in head.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length")
+                                    && let Ok(len) = v.trim().parse::<usize>()
+                                {
+                                    expected_total = Some(pos + 4 + len);
+                                } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                                    && v.to_ascii_lowercase().contains("chunked")
+                                {
+                                    is_chunked = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(total) = expected_total
+                    && raw.len() >= total
+                {
+                    break;
+                }
+                if is_chunked
+                    && let Some(pos) = header_end
+                    && raw[pos + 4..].ends_with(b"0\r\n\r\n")
+                {
+                    break;
+                }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err)
+                if err.kind() == io::ErrorKind::ConnectionReset
+                    && header_end.is_some()
+                    && expected_total.is_none_or(|t| raw.len() >= t) =>
+            {
+                break;
+            }
             Err(err) => return Err(HttpError::Io(err)),
         }
     }

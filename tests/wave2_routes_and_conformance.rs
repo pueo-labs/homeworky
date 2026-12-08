@@ -79,6 +79,8 @@ fn start_mock_openai_server(
                 body.len()
             );
             let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
         received
     });

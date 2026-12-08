@@ -17,6 +17,7 @@ pub mod retention;
 pub mod retonr;
 pub mod routes;
 pub mod schema;
+pub mod sources;
 
 /// One step of the pipeline, in execution order.
 ///
