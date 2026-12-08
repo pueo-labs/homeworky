@@ -14,6 +14,7 @@ pub mod json;
 pub mod paths;
 pub mod planner;
 pub mod profile;
+pub mod qa;
 pub mod retention;
 pub mod retonr;
 pub mod routes;
