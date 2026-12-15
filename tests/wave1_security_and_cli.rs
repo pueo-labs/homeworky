@@ -226,6 +226,7 @@ fn cli_handles_help_version_profiles_and_error_branches() {
             locale: "en-GB".into(),
             culture: "UK".into(),
             course: None,
+            ..Profile::default()
         })
         .expect("save senior");
     let (code, out, _) = run_cli(
@@ -288,6 +289,7 @@ fn cli_intake_with_attachments_links_and_answer() {
             locale: "en-US".into(),
             culture: "US".into(),
             course: None,
+            ..Profile::default()
         })
         .expect("save doc");
 

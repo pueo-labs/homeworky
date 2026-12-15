@@ -212,6 +212,7 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Civics 10".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data)
         .save(&profile)

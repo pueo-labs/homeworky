@@ -948,9 +948,12 @@ pub fn filter_citations_to_known_sources<S: std::hash::BuildHasher>(
     (cleaned, verified, stripped)
 }
 
-/// Builds profile-pitched level, language, and culture guidance for writing stages.
+/// Builds profile-pitched level, language, culture, style guide, and learner-context guidance
+/// for writing stages.
 #[must_use]
 pub fn profile_pitch_instructions(profile: &ProfileBind, mode: Option<OutputMode>) -> String {
+    use std::fmt::Write as _;
+
     let level_guide = match profile.effective_level() {
         EducationLevel::Grade(0..=3) => {
             "Pitch for early elementary (grades 1-3): warm, concrete, 8-12 word sentences, everyday examples."
@@ -980,10 +983,32 @@ pub fn profile_pitch_instructions(profile: &ProfileBind, mode: Option<OutputMode
         }
         Some(OutputMode::Compose) | None => "Output format: well-structured prose paragraphs.",
     };
-    format!(
+    let mut out = format!(
         "{level_guide} Write natively in language '{}' (locale '{}', culture '{}'). {mode_note}",
         profile.language, profile.locale, profile.culture
-    )
+    );
+    if let Some(guide) = profile.style_guide.as_deref()
+        && !guide.trim().is_empty()
+    {
+        let _ = write!(
+            out,
+            " Default style guide preference (when assignment is silent): {guide}."
+        );
+    }
+    if let Some(prefs) = profile.writing_preferences.as_deref()
+        && !prefs.trim().is_empty()
+    {
+        let _ = write!(out, " Writing preferences: {prefs}.");
+    }
+    if let Some(about) = profile.about_me.as_deref()
+        && !about.trim().is_empty()
+    {
+        let _ = write!(
+            out,
+            " Background context for relevant examples and framing (do not repeat personal details verbatim in the deliverable): {about}."
+        );
+    }
+    out
 }
 
 fn build_brief_source_list(sources: &[SourceRecord]) -> String {

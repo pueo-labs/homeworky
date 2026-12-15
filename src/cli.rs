@@ -24,12 +24,12 @@ use crate::retention::{
     resolve_local_url, set_job_pinned,
 };
 use crate::routes::{
-    LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes, format_inventory_text,
-    is_valid_opt_in_route, policy_notice_for,
+    LocalOpenAiAdapter, RouteAdapter, SystemProbeEnv, detect_routes, find_in_path,
+    format_inventory_text, is_valid_opt_in_route, policy_notice_for, resolve_route_adapter,
 };
 use crate::schema::{QuestionsFile, Requirements};
 use crate::sources::{
-    AuthorizedTranscript, ProvidedReading, ResearchRequest, read_source_records,
+    AuthorizedTranscript, NemaloCli, ProvidedReading, ResearchRequest, read_source_records,
     refuse_video_scrape, run_research_stage,
 };
 
@@ -195,6 +195,15 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
                     if let Some(course) = &p.course {
                         let _ = writeln!(stdout, "course: {course}");
                     }
+                    if let Some(style_guide) = &p.style_guide {
+                        let _ = writeln!(stdout, "style_guide: {style_guide}");
+                    }
+                    if let Some(prefs) = &p.writing_preferences {
+                        let _ = writeln!(stdout, "writing_preferences: {prefs}");
+                    }
+                    if let Some(about) = &p.about_me {
+                        let _ = writeln!(stdout, "about_me: {about}");
+                    }
                     let _ = writeln!(stdout, "dynamic_date: {}", p.format_date(today, None));
                     0
                 }
@@ -223,6 +232,50 @@ fn check_no_control_chars(flag: &str, val: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn apply_profile_set_flag(
+    flag: &str,
+    val: &str,
+    profile: &mut Profile,
+    name_set: &mut bool,
+    level_set: &mut bool,
+) -> Result<(), String> {
+    match flag {
+        "--name" | "--language" | "--locale" | "--culture" | "--course" | "--style-guide" => {
+            check_no_control_chars(flag, val)?;
+            match flag {
+                "--name" => {
+                    val.clone_into(&mut profile.name);
+                    *name_set = true;
+                }
+                "--language" => val.clone_into(&mut profile.language),
+                "--locale" => val.clone_into(&mut profile.locale),
+                "--culture" => val.clone_into(&mut profile.culture),
+                "--style-guide" => {
+                    profile.style_guide = (!val.trim().is_empty()).then(|| val.to_owned());
+                }
+                _ => {
+                    profile.course = (!val.trim().is_empty()).then(|| val.to_owned());
+                }
+            }
+        }
+        "--about" | "--writing-prefs" => {
+            let clean = crate::profile::sanitize_profile_note(val);
+            let opt = (!clean.is_empty()).then_some(clean);
+            if flag == "--about" {
+                profile.about_me = opt;
+            } else {
+                profile.writing_preferences = opt;
+            }
+        }
+        "--level" => {
+            profile.level = EducationLevel::parse(val).map_err(|e| e.to_string())?;
+            *level_set = true;
+        }
+        other => return Err(format!("unknown flag '{other}'")),
+    }
+    Ok(())
+}
+
 fn run_profile_set<W: Write, E: Write>(
     store: &ProfileStore,
     args: &[String],
@@ -232,24 +285,19 @@ fn run_profile_set<W: Write, E: Write>(
     let Some(id) = args.first() else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky profile set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>]"
+            "usage: homeworky profile set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] [--style-guide <guide>] [--writing-prefs <prefs>] [--about <bio>]"
         );
         return 2;
     };
 
     let existing = store.load(id).ok();
-    let mut name = existing.as_ref().map(|p| p.name.clone());
-    let mut level = existing.as_ref().map(|p| p.level.clone());
-    let mut language = existing
-        .as_ref()
-        .map_or_else(|| "en".to_owned(), |p| p.language.clone());
-    let mut locale = existing
-        .as_ref()
-        .map_or_else(|| "en-US".to_owned(), |p| p.locale.clone());
-    let mut culture = existing
-        .as_ref()
-        .map_or_else(|| "US".to_owned(), |p| p.culture.clone());
-    let mut course = existing.and_then(|p| p.course);
+    let mut name_set = existing.is_some();
+    let mut level_set = existing.is_some();
+    let mut profile = existing.unwrap_or_else(|| Profile {
+        id: id.clone(),
+        ..Profile::default()
+    });
+    profile.id.clone_from(id);
 
     let mut idx = 1;
     while idx < args.len() {
@@ -258,59 +306,23 @@ fn run_profile_set<W: Write, E: Write>(
             let _ = writeln!(stderr, "error: missing value for {flag}");
             return 2;
         };
-        match flag {
-            "--name" | "--language" | "--locale" | "--culture" | "--course" => {
-                if let Err(msg) = check_no_control_chars(flag, val) {
-                    let _ = writeln!(stderr, "error: {msg}");
-                    return 2;
-                }
-                match flag {
-                    "--name" => name = Some(val.clone()),
-                    "--language" => language.clone_from(val),
-                    "--locale" => locale.clone_from(val),
-                    "--culture" => culture.clone_from(val),
-                    _ => {
-                        course = if val.trim().is_empty() {
-                            None
-                        } else {
-                            Some(val.clone())
-                        };
-                    }
-                }
-            }
-            "--level" => match EducationLevel::parse(val) {
-                Ok(lvl) => level = Some(lvl),
-                Err(err) => {
-                    let _ = writeln!(stderr, "error: {err}");
-                    return 2;
-                }
-            },
-            other => {
-                let _ = writeln!(stderr, "error: unknown flag '{other}'");
-                return 2;
-            }
+        if let Err(msg) =
+            apply_profile_set_flag(flag, val, &mut profile, &mut name_set, &mut level_set)
+        {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
         }
         idx += 2;
     }
 
-    let Some(name) = name else {
+    if !name_set {
         let _ = writeln!(stderr, "error: --name is required when creating a profile");
         return 2;
-    };
-    let Some(level) = level else {
+    }
+    if !level_set {
         let _ = writeln!(stderr, "error: --level is required when creating a profile");
         return 2;
-    };
-
-    let profile = Profile {
-        id: id.clone(),
-        name,
-        level,
-        language,
-        locale,
-        culture,
-        course,
-    };
+    }
 
     match store.save(&profile) {
         Ok(path) => {
@@ -960,7 +972,10 @@ struct ParsedResearchArgs {
     readings: Vec<ProvidedReading>,
     transcripts: Vec<AuthorizedTranscript>,
     local_url: Option<String>,
+    route_id: String,
     model: Option<String>,
+    nemalo_root: Option<PathBuf>,
+    nemalo_queries: Vec<String>,
 }
 
 fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, String)> {
@@ -968,48 +983,17 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let mut readings = Vec::new();
     let mut transcripts = Vec::new();
     let mut local_url: Option<String> = None;
+    let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
+    let mut nemalo_root: Option<PathBuf> = None;
+    let mut nemalo_queries = Vec::new();
     let mut idx = 0;
 
     while idx < args.len() {
         match args[idx].as_str() {
-            "--job" => {
-                let Some(val) = args.get(idx + 1) else {
-                    return Err((2, "missing value for --job".into()));
-                };
-                job_id = Some(val.clone());
-                idx += 2;
-            }
-            "--reading" => {
-                let Some(p) = args.get(idx + 1) else {
-                    return Err((2, "missing path for --reading".into()));
-                };
-                let path = PathBuf::from(p);
-                let title = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Reading")
-                    .to_owned();
-                readings.push(ProvidedReading { title, path });
-                idx += 2;
-            }
             "--transcript" => {
-                let Some(p) = args.get(idx + 1) else {
-                    return Err((2, "missing path for --transcript".into()));
-                };
-                let url = args
-                    .get(idx + 2)
-                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-                    .cloned()
-                    .unwrap_or_else(|| "user-supplied".to_owned());
-                let step = if url == "user-supplied" { 2 } else { 3 };
-                let text = read_bounded_text_file(Path::new(p), MAX_TEXT_FILE_BYTES)
-                    .map_err(|err| (1, format!("failed to read transcript '{p}': {err}")))?;
-                transcripts.push(AuthorizedTranscript {
-                    title: p.clone(),
-                    lesson_url: url,
-                    text,
-                });
+                let (tr, step) = parse_transcript_arg(args, idx)?;
+                transcripts.push(tr);
                 idx += step;
             }
             "--scrape-url" => {
@@ -1019,18 +1003,28 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
                     .map_or_else(|| "scraping refused".into(), |e| e.to_string());
                 return Err((2, msg));
             }
-            "--local-url" => {
+            flag @ ("--job" | "--reading" | "--local-url" | "--route" | "--model"
+            | "--nemalo-root" | "--nemalo-query") => {
                 let Some(val) = args.get(idx + 1) else {
-                    return Err((2, "missing value for --local-url".into()));
+                    return Err((2, format!("missing value for {flag}")));
                 };
-                local_url = Some(val.clone());
-                idx += 2;
-            }
-            "--model" => {
-                let Some(val) = args.get(idx + 1) else {
-                    return Err((2, "missing value for --model".into()));
-                };
-                model = Some(val.clone());
+                match flag {
+                    "--job" => job_id = Some(val.clone()),
+                    "--reading" => {
+                        let path = PathBuf::from(val);
+                        let title = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Reading")
+                            .to_owned();
+                        readings.push(ProvidedReading { title, path });
+                    }
+                    "--local-url" => local_url = Some(val.clone()),
+                    "--route" => route_id.clone_from(val),
+                    "--model" => model = Some(val.clone()),
+                    "--nemalo-root" => nemalo_root = Some(PathBuf::from(val)),
+                    _ => nemalo_queries.push(val.clone()),
+                }
                 idx += 2;
             }
             other => return Err((2, format!("unknown flag '{other}'"))),
@@ -1040,7 +1034,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let job_id = job_id.ok_or_else(|| {
         (
             2,
-            "usage: homeworky research --job <id> [--reading <path>...] [--transcript <path> [lesson-url]] [--local-url <url>] [--model <model>]"
+            "usage: homeworky research --job <id> [--reading <path>...] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]"
                 .into(),
         )
     })?;
@@ -1050,8 +1044,36 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
         readings,
         transcripts,
         local_url,
+        route_id,
         model,
+        nemalo_root,
+        nemalo_queries,
     })
+}
+
+fn parse_transcript_arg(
+    args: &[String],
+    idx: usize,
+) -> Result<(AuthorizedTranscript, usize), (u8, String)> {
+    let Some(p) = args.get(idx + 1) else {
+        return Err((2, "missing path for --transcript".into()));
+    };
+    let url = args
+        .get(idx + 2)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .cloned()
+        .unwrap_or_else(|| "user-supplied".to_owned());
+    let step = if url == "user-supplied" { 2 } else { 3 };
+    let text = read_bounded_text_file(Path::new(p), MAX_TEXT_FILE_BYTES)
+        .map_err(|err| (1, format!("failed to read transcript '{p}': {err}")))?;
+    Ok((
+        AuthorizedTranscript {
+            title: p.clone(),
+            lesson_url: url,
+            text,
+        },
+        step,
+    ))
 }
 
 fn run_research_cmd<W: Write, E: Write>(
@@ -1097,8 +1119,12 @@ fn run_research_cmd<W: Write, E: Write>(
         }
     };
     let adapter_opt = if let Some(m) = parsed.model {
-        let ep = resolve_local_url(parsed.local_url.as_deref(), &config);
-        match LocalOpenAiAdapter::from_url(&ep, Duration::from_secs(60)) {
+        match resolve_route_adapter(
+            &parsed.route_id,
+            &config,
+            parsed.local_url.as_deref(),
+            Duration::from_secs(60),
+        ) {
             Ok(a) => Some((a, m)),
             Err(err) => {
                 let _ = writeln!(stderr, "error: {err}");
@@ -1109,10 +1135,25 @@ fn run_research_cmd<W: Write, E: Write>(
         None
     };
 
+    let nemalo_cli = if let Some(root) = parsed.nemalo_root {
+        let Some(bin) = find_in_path("nemalo") else {
+            let _ = writeln!(stderr, "error: 'nemalo' binary not found on PATH");
+            return 1;
+        };
+        Some(NemaloCli::new(bin, root))
+    } else {
+        None
+    };
+
     let mut routes: Vec<(&dyn RouteAdapter, String)> = Vec::new();
     if let Some((ref a, ref m)) = adapter_opt {
-        routes.push((a, m.clone()));
+        routes.push((a.as_ref(), m.clone()));
     }
+
+    let nemalo_enabled = nemalo_cli.is_some();
+    let nemalo_ref = nemalo_cli
+        .as_ref()
+        .map(|n| n as &dyn crate::sources::NemaloBackend);
 
     match run_research_stage(
         &layout,
@@ -1121,9 +1162,9 @@ fn run_research_cmd<W: Write, E: Write>(
         &ResearchRequest {
             readings: parsed.readings,
             transcripts: parsed.transcripts,
-            nemalo_queries: Vec::new(),
-            nemalo_enabled: false,
-            nemalo: None,
+            nemalo_queries: parsed.nemalo_queries,
+            nemalo_enabled,
+            nemalo: nemalo_ref,
             routes,
         },
     ) {
@@ -1148,6 +1189,8 @@ fn run_research_cmd<W: Write, E: Write>(
 struct ParsedPipelineArgs {
     job_id: String,
     local_url: Option<String>,
+    route_id: String,
+    judge_route_id: Option<String>,
     model: String,
     judge_model: Option<String>,
     versions: usize,
@@ -1160,6 +1203,8 @@ struct ParsedPipelineArgs {
 fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     let mut job_id: Option<String> = None;
     let mut local_url: Option<String> = None;
+    let mut route_id = "local-openai".to_owned();
+    let mut judge_route_id: Option<String> = None;
     let mut model: Option<String> = None;
     let mut judge_model: Option<String> = None;
     let mut versions = 1usize;
@@ -1175,14 +1220,16 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                 export_docx = true;
                 idx += 1;
             }
-            flag @ ("--job" | "--local-url" | "--model" | "--judge-model" | "--versions"
-            | "--max-loops" | "--retonr" | "--tone") => {
+            flag @ ("--job" | "--local-url" | "--route" | "--judge-route" | "--model"
+            | "--judge-model" | "--versions" | "--max-loops" | "--retonr" | "--tone") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
                 match flag {
                     "--job" => job_id = Some(val.clone()),
                     "--local-url" => local_url = Some(val.clone()),
+                    "--route" => route_id.clone_from(val),
+                    "--judge-route" => judge_route_id = Some(val.clone()),
                     "--model" => model = Some(val.clone()),
                     "--judge-model" => judge_model = Some(val.clone()),
                     "--versions" => {
@@ -1213,13 +1260,15 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky run <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
+        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
     })?;
     let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
 
     Ok(ParsedPipelineArgs {
         job_id,
         local_url,
+        route_id,
+        judge_route_id,
         model,
         judge_model,
         versions,
@@ -1258,18 +1307,40 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
-    let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
+    let writer_adapter = match resolve_route_adapter(
+        &parsed.route_id,
+        &config,
+        parsed.local_url.as_deref(),
+        Duration::from_secs(120),
+    ) {
         Ok(a) => a,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             return 1;
         }
     };
+    let judge_adapter = match parsed.judge_route_id.as_deref() {
+        Some(jroute) => match resolve_route_adapter(
+            jroute,
+            &config,
+            parsed.local_url.as_deref(),
+            Duration::from_secs(120),
+        ) {
+            Ok(a) => Some(a),
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let judge_ref: &dyn RouteAdapter = judge_adapter
+        .as_deref()
+        .unwrap_or_else(|| writer_adapter.as_ref());
     let judge_model = parsed.judge_model.unwrap_or_else(|| parsed.model.clone());
     let opts = PipelineRunOptions {
-        writer: (&adapter, parsed.model),
-        judge: (&adapter, judge_model),
+        writer: (writer_adapter.as_ref(), parsed.model),
+        judge: (judge_ref, judge_model),
         versions: parsed.versions,
         max_loops: parsed.max_loops,
         voice: VoiceOptions {
@@ -1315,6 +1386,7 @@ struct ParsedRetuneArgs {
     job_id: String,
     feedback: String,
     local_url: Option<String>,
+    route_id: String,
     model: Option<String>,
     tone: FunTone,
 }
@@ -1323,18 +1395,20 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     let mut job_id: Option<String> = None;
     let mut feedback: Option<String> = None;
     let mut local_url: Option<String> = None;
+    let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
     let mut tone = FunTone::Chill;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            flag @ ("--feedback" | "--local-url" | "--model" | "--tone") => {
+            flag @ ("--feedback" | "--local-url" | "--route" | "--model" | "--tone") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
                 match flag {
                     "--feedback" => feedback = Some(val.clone()),
                     "--local-url" => local_url = Some(val.clone()),
+                    "--route" => route_id.clone_from(val),
                     "--model" => model = Some(val.clone()),
                     "--tone" => tone = FunTone::parse(val)?,
                     _ => {}
@@ -1350,7 +1424,7 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     }
     let (Some(job_id), Some(feedback)) = (job_id, feedback) else {
         return Err(
-            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <tone>]"
+            "usage: homeworky retune <job-id> --feedback <text> [--route <id>] [--model <model>] [--local-url <url>] [--tone <tone>]"
                 .into(),
         );
     };
@@ -1358,6 +1432,7 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
         job_id,
         feedback,
         local_url,
+        route_id,
         model,
         tone,
     })
@@ -1390,9 +1465,13 @@ fn run_retune_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let resolved_url = resolve_local_url(parsed.local_url.as_deref(), &config);
     let adapter_opt = if let Some(ref m) = parsed.model {
-        match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(120)) {
+        match resolve_route_adapter(
+            &parsed.route_id,
+            &config,
+            parsed.local_url.as_deref(),
+            Duration::from_secs(120),
+        ) {
             Ok(a) => Some((a, m.as_str())),
             Err(err) => {
                 let _ = writeln!(stderr, "error: {err}");
@@ -1402,9 +1481,7 @@ fn run_retune_cmd<W: Write, E: Write>(
     } else {
         None
     };
-    let writer = adapter_opt
-        .as_ref()
-        .map(|(a, m)| (a as &dyn RouteAdapter, *m));
+    let writer = adapter_opt.as_ref().map(|(a, m)| (a.as_ref(), *m));
     let voice = VoiceOptions {
         retonr_binary: None,
         export_docx: false,

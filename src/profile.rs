@@ -142,11 +142,19 @@ fn parse_ordinal_grade(lower: &str) -> Option<u8> {
     }
 }
 
+/// Maximum characters kept for freeform profile personalization fields (`about_me`,
+/// `writing_preferences`).
+pub const MAX_PROFILE_NOTE_CHARS: usize = 2_000;
+
 /// A local, private user profile stored under `<data-dir>/profiles/<id>.json`.
 ///
 /// The profile deliberately does not store a calendar date: dates are generated dynamically
 /// at output time in the profile's locale (or the assignment's date format), unless a job
 /// supplies an explicit date override.
+///
+/// Optional personalization fields (`about_me`, `style_guide`, `writing_preferences`) help
+/// pitch examples, framing, and formatting defaults to the learner without turning homeworky
+/// into a voice-cloning style corpus (which remains owned by `retonr`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     /// Validated profile identifier (filename stem).
@@ -163,15 +171,41 @@ pub struct Profile {
     pub culture: String,
     /// Optional course or subject context.
     pub course: Option<String>,
+    /// Optional learner bio and context ("a bit about you": background, interests, goals)
+    /// used to personalize framing and examples; never copied verbatim into `output/`.
+    pub about_me: Option<String>,
+    /// Optional default citation or formatting style guide (for example `"APA"`, `"MLA"`,
+    /// `"Chicago"`, `"IEEE"`). Explicit assignment rules always take precedence.
+    pub style_guide: Option<String>,
+    /// Optional concise writing and clarity preferences (for example `"active voice, concise
+    /// paragraphs, concrete examples"`). Voice-matching corpora remain in `retonr`.
+    pub writing_preferences: Option<String>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            id: "me".into(),
+            name: String::new(),
+            level: EducationLevel::Grade(10),
+            language: "en".into(),
+            locale: "en-US".into(),
+            culture: "US".into(),
+            course: None,
+            about_me: None,
+            style_guide: None,
+            writing_preferences: None,
+        }
+    }
 }
 
 impl Profile {
     /// Serializes this profile to a [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let course_val = match &self.course {
-            Some(c) => JsonValue::string(c),
-            None => JsonValue::Null,
+        let opt_str = |s: &Option<String>| match s {
+            Some(v) if !v.trim().is_empty() => JsonValue::string(v),
+            _ => JsonValue::Null,
         };
         JsonValue::Object(vec![
             (
@@ -184,7 +218,13 @@ impl Profile {
             ("language".into(), JsonValue::string(&self.language)),
             ("locale".into(), JsonValue::string(&self.locale)),
             ("culture".into(), JsonValue::string(&self.culture)),
-            ("course".into(), course_val),
+            ("course".into(), opt_str(&self.course)),
+            ("about_me".into(), opt_str(&self.about_me)),
+            ("style_guide".into(), opt_str(&self.style_guide)),
+            (
+                "writing_preferences".into(),
+                opt_str(&self.writing_preferences),
+            ),
         ])
     }
 
@@ -210,11 +250,10 @@ impl Profile {
         let language = req_str(&val, "language")?;
         let locale = req_str(&val, "locale")?;
         let culture = req_str(&val, "culture")?;
-        let course = match val.get("course") {
-            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.clone()),
-            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
-            Some(_) => return Err(ProfileError::InvalidField("course")),
-        };
+        let course = opt_profile_str(&val, "course")?;
+        let about_me = opt_profile_str(&val, "about_me")?;
+        let style_guide = opt_profile_str(&val, "style_guide")?;
+        let writing_preferences = opt_profile_str(&val, "writing_preferences")?;
         Ok(Self {
             id,
             name,
@@ -223,6 +262,9 @@ impl Profile {
             locale,
             culture,
             course,
+            about_me,
+            style_guide,
+            writing_preferences,
         })
     }
 
@@ -262,6 +304,21 @@ impl Profile {
                     .map(sanitize_header_field)
                     .filter(|s| !s.is_empty())
             });
+        let about_me = self
+            .about_me
+            .as_deref()
+            .map(sanitize_profile_note)
+            .filter(|s| !s.is_empty());
+        let style_guide = self
+            .style_guide
+            .as_deref()
+            .map(sanitize_header_field)
+            .filter(|s| !s.is_empty());
+        let writing_preferences = self
+            .writing_preferences
+            .as_deref()
+            .map(sanitize_profile_note)
+            .filter(|s| !s.is_empty());
         ProfileBind {
             schema_version: PROFILE_SCHEMA_VERSION,
             profile_id: self.id.clone(),
@@ -274,8 +331,36 @@ impl Profile {
             locale: sanitize_header_field(&self.locale),
             culture: sanitize_header_field(&self.culture),
             course,
+            about_me,
+            style_guide,
+            writing_preferences,
         }
     }
+}
+
+fn opt_profile_str(val: &JsonValue, field: &'static str) -> Result<Option<String>, ProfileError> {
+    match val.get(field) {
+        Some(JsonValue::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+        None | Some(JsonValue::Null | JsonValue::String(_)) => Ok(None),
+        Some(_) => Err(ProfileError::InvalidField(field)),
+    }
+}
+
+/// Sanitizes freeform profile guidance (`about_me`, `writing_preferences`), stripping control
+/// characters, collapsing excess whitespace, and enforcing [`MAX_PROFILE_NOTE_CHARS`].
+#[must_use]
+pub fn sanitize_profile_note(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_PROFILE_NOTE_CHARS)
+        .collect()
 }
 
 /// Collapses control characters (including newlines, tabs, and ANSI escapes) so single-line
@@ -347,6 +432,12 @@ pub struct ProfileBind {
     pub culture: String,
     /// Optional course/subject context.
     pub course: Option<String>,
+    /// Optional learner bio/context for personalized framing (never copied into `output/`).
+    pub about_me: Option<String>,
+    /// Optional default citation/style guide preference (assignment rubric takes precedence).
+    pub style_guide: Option<String>,
+    /// Optional concise writing preferences for drafting stages.
+    pub writing_preferences: Option<String>,
 }
 
 impl ProfileBind {
@@ -363,9 +454,9 @@ impl ProfileBind {
             Some(lvl) => JsonValue::string(lvl.as_canonical()),
             None => JsonValue::Null,
         };
-        let course_val = match &self.course {
-            Some(c) => JsonValue::string(c),
-            None => JsonValue::Null,
+        let opt_str = |s: &Option<String>| match s {
+            Some(v) if !v.trim().is_empty() => JsonValue::string(v),
+            _ => JsonValue::Null,
         };
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
@@ -384,7 +475,13 @@ impl ProfileBind {
             ("language".into(), JsonValue::string(&self.language)),
             ("locale".into(), JsonValue::string(&self.locale)),
             ("culture".into(), JsonValue::string(&self.culture)),
-            ("course".into(), course_val),
+            ("course".into(), opt_str(&self.course)),
+            ("about_me".into(), opt_str(&self.about_me)),
+            ("style_guide".into(), opt_str(&self.style_guide)),
+            (
+                "writing_preferences".into(),
+                opt_str(&self.writing_preferences),
+            ),
         ])
     }
 
@@ -415,11 +512,10 @@ impl ProfileBind {
         let language = req_str(&val, "language")?;
         let locale = req_str(&val, "locale")?;
         let culture = req_str(&val, "culture")?;
-        let course = match val.get("course") {
-            None | Some(JsonValue::Null) => None,
-            Some(JsonValue::String(s)) => Some(s.clone()),
-            Some(_) => return Err(ProfileError::InvalidField("course")),
-        };
+        let course = opt_profile_str(&val, "course")?;
+        let about_me = opt_profile_str(&val, "about_me")?;
+        let style_guide = opt_profile_str(&val, "style_guide")?;
+        let writing_preferences = opt_profile_str(&val, "writing_preferences")?;
         Ok(Self {
             schema_version,
             profile_id,
@@ -432,6 +528,9 @@ impl ProfileBind {
             locale,
             culture,
             course,
+            about_me,
+            style_guide,
+            writing_preferences,
         })
     }
 
@@ -949,6 +1048,9 @@ mod tests {
             locale: "en-US".into(),
             culture: "US".into(),
             course: Some("World History".into()),
+            about_me: Some("High school debater interested in environmental policy.".into()),
+            style_guide: Some("APA".into()),
+            writing_preferences: Some("Direct thesis statements, active voice.".into()),
         };
         store.save(&profile).expect("save profile");
         let loaded = store.load("alex").expect("load profile");

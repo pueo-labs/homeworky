@@ -14,6 +14,9 @@ The agent is expected to understand both the assignment and this profile, and to
 | Language | The language of the deliverable, unless the assignment itself is in a different language, in which case the assignment wins and the difference is recorded. |
 | Locale and culture | Date, number, and name conventions, formality, and other cultural defaults. homeworky does not assume English or a US format. |
 | Course or subject | Optional context: the course, subject, or program the work sits in. A job may narrow or override it. |
+| Style guide preference | Optional default citation or formatting guide (such as `APA`, `MLA`, `Chicago`, or `IEEE`) used when an assignment is silent. Explicit assignment rules always take precedence. |
+| Writing preferences | Optional concise preferences (such as active voice, direct sentences, or spelling conventions) applied across drafting stages. Full writing-style corpora remain in `retonr`. |
+| About you | Optional personal context (background, interests, goals) that helps pitch examples and framing to the learner. Stored locally and never written verbatim into `output/`. |
 
 Profiles live under the data directory, not in a job's working folder, and they are never auto-deleted. They are not uploaded by homeworky. When a job runs, only the fields that job needs may be sent to a route the user enabled, and the receipt records that.
 

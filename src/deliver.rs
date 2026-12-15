@@ -781,6 +781,17 @@ pub struct PipelineRunOptions<'a> {
     pub resume: bool,
 }
 
+/// Live stage progress event emitted during [`run_full_pipeline_with_progress`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageProgress {
+    /// 1-based pipeline stage number (`2..=9`).
+    pub stage_number: usize,
+    /// Canonical lowercase stage name (`"research"` through `"voice"`).
+    pub stage_name: &'static str,
+    /// Short human-readable status message.
+    pub detail: String,
+}
+
 /// Complete result of running Stages 2..=9 for a job.
 #[derive(Clone, Debug)]
 pub struct PipelineRunResult {
@@ -830,16 +841,25 @@ fn map_source_error(err: SourceError) -> DraftError {
     }
 }
 
-fn run_early_stages(
+fn run_early_stages<F>(
     layout: &JobLayout,
     reqs: &Requirements,
     profile: &ProfileBind,
     options: &PipelineRunOptions<'_>,
-) -> Result<Vec<&'static str>, DraftError> {
+    progress: &mut F,
+) -> Result<Vec<&'static str>, DraftError>
+where
+    F: FnMut(StageProgress),
+{
     let mut skipped = Vec::new();
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
 
+    progress(StageProgress {
+        stage_number: 2,
+        stage_name: "research",
+        detail: "Gathering sources and research notes".into(),
+    });
     if options.resume && file_non_empty(&layout.sources_path()) {
         skipped.push("research");
     } else if let Err(err) = run_research_stage(
@@ -858,6 +878,11 @@ fn run_early_stages(
         return Err(handle_stage_error(layout, map_source_error(err)));
     }
 
+    progress(StageProgress {
+        stage_number: 3,
+        stage_name: "outline",
+        detail: "Planning structure from multiple perspectives".into(),
+    });
     if options.resume
         && file_non_empty(&layout.outline_path())
         && file_non_empty(&layout.outline_check_path())
@@ -869,6 +894,11 @@ fn run_early_stages(
         return Err(handle_stage_error(layout, err));
     }
 
+    progress(StageProgress {
+        stage_number: 4,
+        stage_name: "build",
+        detail: "Drafting sections pitched to profile".into(),
+    });
     let full_draft_path = layout.draft_dir().join("full-draft.md");
     if options.resume && file_non_empty(&full_draft_path) {
         skipped.push("build");
@@ -906,6 +936,23 @@ pub fn run_full_pipeline(
     layout: &JobLayout,
     options: &PipelineRunOptions<'_>,
 ) -> Result<PipelineRunResult, DraftError> {
+    run_full_pipeline_with_progress(data_dir, layout, options, |_| {})
+}
+
+/// Runs Stages 2..=9 end-to-end while emitting [`StageProgress`] updates before each stage.
+///
+/// # Errors
+///
+/// Returns [`DraftError`] on refusal, route error, or I/O error.
+pub fn run_full_pipeline_with_progress<F>(
+    data_dir: &DataDir,
+    layout: &JobLayout,
+    options: &PipelineRunOptions<'_>,
+    mut progress: F,
+) -> Result<PipelineRunResult, DraftError>
+where
+    F: FnMut(StageProgress),
+{
     let reqs = Requirements::read_from_file(&layout.requirements_path())
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
     let profile = ProfileBind::read_from_job(layout)
@@ -914,10 +961,15 @@ pub fn run_full_pipeline(
     check_prior_terminal_refusal(layout)?;
     ensure_plan_written(data_dir, layout, &reqs)?;
 
-    let mut skipped = run_early_stages(layout, &reqs, &profile, options)?;
+    let mut skipped = run_early_stages(layout, &reqs, &profile, options, &mut progress)?;
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
 
+    progress(StageProgress {
+        stage_number: 5,
+        stage_name: "refine",
+        detail: "Reading full draft for flow and gaps".into(),
+    });
     // Stage 5: Refine (skip LLM call on resume when notes/readthrough.md already exists)
     let refine_gaps =
         if options.resume && file_non_empty(&layout.notes_dir().join("readthrough.md")) {
@@ -935,6 +987,11 @@ pub fn run_full_pipeline(
             }
         };
 
+    progress(StageProgress {
+        stage_number: 6,
+        stage_name: "loop",
+        detail: "Closing targeted gaps within budget".into(),
+    });
     // Stage 6: Loop
     let loop_res = match run_loop_stage(
         layout,
@@ -949,17 +1006,32 @@ pub fn run_full_pipeline(
         Err(err) => return Err(handle_stage_error(layout, err)),
     };
 
+    progress(StageProgress {
+        stage_number: 7,
+        stage_name: "qa",
+        detail: "Checking citations, rubric, and formatting".into(),
+    });
     // Stage 7: QA
     let qa_report = match run_qa_stage(layout, &reqs, &profile, judge_adapter, judge_model, true) {
         Ok(r) => r,
         Err(err) => return Err(handle_stage_error(layout, err)),
     };
 
+    progress(StageProgress {
+        stage_number: 8,
+        stage_name: "polish",
+        detail: "Polishing wording under diff guard".into(),
+    });
     // Stage 8: Polish (guarded by deterministic diff guard)
     if let Err(err) = run_polish_stage(layout, &profile, writer_adapter, writer_model) {
         return Err(handle_stage_error(layout, err));
     }
 
+    progress(StageProgress {
+        stage_number: 9,
+        stage_name: "voice",
+        detail: "Writing deliverable, study guide, and handoff".into(),
+    });
     // Stage 9: Voice + Deliver (deliverable FIRST, then study-guide.md + handoff.md)
     let delivery = run_voice_and_deliver_with_gaps(
         layout,

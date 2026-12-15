@@ -67,6 +67,7 @@ fn parser_fuzz_stress_never_panics_on_adversarial_inputs() {
         locale: "en-US".into(),
         culture: "US".into(),
         course: None,
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 
@@ -139,6 +140,7 @@ fn prune_apply_deletes_only_old_unpinned_work_and_protects_output_and_profiles()
         locale: "en-US".into(),
         culture: "US".into(),
         course: None,
+        ..Profile::default()
     };
     ProfileStore::new(&data)
         .save(&profile)
@@ -251,6 +253,7 @@ fn crash_resume_continues_cleanly_after_interrupted_stage() {
         locale: "en-US".into(),
         culture: "US".into(),
         course: None,
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 

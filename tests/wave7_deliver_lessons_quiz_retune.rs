@@ -104,6 +104,7 @@ fn setup_profile(
         locale: locale.into(),
         culture: "US".into(),
         course: Some("Environmental Science 201".into()),
+        ..Profile::default()
     };
     ProfileStore::new(data)
         .save(&profile)

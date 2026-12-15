@@ -406,6 +406,7 @@ fn generate_eval_pair<'a>(
         locale: fix.locale.to_owned(),
         culture: fix.culture.to_owned(),
         course: None,
+        ..Profile::default()
     };
     store.save(&profile).map_err(|e| EvalError(e.to_string()))?;
 

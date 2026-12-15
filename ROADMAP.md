@@ -121,12 +121,12 @@ Exit: Met (`tests/wave10_hardening_fuzz_and_prune.rs`, `tests/security_and_bug_r
 
 Exit: Met (`tests/wave11_correctness_and_boundaries.rs`, green CI on `main`).
 
-## Wave 12: Rich personal profiles and live multi-route execution (next)
+## Wave 12: Rich personal profiles and live multi-route execution (complete)
 
-- Expand local `Profile` and `ProfileBind` (`src/profile.rs`, `src/cli.rs`, Stages 2-8) with backward-compatible optional personal context (`about_me`), default citation/style guide preference (`style_guide`), and personal writing preferences (`writing_preferences`), while keeping voice-corpus copy-editing and hidden-mark handling cleanly delegated to `retonr` and never leaking full profile fields into `output/`.
-- Wire opt-in CLI harness routes (`codex`, `claude`, `gemini`, `grok`), optional local `nemalo` library lookups, and live stage-by-stage progress callbacks into `run_full_pipeline` so both the CLI and native desktop app can execute and track all nine stages without silent fallback.
+- Expanded local `Profile` and `ProfileBind` (`src/profile.rs`, `src/cli.rs`, `src/intake.rs`, `src/drafting.rs`) with backward-compatible optional personal context (`about_me`), default citation/style guide preference (`style_guide`, used when the assignment is silent while explicit assignment rules always win), and personal writing preferences (`writing_preferences`). Voice-corpus copy-editing and hidden-mark handling stay cleanly delegated to `retonr`, and personal profile notes never leak into `output/`.
+- Wired opt-in CLI harness route resolution (`resolve_route_adapter` for `codex`, `claude`, `gemini`, `grok` with strict opt-in enforcement and zero silent fallback), opt-in `--nemalo-root` / `--nemalo-query` research lookups, and `run_full_pipeline_with_progress` (`StageProgress` across Stages 2 through 9).
 
-Exit: Backward-compatible profile tests, multi-route/progress tests, green CI on `main`.
+Exit: Met (`tests/wave12_profiles_and_routes.rs`).
 
 ## Wave 13: Modern 2026+ native desktop studio (`crates/homeworky-gui`)
 

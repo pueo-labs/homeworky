@@ -63,6 +63,7 @@ fn sample_profile(id: &str, level: EducationLevel, locale: &str) -> Profile {
         locale: locale.into(),
         culture: locale.split('-').nth(1).unwrap_or("US").into(),
         course: Some("Seminar 101".into()),
+        ..Profile::default()
     }
 }
 

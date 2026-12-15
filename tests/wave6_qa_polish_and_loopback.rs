@@ -57,6 +57,7 @@ fn quick_intake(data: &DataDir, job_id: &str, content: &str) -> IntakeResult {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("World History".into()),
+        ..Profile::default()
     };
     run_intake(
         data,

@@ -43,6 +43,7 @@ fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("History 10".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
     let intake = run_intake(

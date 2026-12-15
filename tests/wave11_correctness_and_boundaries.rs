@@ -56,6 +56,7 @@ fn sample_profile(id: &str) -> Profile {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Civics 10".into()),
+        ..Profile::default()
     }
 }
 

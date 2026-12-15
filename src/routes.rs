@@ -1257,3 +1257,66 @@ pub fn format_inventory_text(inv: &RouteInventory) -> String {
 pub fn binary_exists(path: &Path) -> bool {
     path.is_file()
 }
+
+/// Resolves a route identifier into a concrete [`RouteAdapter`], strictly enforcing opt-in
+/// policy gates without silent fallback.
+///
+/// Supported routes:
+/// - `"local-openai"` (default): guaranteed local loopback OpenAI-compatible server.
+/// - `"codex"`, `"claude"`, `"gemini"`, `"grok"`: official CLI harnesses, permitted ONLY when
+///   explicitly present in `config.enabled_routes` and found on `PATH`.
+///
+/// # Errors
+///
+/// Returns a descriptive error string when the route is unknown, disabled (opt-in required),
+/// missing on `PATH`, or awaiting an isolated TLS route crate.
+pub fn resolve_route_adapter(
+    route_id: &str,
+    config: &Config,
+    local_url: Option<&str>,
+    timeout: Duration,
+) -> Result<Box<dyn RouteAdapter>, String> {
+    let trimmed = route_id.trim();
+    if trimmed.is_empty() || trimmed == "local-openai" {
+        let ep = crate::retention::resolve_local_url(local_url, config);
+        let adapter = LocalOpenAiAdapter::from_url(&ep, timeout).map_err(|e| e.to_string())?;
+        return Ok(Box::new(adapter));
+    }
+
+    let cli_kind = match trimmed {
+        "codex" => Some(CliHarnessKind::Codex),
+        "claude" => Some(CliHarnessKind::Claude),
+        "gemini" => Some(CliHarnessKind::Gemini),
+        "grok" => Some(CliHarnessKind::Grok),
+        _ => None,
+    };
+
+    if let Some(kind) = cli_kind {
+        if !config.enabled_routes.iter().any(|r| r == trimmed) {
+            return Err(format!(
+                "route '{trimmed}' is disabled by default; opt in first with `homeworky routes enable {trimmed} --accept-policy` (no silent fallback)"
+            ));
+        }
+        let Some(binary) = find_in_path(trimmed) else {
+            return Err(format!(
+                "enabled CLI route '{trimmed}' was not found on PATH"
+            ));
+        };
+        return Ok(Box::new(CliHarnessAdapter::new(kind, binary)));
+    }
+
+    if matches!(trimmed, "openrouter" | "openai-api" | "anthropic-api") {
+        if !config.enabled_routes.iter().any(|r| r == trimmed) {
+            return Err(format!(
+                "metered route '{trimmed}' is disabled by default; opt in with explicit caps first (no silent paid fallback)"
+            ));
+        }
+        return Err(format!(
+            "direct HTTPS execution for metered route '{trimmed}' is scheduled for the isolated TLS route crate (Wave 15); use 'local-openai' or an enabled CLI route"
+        ));
+    }
+
+    Err(format!(
+        "unknown route '{trimmed}' (expected local-openai, codex, claude, gemini, or grok)"
+    ))
+}

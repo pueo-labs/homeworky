@@ -28,6 +28,7 @@ fn native_slint_gui_renders_all_four_themes_headlessly() {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Environmental Science 201".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 

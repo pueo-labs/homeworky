@@ -926,6 +926,43 @@ fn canonical_authoritative_docs(ingested: &IngestedSources) -> (Vec<IngestedText
     (sorted_current, authoritative_text)
 }
 
+fn resolve_format_and_bounds(
+    text: &str,
+    headings: &[crate::helpers::Heading],
+    sorted_current: &[IngestedTextDoc],
+    header_slots: &crate::helpers::HeaderSlots,
+    profile_bind: &ProfileBind,
+    open_gaps: &mut Vec<OpenGap>,
+) -> (FormatRules, BriefSlot, crate::helpers::LengthBounds, bool) {
+    let (citation_from_docs, citation_conflict) =
+        resolve_authoritative_citations(sorted_current, open_gaps);
+    let (citation_style, style_from_profile) = if citation_from_docs.is_some() || citation_conflict
+    {
+        (citation_from_docs, false)
+    } else if let Some(pref) = profile_bind.style_guide.clone() {
+        (Some(pref), true)
+    } else {
+        (None, false)
+    };
+    let (bounds, length_conflict) = resolve_authoritative_bounds(sorted_current, open_gaps);
+    let (format_rules, mut formatting_slot) = extract_format_rules_and_slot(
+        text,
+        headings,
+        citation_style,
+        citation_conflict,
+        header_slots,
+        bounds,
+    );
+    if style_from_profile {
+        let note = "Default style guide inferred from bound profile (assignment was silent).";
+        formatting_slot.note = Some(match formatting_slot.note {
+            Some(existing) => format!("{existing} {note}"),
+            None => note.into(),
+        });
+    }
+    (format_rules, formatting_slot, bounds, length_conflict)
+}
+
 fn build_brief_and_requirements(
     profile: &Profile,
     request: &IntakeRequest,
@@ -974,16 +1011,13 @@ fn build_brief_and_requirements(
     let instructor_ask_and_why = build_ask_slot(&mut open_gaps, extract_explicit_ask(text, &tasks));
     let (rubric, rubric_source, rubric_slot) =
         resolve_authoritative_rubric(&sorted_current, &mut open_gaps);
-    let (citation_style, citation_conflict) =
-        resolve_authoritative_citations(&sorted_current, &mut open_gaps);
-    let (bounds, length_conflict) = resolve_authoritative_bounds(&sorted_current, &mut open_gaps);
-    let (format_rules, formatting_slot) = extract_format_rules_and_slot(
+    let (format_rules, formatting_slot, bounds, length_conflict) = resolve_format_and_bounds(
         text,
         &headings,
-        citation_style,
-        citation_conflict,
+        &sorted_current,
         &header_slots,
-        bounds,
+        &profile_bind,
+        &mut open_gaps,
     );
     let expected_level = build_level_slot(
         &mut open_gaps,

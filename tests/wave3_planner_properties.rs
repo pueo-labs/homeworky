@@ -404,6 +404,7 @@ fn cli_plan_dry_run_writes_plan_json() {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("History".into()),
+        ..Profile::default()
     };
     let req = IntakeRequest {
         job_id: "plan-cli-1".into(),

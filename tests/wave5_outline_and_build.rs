@@ -74,6 +74,7 @@ fn make_profile(id: &str, level: EducationLevel) -> Profile {
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Course".into()),
+        ..Profile::default()
     }
 }
 
