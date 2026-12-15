@@ -228,6 +228,8 @@ export component MainWindow inherits Window {
     in-out property <[MdBlock]> guide-blocks: [];
 
     // Handoff & QA sidebar details
+    in-out property <string> active-job-level-line: "Effective level: unspecified";
+    in-out property <string> active-job-route-context: "";
     in-out property <string> qa-summary-line: "QA not run yet.";
     in-out property <string> qa-sources-line: "0 sources";
     in-out property <[string]> qa-source-items: [];
@@ -252,6 +254,8 @@ export component MainWindow inherits Window {
     in-out property <string> attach-path-input: "";
     in-out property <string> draft-job-id: "assignment-01";
     in-out property <string> draft-profile-id: "me";
+    in-out property <string> draft-level-override: "";
+    in-out property <string> draft-route-context-preview: "";
     in-out property <string> draft-route-id: "local-openai";
     in-out property <string> draft-model-id: "local-model";
     in-out property <string> draft-prompt: "";
@@ -267,14 +271,15 @@ export component MainWindow inherits Window {
     in-out property <int> selected-profile-index: 0;
     in-out property <string> prof-id: "me";
     in-out property <string> prof-name: "";
-    in-out property <string> prof-level: "grade-10";
+    in-out property <string> prof-level: "";
     in-out property <string> prof-course: "";
-    in-out property <string> prof-language: "en";
-    in-out property <string> prof-locale: "en-US";
-    in-out property <string> prof-culture: "US";
+    in-out property <string> prof-language: "";
+    in-out property <string> prof-locale: "";
+    in-out property <string> prof-culture: "";
     in-out property <string> prof-style-guide: "";
     in-out property <string> prof-writing-prefs: "";
     in-out property <string> prof-about-me: "";
+    in-out property <string> prof-validation-error: "";
     in-out property <bool> prof-advance-pending: false;
     in-out property <string> prof-advance-proposal: "";
 
@@ -317,6 +322,7 @@ export component MainWindow inherits Window {
     callback toggle-staged-file-role(int);
     callback clear-staged-files();
     callback select-draft-profile(string);
+    callback update-draft-level-override(string);
     callback select-draft-route(string);
     callback start-drafting(bool);
     callback select-profile(int);
@@ -552,10 +558,11 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                                 Text {
-                                    text: prof-level;
+                                    text: prof-level != "" ? prof-level : "unspecified";
                                     color: StudioTheme.fg-muted;
                                     font-size: 10.5px;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -1076,6 +1083,20 @@ export component MainWindow inherits Window {
                                     font-weight: 700;
                                 }
                                 Text {
+                                    text: active-job-level-line;
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                if active-job-route-context != "" : Text {
+                                    text: active-job-route-context;
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+                                Text {
                                     text: qa-summary-line;
                                     color: StudioTheme.fg-secondary;
                                     font-size: 12.5px;
@@ -1557,6 +1578,36 @@ export component MainWindow inherits Window {
                                             text <=> draft-profile-id;
                                             placeholder: "me";
                                             a11y-label: "Profile identifier";
+                                            accepted(val) => { root.select-draft-profile(val); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 2;
+                                        spacing: 4px;
+                                        Text { text: "Per-Job Level Override (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> draft-level-override;
+                                            placeholder: "Leave blank to use profile/assignment level (never edits saved profile)";
+                                            a11y-label: "Per-job level override";
+                                            accepted(val) => { root.update-draft-level-override(val); }
+                                        }
+                                    }
+                                }
+
+                                if draft-route-context-preview != "" : Rectangle {
+                                    border-radius: 7px;
+                                    background: StudioTheme.bg-subtle;
+                                    border-width: 1px;
+                                    border-color: StudioTheme.border;
+                                    VerticalLayout {
+                                        padding: 9px;
+                                        spacing: 2px;
+                                        Text {
+                                            text: draft-route-context-preview;
+                                            color: StudioTheme.fg-secondary;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
@@ -1834,16 +1885,33 @@ export component MainWindow inherits Window {
 
                                 Rectangle { height: 1px; background: StudioTheme.border; }
 
-                                // Section 2: Grade Level & Language
+                                // Section 2: Level & Language
                                 VerticalLayout {
                                     spacing: 7px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text { text: "Grade Level & Language"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; vertical-alignment: center; }
+                                        Text { text: "Level & Language"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; vertical-alignment: center; }
                                         if !prof-advance-pending : StudioButton {
                                             label: "Advance Level";
                                             btn-height: 26px;
                                             clicked => { root.request-advance-level(); }
+                                        }
+                                    }
+
+                                    if prof-validation-error != "" : Rectangle {
+                                        border-radius: 7px;
+                                        background: StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.status-warn;
+                                        HorizontalLayout {
+                                            padding: 9px;
+                                            Text {
+                                                text: prof-validation-error;
+                                                color: StudioTheme.status-warn;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
                                         }
                                     }
 
@@ -1883,27 +1951,32 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 10px;
                                         VerticalLayout {
-                                            horizontal-stretch: 2;
+                                            horizontal-stretch: 3;
                                             spacing: 3px;
-                                            Text { text: "Grade / Level"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
-                                            StudioInput { box-height: 32px; text <=> prof-level; placeholder: "grade-10, undergraduate, masters, phd"; a11y-label: "Education level"; }
+                                            Text { text: "Level (optional free text)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput {
+                                                box-height: 32px;
+                                                text <=> prof-level;
+                                                placeholder: "e.g. 5th grader, PhD, first-year apprentice, advanced in biology, new to statistics";
+                                                a11y-label: "Level";
+                                            }
                                         }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 3px;
-                                            Text { text: "Language"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            Text { text: "Language (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
                                             StudioInput { box-height: 32px; text <=> prof-language; placeholder: "en"; a11y-label: "Language code"; }
                                         }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 3px;
-                                            Text { text: "Locale"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            Text { text: "Locale (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
                                             StudioInput { box-height: 32px; text <=> prof-locale; placeholder: "en-US"; a11y-label: "Locale tag"; }
                                         }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 3px;
-                                            Text { text: "Culture"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            Text { text: "Culture (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
                                             StudioInput { box-height: 32px; text <=> prof-culture; placeholder: "US"; a11y-label: "Culture region"; }
                                         }
                                     }
@@ -1911,14 +1984,20 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         alignment: start;
-                                        for lv in ["grade-8", "grade-10", "grade-12", "undergraduate", "masters", "phd"] : Rectangle {
+                                        Text {
+                                            text: "Examples:";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                        for lv in ["5th grader", "10th grade", "Undergraduate", "PhD", "first-year apprentice"] : Rectangle {
                                             height: 23px;
                                             border-radius: 5px;
                                             background: prof-level == lv ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
                                             border-width: 1px;
                                             border-color: prof-level == lv ? StudioTheme.accent : StudioTheme.border;
                                             accessible-role: button;
-                                            accessible-label: "Set level " + lv;
+                                            accessible-label: "Fill example level " + lv;
                                             TouchArea { clicked => { prof-level = lv; } }
                                             HorizontalLayout {
                                                 padding-left: 8px;
@@ -1926,6 +2005,27 @@ export component MainWindow inherits Window {
                                                 Text {
                                                     text: lv;
                                                     color: prof-level == lv ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            height: 23px;
+                                            border-radius: 5px;
+                                            background: prof-level == "" ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                            border-width: 1px;
+                                            border-color: prof-level == "" ? StudioTheme.accent : StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: "Leave level unspecified";
+                                            TouchArea { clicked => { prof-level = ""; } }
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                Text {
+                                                    text: "Unspecified";
+                                                    color: prof-level == "" ? StudioTheme.accent : StudioTheme.fg-secondary;
                                                     font-size: 11px;
                                                     font-weight: 600;
                                                     vertical-alignment: center;

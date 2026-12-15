@@ -33,9 +33,13 @@ pub struct GuiJob {
     pub title: String,
     /// Optional bound course name.
     pub course: Option<String>,
-    /// Bound profile badge (`grade-10 - en-US`).
+    /// Bound profile badge (`<effective level> (<source>) - <locale>`).
     pub profile_badge: String,
-    /// Bound education level.
+    /// Full effective level resolution line (including source and any conflict note).
+    pub effective_level_line: String,
+    /// Transparency summary of job-relevant context shared with routes vs kept local.
+    pub route_context_summary: String,
+    /// Bound education level (`Unspecified` when blank or unbound).
     pub level: EducationLevel,
     /// Number of completed pipeline stages (`0..=9`).
     pub completed_stages: usize,
@@ -195,10 +199,31 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let course = bind.as_ref().and_then(|b| b.course.clone());
     let level = bind
         .as_ref()
-        .map_or(EducationLevel::Grade(10), |b| b.effective_level().clone());
+        .map_or(EducationLevel::Unspecified, |b| b.effective_level().clone());
     let profile_badge = bind.as_ref().map_or_else(
         || "unbound".into(),
-        |b| format!("{} - {}", b.effective_level().as_canonical(), b.locale),
+        |b| {
+            let badge = b.level_resolution().short_badge();
+            if b.locale.trim().is_empty() {
+                badge
+            } else {
+                format!("{badge} - {}", b.locale)
+            }
+        },
+    );
+    let effective_level_line = bind.as_ref().map_or_else(
+        || "Effective level: unspecified".into(),
+        |b| b.level_resolution().summary_line(),
+    );
+    let route_context_summary = bind.as_ref().map_or_else(
+        || "Shared with route: none (unbound).".into(),
+        |b| {
+            b.route_context_disclosure(
+                reqs.as_ref()
+                    .and_then(|r| r.format_rules.citation_style.as_deref()),
+            )
+            .summary_text()
+        },
     );
 
     let deliverable = read_deliverable_or_brief(&layout);
@@ -237,6 +262,8 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         title,
         course,
         profile_badge,
+        effective_level_line,
+        route_context_summary,
         level,
         completed_stages,
         has_refusal,

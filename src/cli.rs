@@ -189,9 +189,15 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
                     let _ = writeln!(stdout, "id: {}", p.id);
                     let _ = writeln!(stdout, "name: {}", p.name);
                     let _ = writeln!(stdout, "level: {}", p.level.as_canonical());
-                    let _ = writeln!(stdout, "language: {}", p.language);
-                    let _ = writeln!(stdout, "locale: {}", p.locale);
-                    let _ = writeln!(stdout, "culture: {}", p.culture);
+                    if !p.language.trim().is_empty() {
+                        let _ = writeln!(stdout, "language: {}", p.language);
+                    }
+                    if !p.locale.trim().is_empty() {
+                        let _ = writeln!(stdout, "locale: {}", p.locale);
+                    }
+                    if !p.culture.trim().is_empty() {
+                        let _ = writeln!(stdout, "culture: {}", p.culture);
+                    }
                     if let Some(course) = &p.course {
                         let _ = writeln!(stdout, "course: {course}");
                     }
@@ -237,7 +243,6 @@ fn apply_profile_set_flag(
     val: &str,
     profile: &mut Profile,
     name_set: &mut bool,
-    level_set: &mut bool,
 ) -> Result<(), String> {
     match flag {
         "--name" | "--language" | "--locale" | "--culture" | "--course" | "--style-guide" => {
@@ -269,7 +274,6 @@ fn apply_profile_set_flag(
         }
         "--level" => {
             profile.level = EducationLevel::parse(val).map_err(|e| e.to_string())?;
-            *level_set = true;
         }
         other => return Err(format!("unknown flag '{other}'")),
     }
@@ -285,14 +289,13 @@ fn run_profile_set<W: Write, E: Write>(
     let Some(id) = args.first() else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky profile set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] [--style-guide <guide>] [--writing-prefs <prefs>] [--about <bio>]"
+            "usage: homeworky profile set <id> --name <name> [--level <free-text>] [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] [--style-guide <guide>] [--writing-prefs <prefs>] [--about <bio>]"
         );
         return 2;
     };
 
     let existing = store.load(id).ok();
     let mut name_set = existing.is_some();
-    let mut level_set = existing.is_some();
     let mut profile = existing.unwrap_or_else(|| Profile {
         id: id.clone(),
         ..Profile::default()
@@ -306,9 +309,7 @@ fn run_profile_set<W: Write, E: Write>(
             let _ = writeln!(stderr, "error: missing value for {flag}");
             return 2;
         };
-        if let Err(msg) =
-            apply_profile_set_flag(flag, val, &mut profile, &mut name_set, &mut level_set)
-        {
+        if let Err(msg) = apply_profile_set_flag(flag, val, &mut profile, &mut name_set) {
             let _ = writeln!(stderr, "error: {msg}");
             return 2;
         }
@@ -317,10 +318,6 @@ fn run_profile_set<W: Write, E: Write>(
 
     if !name_set {
         let _ = writeln!(stderr, "error: --name is required when creating a profile");
-        return 2;
-    }
-    if !level_set {
-        let _ = writeln!(stderr, "error: --level is required when creating a profile");
         return 2;
     }
 
@@ -553,10 +550,24 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
                 .requirements
                 .output_mode
                 .map_or("missing", crate::schema::OutputMode::as_str);
+            let level_res = res.profile_bind.level_resolution();
+            let disclosure = res
+                .profile_bind
+                .route_context_disclosure(res.requirements.format_rules.citation_style.as_deref());
             let _ = writeln!(stdout, "Intake complete for job '{}'", res.layout.job_id());
             let _ = writeln!(stdout, "work_dir: {}", res.layout.work_dir().display());
             let _ = writeln!(stdout, "output_dir: {}", res.layout.output_dir().display());
             let _ = writeln!(stdout, "output_mode: {mode_str}");
+            let _ = writeln!(
+                stdout,
+                "effective_level: {} [{}]",
+                level_res.effective.as_canonical(),
+                level_res.source.as_str()
+            );
+            if let Some(conflict) = &level_res.conflict {
+                let _ = writeln!(stdout, "level_conflict: {conflict}");
+            }
+            let _ = writeln!(stdout, "route_context: {}", disclosure.summary_text());
             let _ = writeln!(stdout, "tasks: {}", res.requirements.tasks.len());
             let _ = writeln!(stdout, "rubric_criteria: {}", res.requirements.rubric.len());
             let _ = writeln!(

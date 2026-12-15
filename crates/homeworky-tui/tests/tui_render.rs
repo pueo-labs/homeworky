@@ -153,3 +153,62 @@ fn tui_persists_theme_and_tone_and_handles_navigation_keys() {
     }
     let _ = fs::remove_dir_all(data.root());
 }
+
+#[test]
+fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_grade10_fallback() {
+    let data = temp_data_dir("free-text-level");
+    let custom = Profile {
+        id: "jp".into(),
+        name: "Yuki".into(),
+        level: EducationLevel::Custom(
+            "lyc\u{00e9}e terminale / \u{9ad8}\u{6821}2\u{5e74}\u{751f}".into(),
+        ),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&custom).expect("save custom");
+    let intake = run_intake(
+        &data,
+        &custom,
+        &IntakeRequest {
+            job_id: "multilingual-job".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: "Write a 200 word analysis.\n1. Explain cellular respiration.\n".into(),
+            }],
+            explicit_date: Some("2026-12-15".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 15,
+            },
+        },
+    )
+    .expect("intake");
+    assert!(intake.layout.profile_bind_path().is_file());
+
+    let app = TuiApp::load(&data);
+    let job = app
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "multilingual-job")
+        .expect("tui job");
+    assert_eq!(
+        job.level.as_canonical(),
+        "lyc\u{00e9}e terminale / \u{9ad8}\u{6821}2\u{5e74}\u{751f}"
+    );
+    assert!(job.effective_level_detail.contains("profile default"));
+    assert!(
+        job.route_context_summary
+            .contains("display_name (local header only)")
+    );
+
+    let backend = TestBackend::new(110, 30);
+    let mut terminal = Terminal::new(backend).expect("test backend");
+    terminal.draw(|f| app.render(f)).expect("draw");
+    let text = format!("{:?}", terminal.backend().buffer());
+    assert!(text.contains("Effective level:"));
+    assert!(text.contains("Shared with route"));
+
+    let _ = fs::remove_dir_all(data.root());
+}

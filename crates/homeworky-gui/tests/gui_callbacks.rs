@@ -403,3 +403,90 @@ fn fill_mode_docx_export_fills_original_worksheet_template() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn free_text_unicode_level_preserves_unsaved_draft_on_error_and_supports_job_override() {
+    init_headless_platform();
+    let root = temp_root("free-text-level-gui");
+    let data = DataDir::new(&root);
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    // New profile starts with blank/unspecified Level and optional language/locale/culture.
+    win.invoke_new_profile();
+    assert_eq!(win.get_prof_level().as_str(), "");
+    assert_eq!(win.get_prof_language().as_str(), "");
+    assert_eq!(win.get_prof_locale().as_str(), "");
+
+    // Type Unicode/IME text + valid fields, then trigger a control-character error:
+    // the error MUST be explained without discarding the user's unsaved form edits!
+    win.set_prof_id(SharedString::from("kenji"));
+    win.set_prof_name(SharedString::from("Kenji Sato"));
+    win.set_prof_about_me(SharedString::from("Interested in marine biology."));
+    win.set_prof_level(SharedString::from("5th grader\ninject"));
+    win.invoke_save_profile();
+    assert!(
+        win.get_prof_validation_error()
+            .contains("control characters"),
+        "expected inline control-char error, got '{}'",
+        win.get_prof_validation_error()
+    );
+    assert_eq!(win.get_prof_name().as_str(), "Kenji Sato");
+    assert_eq!(
+        win.get_prof_about_me().as_str(),
+        "Interested in marine biology."
+    );
+
+    // Over-length level also rejects without discarding the draft.
+    let too_long = "x".repeat(homeworky::profile::MAX_LEVEL_CHARS + 5);
+    win.set_prof_level(SharedString::from(&too_long));
+    win.invoke_save_profile();
+    assert!(win.get_prof_validation_error().contains("too long"));
+    assert_eq!(win.get_prof_name().as_str(), "Kenji Sato");
+
+    // Save real Unicode/IME free-text level while keeping language/locale/culture optional.
+    let custom_level = "advanced in biology, new to statistics (\u{9ad8}\u{6821}2\u{5e74}\u{751f})";
+    win.set_prof_level(SharedString::from(custom_level));
+    win.invoke_save_profile();
+    assert_eq!(win.get_prof_validation_error().as_str(), "");
+    let saved = ProfileStore::new(&data).load("kenji").expect("load saved");
+    assert_eq!(saved.level.as_canonical(), custom_level);
+    assert_eq!(saved.language, "");
+
+    // Per-job level override in New Assignment updates disclosure preview and never mutates saved profile.
+    win.set_draft_profile_id(SharedString::from("kenji"));
+    win.set_draft_level_override(SharedString::from("first-year apprentice"));
+    win.invoke_update_draft_level_override(SharedString::from("first-year apprentice"));
+    assert!(
+        win.get_draft_route_context_preview()
+            .contains("first-year apprentice (per-job override)")
+    );
+    assert!(
+        win.get_draft_route_context_preview()
+            .contains("display_name (local header only)")
+    );
+    win.set_draft_job_id(SharedString::from("bio-override"));
+    win.set_draft_prompt(SharedString::from(
+        "Write a 200 word report.\n1. Summarize tidal ecosystems.\n",
+    ));
+    win.invoke_start_drafting(false);
+
+    assert!(
+        win.get_active_job_level_line()
+            .contains("first-year apprentice")
+    );
+    assert!(win.get_active_job_level_line().contains("per-job override"));
+    assert_eq!(
+        ProfileStore::new(&data)
+            .load("kenji")
+            .expect("reload")
+            .level
+            .as_canonical(),
+        custom_level
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

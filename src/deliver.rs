@@ -452,6 +452,7 @@ fn write_deliverable_meta(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("deliverable.md");
+    let level_res = profile.level_resolution();
     let meta = JsonValue::Object(vec![
         ("schema_version".into(), JsonValue::u64(1)),
         ("job_id".into(), JsonValue::string(layout.job_id())),
@@ -463,7 +464,11 @@ fn write_deliverable_meta(
         ),
         (
             "level".into(),
-            JsonValue::string(profile.effective_level().as_canonical()),
+            JsonValue::string(level_res.effective.as_canonical()),
+        ),
+        (
+            "level_source".into(),
+            JsonValue::string(level_res.source.as_str()),
         ),
         ("locale".into(), JsonValue::string(&profile.locale)),
         (
@@ -496,15 +501,31 @@ fn build_handoff_md(
     let words = qa_report.map_or_else(|| count_words(draft_text), |q| q.word_count);
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
 
+    let level_res = profile.level_resolution();
+    let locale_label = if profile.locale.trim().is_empty() {
+        "locale unspecified"
+    } else {
+        profile.locale.as_str()
+    };
     let mut out = String::new();
     let _ = writeln!(out, "# Handoff: {}", reqs.title);
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "Deliverable `{file_name}` is ready to review ({words} words, mode: {}, pitched to {} / {}).",
+        "Deliverable `{file_name}` is ready to review ({words} words, mode: {}, effective level: {} [{}] / {locale_label}).",
         mode.as_str(),
-        profile.effective_level().as_canonical(),
-        profile.locale
+        level_res.effective.as_canonical(),
+        level_res.source.as_str()
+    );
+    if let Some(conflict) = &level_res.conflict {
+        let _ = writeln!(out, "Level note: {conflict}");
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        profile
+            .route_context_disclosure(reqs.format_rules.citation_style.as_deref())
+            .summary_text()
     );
     let _ = writeln!(
         out,

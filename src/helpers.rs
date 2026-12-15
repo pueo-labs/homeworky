@@ -865,6 +865,9 @@ fn is_blank_placeholder(val: &str) -> bool {
 }
 
 /// Extracts an explicitly stated grade or education level from the assignment text, if any.
+///
+/// Explicit prefixed headers (`Level:`, `Grade:`, `Grade Level:`, `Expected Level:`) preserve
+/// the assignment's exact wording via [`EducationLevel::parse`] unless left blank.
 #[must_use]
 pub fn extract_expected_level(text: &str) -> Option<EducationLevel> {
     for line in text.lines() {
@@ -874,7 +877,11 @@ pub fn extract_expected_level(text: &str) -> Option<EducationLevel> {
             if let Some(rest) = lower.strip_prefix(prefix) {
                 let offset = trimmed.len() - rest.len();
                 let val = trimmed[offset..].trim();
-                if let Ok(lvl) = EducationLevel::parse(val) {
+                if !val.is_empty()
+                    && !is_blank_placeholder(val)
+                    && let Ok(lvl) = EducationLevel::parse(val)
+                    && !lvl.is_unspecified()
+                {
                     return Some(lvl);
                 }
             }

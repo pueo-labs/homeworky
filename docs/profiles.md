@@ -10,9 +10,9 @@ The agent is expected to understand both the assignment and this profile, and to
 | --- | --- |
 | Name | Used in headers, title pages, and form fields the assignment asks for. |
 | Date | Not a stored calendar value. At output time, homeworky fills the current date automatically, in the profile's locale and in the assignment's date format when one is given. A job may set an explicit date when the assignment requires a particular one. |
-| Grade or level | Set by the user, and can be tracked over time and advanced. Values range from early grades through secondary school, undergraduate, master's, and PhD, and can also be a named professional level. |
-| Language | The language of the deliverable, unless the assignment itself is in a different language, in which case the assignment wins and the difference is recorded. |
-| Locale and culture | Date, number, and name conventions, formality, and other cultural defaults. homeworky does not assume English or a US format. |
+| Grade or level | Optional free-text Unicode field (for example `"5th grader"`, `"PhD"`, `"first-year apprentice"`, `"advanced in biology, new to statistics"`, `"lycee terminale"`, or blank/unspecified). Presets in the UI are optional examples, never validation gates. Existing canonical category values (`grade-1` through `grade-12`, `undergraduate`, `masters`, `phd`, `professional`) remain recognized for backward compatibility and explicit grade advancement only; custom text is never advanced automatically, and blank is never silently turned into grade 10. |
+| Language | Optional primary language of the deliverable (independent from level and style guide), unless the assignment itself is in a different language, in which case the assignment wins and the difference is recorded. |
+| Locale and culture | Optional date, number, and name conventions, formality, and other cultural defaults. homeworky does not assume English or a US format. |
 | Course or subject | Optional context: the course, subject, or program the work sits in. A job may narrow or override it. |
 | Style guide preference | Optional default citation or formatting guide (such as `APA`, `MLA`, `Chicago`, or `IEEE`) used when an assignment is silent. Explicit assignment rules always take precedence. |
 | Writing preferences | Optional concise preferences (such as active voice, direct sentences, or spelling conventions) applied across drafting stages. Full writing-style corpora remain in `retonr`. |
@@ -22,12 +22,14 @@ Profiles live under the data directory, not in a job's working folder, and they 
 
 Commands: `homeworky profile list`, `show`, `set`, and `advance` (the last proposes a new level and waits for confirmation or `--yes`). A job binds one profile via `--profile`.
 
-## Level matching
+## Level matching and route context disclosure
 
-- Generation, judging, and QA all see the bound profile's level and locale.
-- "Plausible at this level" is a QA check, next to the rubric: the draft should meet the assignment without reading as the work of a different stage of education.
-- If the assignment's implied level and the profile disagree, homeworky says so and, by default, pitches to the profile unless the user overrides it for that job. See [open questions](open-questions.md).
-- The grade or level does not advance by itself. After a run, homeworky may suggest an advance; the user accepts it. See [open questions](open-questions.md).
+- Each job distinguishes the saved profile's default level, any level explicitly stated by the current assignment, and any explicit per-job override (`--level` on `homeworky intake` or the per-job override field in `homeworky-gui`).
+- If the assignment's stated level and the saved profile disagree, homeworky explains the conflict and lets you override for that job without modifying your saved profile.
+- Only job-relevant profile context is shared with the chosen route, and all free-text profile fields are passed inside a bounded `<profile_context_data>` data block in the user prompt rather than injected as privileged system instructions. Display names (`display_name`), dates (`resolved_date`), and superseded default style guides stay local only.
+- CLI (`homeworky intake`), TUI, GUI (`New Assignment` and `Handoff & QA`), `framing-brief.md`, and `handoff.md` show the effective level, its source, any conflict, and the exact context shared with routes.
+- "Plausible at this level" is a QA check next to the rubric: scope and vocabulary fit the stated level without caricature or overriding the assignment rubric.
+- Recognized sequential categories never advance by themselves; custom free-text levels never advance automatically. See [open questions](open-questions.md).
 
 ## Privacy
 

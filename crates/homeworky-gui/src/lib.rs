@@ -305,6 +305,8 @@ impl GuiState {
             let guide_blocks = parse_markdown_blocks(guide_slice_md, &self.expanded_disclosures);
             win.set_guide_blocks(ModelRc::new(VecModel::from(guide_blocks)));
 
+            win.set_active_job_level_line(SharedString::from(&job.effective_level_line));
+            win.set_active_job_route_context(SharedString::from(&job.route_context_summary));
             win.set_qa_summary_line(SharedString::from(&job.qa_summary));
             win.set_qa_sources_line(SharedString::from(&job.qa_sources));
             let sitems: Vec<SharedString> =
@@ -356,6 +358,8 @@ impl GuiState {
             ))));
             win.set_handoff_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
             win.set_guide_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
+            win.set_active_job_level_line(SharedString::from("Effective level: unspecified"));
+            win.set_active_job_route_context(SharedString::default());
             win.set_qa_summary_line(SharedString::from("No job selected."));
             win.set_qa_sources_line(SharedString::from("0 sources"));
             win.set_qa_source_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
@@ -428,15 +432,17 @@ impl GuiState {
             .profiles
             .iter()
             .map(|p| {
-                let mut meta = format!("{} - {}", p.level.as_canonical(), p.locale);
+                let mut parts = vec![p.level.as_canonical()];
+                if !p.locale.trim().is_empty() {
+                    parts.push(p.locale.clone());
+                }
                 if let Some(sg) = &p.style_guide {
-                    meta.push_str(" - ");
-                    meta.push_str(sg);
+                    parts.push(sg.clone());
                 }
                 ProfileRow {
                     id: SharedString::from(&p.id),
                     name: SharedString::from(&p.name),
-                    meta: SharedString::from(meta),
+                    meta: SharedString::from(parts.join(" - ")),
                 }
             })
             .collect();
@@ -446,7 +452,7 @@ impl GuiState {
         if let Some(p) = self.profiles.get(self.selected_profile) {
             win.set_prof_id(SharedString::from(&p.id));
             win.set_prof_name(SharedString::from(&p.name));
-            win.set_prof_level(SharedString::from(p.level.as_canonical()));
+            win.set_prof_level(SharedString::from(p.level.as_stored().unwrap_or_default()));
             win.set_prof_course(SharedString::from(p.course.as_deref().unwrap_or("")));
             win.set_prof_language(SharedString::from(&p.language));
             win.set_prof_locale(SharedString::from(&p.locale));
@@ -456,6 +462,7 @@ impl GuiState {
                 p.writing_preferences.as_deref().unwrap_or(""),
             ));
             win.set_prof_about_me(SharedString::from(p.about_me.as_deref().unwrap_or("")));
+            win.set_prof_validation_error(SharedString::default());
             if win.get_draft_profile_id().is_empty()
                 || !self
                     .profiles
@@ -465,6 +472,7 @@ impl GuiState {
                 win.set_draft_profile_id(SharedString::from(&p.id));
             }
         }
+        self.sync_draft_route_context_preview(win);
         win.set_prof_advance_pending(self.pending_advance.is_some());
         if let Some((ref id, ref next)) = self.pending_advance {
             win.set_prof_advance_proposal(SharedString::from(format!(
@@ -474,6 +482,29 @@ impl GuiState {
         } else {
             win.set_prof_advance_proposal(SharedString::default());
         }
+    }
+
+    /// Updates the live Route Context Disclosure preview shown in New Assignment.
+    pub fn sync_draft_route_context_preview(&self, win: &MainWindow) {
+        let profile_id = win.get_draft_profile_id();
+        let override_raw = win.get_draft_level_override();
+        let Some(profile) = self.profiles.iter().find(|p| p.id == profile_id.as_str()) else {
+            win.set_draft_route_context_preview(SharedString::default());
+            return;
+        };
+        let level_override = match EducationLevel::parse(override_raw.as_str()) {
+            Ok(lvl) if !lvl.is_unspecified() => Some(lvl),
+            Ok(_) => None,
+            Err(err) => {
+                win.set_draft_route_context_preview(SharedString::from(format!(
+                    "Per-job level override error: {err}"
+                )));
+                return;
+            }
+        };
+        let preview_bind = profile.bind(CivilDate::today_utc(), None, None, None, level_override);
+        let summary = preview_bind.route_context_disclosure(None).summary_text();
+        win.set_draft_route_context_preview(SharedString::from(summary));
     }
 
     fn sync_routes_to_window(&self, win: &MainWindow) {
@@ -1144,7 +1175,32 @@ fn wire_quiz_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
 
 fn wire_intake_and_cook_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_staged_file_callbacks(win, state);
+    wire_draft_context_callbacks(win, state);
     wire_run_and_resume_callbacks(win, state);
+}
+
+fn wire_draft_context_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_select_draft_profile(move |_| {
+            let guard = lock_state(&st);
+            if let Some(w) = weak.upgrade() {
+                guard.sync_draft_route_context_preview(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_update_draft_level_override(move |_| {
+            let guard = lock_state(&st);
+            if let Some(w) = weak.upgrade() {
+                guard.sync_draft_route_context_preview(&w);
+            }
+        });
+    }
 }
 
 fn stage_paths_into_window(state: &Arc<Mutex<GuiState>>, win: &MainWindow, paths: &[PathBuf]) {
@@ -1277,6 +1333,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                         guard.sync_to_window(&w);
                     }
                     w.set_draft_prompt(SharedString::default());
+                    w.set_draft_level_override(SharedString::default());
                     w.set_workspace_mode(0);
                     w.set_job_tab(0);
                     let reading_note = if readings > 0 {
@@ -1360,6 +1417,12 @@ fn run_intake_from_window(
     let profile = store.load(&profile_id).map_err(|err| {
         format!("Profile '{profile_id}' not found ({err}). Create or select a profile first.")
     })?;
+    let level_override_raw = win.get_draft_level_override().to_string();
+    let level_override = match EducationLevel::parse(&level_override_raw) {
+        Ok(lvl) if !lvl.is_unspecified() => Some(lvl),
+        Ok(_) => None,
+        Err(err) => return Err(format!("Invalid per-job level override: {err}")),
+    };
     let res = run_intake(
         &guard.data_dir,
         &profile,
@@ -1367,7 +1430,7 @@ fn run_intake_from_window(
             job_id: job_id.clone(),
             sources,
             explicit_date: None,
-            level_override: None,
+            level_override,
             today: CivilDate::today_utc(),
         },
     )
@@ -1546,14 +1609,15 @@ fn wire_profile_edit_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             if let Some(w) = weak.upgrade() {
                 w.set_prof_id(SharedString::from("student"));
                 w.set_prof_name(SharedString::default());
-                w.set_prof_level(SharedString::from("grade-10"));
+                w.set_prof_level(SharedString::default());
                 w.set_prof_course(SharedString::default());
-                w.set_prof_language(SharedString::from("en"));
-                w.set_prof_locale(SharedString::from("en-US"));
-                w.set_prof_culture(SharedString::from("US"));
+                w.set_prof_language(SharedString::default());
+                w.set_prof_locale(SharedString::default());
+                w.set_prof_culture(SharedString::default());
                 w.set_prof_style_guide(SharedString::default());
                 w.set_prof_writing_prefs(SharedString::default());
                 w.set_prof_about_me(SharedString::default());
+                w.set_prof_validation_error(SharedString::default());
                 w.set_prof_advance_pending(false);
                 w.set_status_message(SharedString::from("Editing new profile."));
             }
@@ -1568,9 +1632,18 @@ fn wire_profile_edit_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                 return;
             };
             let mut guard = lock_state(&st);
-            let msg = save_profile_from_window(&mut guard, &w);
-            w.set_status_message(SharedString::from(msg));
-            guard.sync_profiles_to_window(&w);
+            match save_profile_from_window(&mut guard, &w) {
+                Ok(msg) => {
+                    w.set_prof_validation_error(SharedString::default());
+                    w.set_status_message(SharedString::from(msg));
+                    guard.sync_profiles_to_window(&w);
+                }
+                Err(err) => {
+                    // Explain the error clearly WITHOUT discarding unsaved edits in the form!
+                    w.set_prof_validation_error(SharedString::from(&err));
+                    w.set_status_message(SharedString::from(err));
+                }
+            }
         });
     }
 }
@@ -1651,32 +1724,38 @@ fn wire_profile_advance_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>
 }
 
 /// Validates and persists the profile currently shown in `MainWindow`.
-pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> String {
+///
+/// Returns `Err(explanation)` without modifying form fields when validation fails (for example,
+/// control characters or over-length level text) so the user's unsaved draft is never discarded.
+pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> Result<String, String> {
     let id = win.get_prof_id().trim().to_owned();
     let name = win.get_prof_name().trim().to_owned();
     if name.is_empty() {
-        return "Enter a display name before saving the profile.".into();
+        return Err("Enter a display name before saving the profile.".into());
     }
-    let level_raw = win.get_prof_level().trim().to_owned();
-    let level = match EducationLevel::parse(&level_raw) {
-        Ok(lv) => lv,
-        Err(err) => return format!("Invalid level: {err}"),
-    };
+    let level_raw = win.get_prof_level().to_string();
+    let level = EducationLevel::parse(&level_raw).map_err(|err| format!("Invalid level: {err}"))?;
     let opt = |raw: SharedString| {
         let t = raw.trim().to_owned();
         if t.is_empty() { None } else { Some(t) }
     };
-    let non_empty_or = |raw: SharedString, fallback: &str| {
-        let t = raw.trim().to_owned();
-        if t.is_empty() { fallback.to_owned() } else { t }
+    let check_optional_line = |label: &str, raw: SharedString| -> Result<String, String> {
+        let s = raw.to_string();
+        if s.chars().any(char::is_control) {
+            return Err(format!("{label} cannot contain control characters."));
+        }
+        Ok(s.trim().to_owned())
     };
+    let language = check_optional_line("Language", win.get_prof_language())?;
+    let locale = check_optional_line("Locale", win.get_prof_locale())?;
+    let culture = check_optional_line("Culture", win.get_prof_culture())?;
     let profile = Profile {
         id: id.clone(),
         name,
         level,
-        language: non_empty_or(win.get_prof_language(), "en"),
-        locale: non_empty_or(win.get_prof_locale(), "en-US"),
-        culture: non_empty_or(win.get_prof_culture(), "US"),
+        language,
+        locale,
+        culture,
         course: opt(win.get_prof_course()),
         about_me: opt(win.get_prof_about_me()),
         style_guide: opt(win.get_prof_style_guide()),
@@ -1691,9 +1770,9 @@ pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> Strin
             }
             guard.pending_advance = None;
             win.set_draft_profile_id(SharedString::from(&id));
-            format!("Saved profile '{id}'.")
+            Ok(format!("Saved profile '{id}'."))
         }
-        Err(err) => format!("Could not save profile: {err}"),
+        Err(err) => Err(format!("Could not save profile: {err}")),
     }
 }
 

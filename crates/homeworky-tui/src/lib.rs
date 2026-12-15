@@ -171,7 +171,11 @@ pub struct JobSummary {
     pub title: String,
     /// Profile level & locale summary.
     pub profile_badge: String,
-    /// Bound profile education level (defaults to Grade 10 only when unbound).
+    /// Detailed effective level, provenance source, and any conflict note.
+    pub effective_level_detail: String,
+    /// Summary of job-relevant context shared with routes versus kept local.
+    pub route_context_summary: String,
+    /// Bound profile education level (`Unspecified` when unbound or blank).
     pub level: EducationLevel,
     /// Number of completed stages (`0..=9`).
     pub completed_stages: usize,
@@ -530,13 +534,18 @@ impl TuiApp {
 
         let detail_text = self.current_job().map_or_else(
             || {
-                "Empty workspace.\n\nQuick start:\n1. homeworky profile set me --name \"Your Name\" --level grade-10\n2. homeworky intake --job essay-1 --profile me --file prompt.txt\n3. homeworky run essay-1 --model gemma4:e2b\n\nOutput is always a draft to consider. Deliverable comes first."
+                "Empty workspace.\n\nQuick start:\n1. homeworky profile set me --name \"Your Name\" --level \"first-year apprentice\"\n2. homeworky intake --job essay-1 --profile me --file prompt.txt\n3. homeworky run essay-1 --model gemma4:e2b\n\nOutput is always a draft to consider. Deliverable comes first."
                     .to_owned()
             },
             |job| {
                 format!(
-                    "Title: {}\nProfile: {}\nPipeline progress: {}/9 stages complete\n\n--- Handoff Summary ---\n{}",
-                    job.title, job.profile_badge, job.completed_stages, job.handoff
+                    "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete\n\n--- Handoff Summary ---\n{}",
+                    job.title,
+                    job.profile_badge,
+                    job.effective_level_detail,
+                    job.route_context_summary,
+                    job.completed_stages,
+                    job.handoff
                 )
             },
         );
@@ -748,80 +757,104 @@ fn scan_jobs(data_dir: &DataDir, tone: FunTone) -> Vec<JobSummary> {
         }
     }
     ids.sort();
+    ids.into_iter()
+        .filter_map(|id| load_tui_job_summary(data_dir, id, tone))
+        .collect()
+}
 
-    let mut out = Vec::new();
-    for id in ids {
-        let Ok(layout) = data_dir.job(&id) else {
-            continue;
-        };
-        let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
-        let bind = ProfileBind::read_from_job(&layout).ok();
-        let title = reqs
-            .as_ref()
-            .map_or_else(|| id.clone(), |r| r.title.clone());
-        let has_delivered = layout.output_dir().join("deliverable.md").is_file()
-            || layout.output_dir().join("filled-draft.md").is_file();
-        let profile_badge = bind.as_ref().map_or_else(
-            || {
-                if has_delivered && !layout.work_dir().exists() {
-                    "delivered (work pruned)".into()
-                } else {
-                    "unbound".into()
-                }
-            },
-            |b| format!("{} / {}", b.effective_level().as_canonical(), b.locale),
-        );
-        let level = bind
-            .as_ref()
-            .map_or(EducationLevel::Grade(10), |b| b.effective_level().clone());
-        let deliverable = fs::read_to_string(layout.output_dir().join("deliverable.md"))
-            .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
-            .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
-            .unwrap_or_else(|_| "Not drafted yet. Run `homeworky run` to generate.".into());
-        let handoff = fs::read_to_string(layout.handoff_path())
-            .unwrap_or_else(|_| "Handoff will appear after Stage 9 delivery.".into());
-        let study_guide = fs::read_to_string(layout.study_guide_path())
-            .unwrap_or_else(|_| "Study guide & Quick lessons will appear after Stage 9.".into());
-        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
-        let quiz = match (reqs.as_ref(), bind.as_ref()) {
-            (Some(r), Some(b)) => Some(generate_quiz_bank(&id, r, b, &sources, &deliverable, tone)),
-            _ => None,
-        };
-        let completed = if has_delivered {
-            9
-        } else {
-            let mut c = 0;
-            if layout.requirements_path().is_file() {
-                c += 1;
+fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option<JobSummary> {
+    let layout = data_dir.job(&id).ok()?;
+    let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
+    let bind = ProfileBind::read_from_job(&layout).ok();
+    let title = reqs
+        .as_ref()
+        .map_or_else(|| id.clone(), |r| r.title.clone());
+    let has_delivered = layout.output_dir().join("deliverable.md").is_file()
+        || layout.output_dir().join("filled-draft.md").is_file();
+    let profile_badge = bind.as_ref().map_or_else(
+        || {
+            if has_delivered && !layout.work_dir().exists() {
+                "delivered (work pruned)".into()
+            } else {
+                "unbound".into()
             }
-            if layout.sources_path().is_file() {
-                c += 1;
+        },
+        |b| {
+            let lvl = b.level_resolution().short_badge();
+            if b.locale.trim().is_empty() {
+                lvl
+            } else {
+                format!("{lvl} / {}", b.locale)
             }
-            if layout.outline_path().is_file() {
-                c += 1;
-            }
-            if layout.draft_dir().join("full-draft.md").is_file() {
-                c += 2;
-            }
-            if layout.qa_report_path().is_file() {
-                c += 2;
-            }
-            c
-        };
+        },
+    );
+    let effective_level_detail = bind.as_ref().map_or_else(
+        || "Effective level: unspecified".into(),
+        |b| b.level_resolution().summary_line(),
+    );
+    let route_context_summary = bind.as_ref().map_or_else(
+        || "Shared with route: none (no profile bound).".into(),
+        |b| {
+            b.route_context_disclosure(
+                reqs.as_ref()
+                    .and_then(|r| r.format_rules.citation_style.as_deref()),
+            )
+            .summary_text()
+        },
+    );
+    let level = bind
+        .as_ref()
+        .map_or(EducationLevel::Unspecified, |b| b.effective_level().clone());
+    let deliverable = fs::read_to_string(layout.output_dir().join("deliverable.md"))
+        .or_else(|_| fs::read_to_string(layout.output_dir().join("filled-draft.md")))
+        .or_else(|_| fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+        .unwrap_or_else(|_| "Not drafted yet. Run `homeworky run` to generate.".into());
+    let handoff = fs::read_to_string(layout.handoff_path())
+        .unwrap_or_else(|_| "Handoff will appear after Stage 9 delivery.".into());
+    let study_guide = fs::read_to_string(layout.study_guide_path())
+        .unwrap_or_else(|_| "Study guide & Quick lessons will appear after Stage 9.".into());
+    let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let quiz = match (reqs.as_ref(), bind.as_ref()) {
+        (Some(r), Some(b)) => Some(generate_quiz_bank(&id, r, b, &sources, &deliverable, tone)),
+        _ => None,
+    };
+    let completed = count_tui_completed_stages(&layout, has_delivered);
+    Some(JobSummary {
+        job_id: id,
+        title,
+        profile_badge,
+        effective_level_detail,
+        route_context_summary,
+        level,
+        completed_stages: completed.min(9),
+        deliverable,
+        handoff,
+        study_guide,
+        quiz,
+    })
+}
 
-        out.push(JobSummary {
-            job_id: id,
-            title,
-            profile_badge,
-            level,
-            completed_stages: completed.min(9),
-            deliverable,
-            handoff,
-            study_guide,
-            quiz,
-        });
+fn count_tui_completed_stages(layout: &homeworky::paths::JobLayout, has_delivered: bool) -> usize {
+    if has_delivered {
+        return 9;
     }
-    out
+    let mut c = 0;
+    if layout.requirements_path().is_file() {
+        c += 1;
+    }
+    if layout.sources_path().is_file() {
+        c += 1;
+    }
+    if layout.outline_path().is_file() {
+        c += 1;
+    }
+    if layout.draft_dir().join("full-draft.md").is_file() {
+        c += 2;
+    }
+    if layout.qa_report_path().is_file() {
+        c += 2;
+    }
+    c
 }
 
 fn slice_study_guide(md: &str, slice: usize, reveal: bool) -> String {

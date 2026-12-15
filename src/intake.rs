@@ -192,6 +192,8 @@ pub struct FramingBrief {
     pub length: BriefSlot,
     /// Implied but unstated requirements.
     pub implied_requirements: BriefSlot,
+    /// Transparency summary of job-relevant profile context shared with routes vs kept local.
+    pub route_context_disclosure: String,
     /// Real gaps left as concise questions for the user.
     pub open_gaps: Vec<OpenGap>,
 }
@@ -244,6 +246,12 @@ impl FramingBrief {
             "Implied but unstated requirements",
             &self.implied_requirements,
         );
+
+        if !self.route_context_disclosure.is_empty() {
+            let _ = writeln!(out, "### Context shared with route [inferred]");
+            let _ = writeln!(out, "{}", self.route_context_disclosure);
+            let _ = writeln!(out);
+        }
 
         let _ = writeln!(out, "## Open questions");
         let _ = writeln!(out);
@@ -981,11 +989,13 @@ fn build_brief_and_requirements(
     } else {
         SlotStatus::Missing
     };
-    let profile_bind = profile.bind(
+    let doc_level = extract_expected_level(text);
+    let profile_bind = profile.bind_with_assignment_level(
         request.today,
         request.explicit_date.as_deref(),
         header_slots.detected_date_format.as_deref(),
         course_from_text.as_deref(),
+        doc_level.clone(),
         request.level_override.clone(),
     );
 
@@ -1019,12 +1029,8 @@ fn build_brief_and_requirements(
         &profile_bind,
         &mut open_gaps,
     );
-    let expected_level = build_level_slot(
-        &mut open_gaps,
-        extract_expected_level(text).as_ref(),
-        profile,
-        &profile_bind,
-    );
+    let expected_level =
+        build_level_slot(&mut open_gaps, doc_level.as_ref(), profile, &profile_bind);
     let prior_materials = build_prior_materials_slot(text, &ingested.prior_examples);
     let due_date_slot = build_due_date_slot(&mut open_gaps, extract_due_date(text));
     let length_slot = if length_conflict {
@@ -1036,6 +1042,9 @@ fn build_brief_and_requirements(
     };
     let implied_requirements =
         build_implied_slot(output_mode, &format_rules, &profile_bind, &rubric);
+    let route_context_disclosure = profile_bind
+        .route_context_disclosure(format_rules.citation_style.as_deref())
+        .summary_text();
 
     let brief = FramingBrief {
         job_id: request.job_id.clone(),
@@ -1051,6 +1060,7 @@ fn build_brief_and_requirements(
         due_date: due_date_slot,
         length: length_slot,
         implied_requirements,
+        route_context_disclosure,
         open_gaps: open_gaps.clone(),
     };
     let requirements = Requirements {
@@ -1271,52 +1281,79 @@ fn build_level_slot(
     profile: &Profile,
     profile_bind: &ProfileBind,
 ) -> BriefSlot {
-    let Some(doc_level) = doc_level else {
+    let resolution = profile_bind.level_resolution();
+
+    if resolution.job_override.is_some() {
+        let note = resolution.conflict.clone().unwrap_or_else(|| {
+            format!(
+                "Using explicit per-job override; saved profile '{}' (default: {}) is unchanged.",
+                profile.id,
+                profile.level.as_canonical()
+            )
+        });
+        return BriefSlot::quoted(resolution.summary_line(), Some(note));
+    }
+
+    let Some(doc_level) = doc_level.filter(|l| !l.is_unspecified()) else {
+        if resolution.effective.is_unspecified() {
+            return BriefSlot::missing(format!(
+                "Neither the assignment nor profile '{}' states a level (left unspecified; never defaulted to grade-10).",
+                profile.id
+            ));
+        }
         return BriefSlot::inferred(
             format!(
-                "{} (from bound profile '{}')",
-                profile_bind.effective_level().as_canonical(),
+                "{} (profile default from '{}')",
+                resolution.effective.as_canonical(),
                 profile.id
             ),
-            Some("Assignment did not state a level; using bound profile.".into()),
+            Some("Assignment did not state a level; using saved profile default.".into()),
         );
     };
 
-    if doc_level == profile_bind.effective_level() {
-        BriefSlot::quoted(
+    if profile.level.is_unspecified() {
+        return BriefSlot::quoted(
             format!(
-                "{} (matches profile '{}')",
+                "{} (assignment requirement; profile '{}' default is unspecified)",
                 doc_level.as_canonical(),
                 profile.id
             ),
-            Some("Stated in assignment and matches bound profile.".into()),
+            Some(
+                "Using assignment-stated level for this job without changing the saved profile."
+                    .into(),
+            ),
+        );
+    }
+
+    if doc_level.is_equivalent_to(&profile.level) {
+        BriefSlot::quoted(
+            format!(
+                "{} (matches profile '{}' default '{}')",
+                doc_level.as_canonical(),
+                profile.id,
+                profile.level.as_canonical()
+            ),
+            Some("Stated in assignment and aligned with saved profile default.".into()),
         )
     } else {
         push_gap(
             open_gaps,
             "expected_level",
             format!(
-                "Assignment mentions '{}' while profile '{}' is '{}'. Pitch to the profile or override for this job?",
+                "Assignment states '{}' while saved profile '{}' defaults to '{}'. Keep the profile default or apply a per-job override?",
                 doc_level.as_canonical(),
                 profile.id,
-                profile_bind.effective_level().as_canonical()
+                profile.level.as_canonical()
             ),
-            "By default homeworky pitches to the bound profile without changing it.".into(),
+            "Setting a per-job override applies to this assignment only and never modifies your saved profile.".into(),
             vec![
-                format!(
-                    "Use profile ({})",
-                    profile_bind.effective_level().as_canonical()
-                ),
+                format!("Use profile ({})", profile.level.as_canonical()),
                 format!("Override to assignment ({})", doc_level.as_canonical()),
             ],
         );
         BriefSlot::quoted(
-            format!(
-                "Assignment states {}; bound profile is {} (pitching to profile by default)",
-                doc_level.as_canonical(),
-                profile_bind.effective_level().as_canonical()
-            ),
-            Some("Level mismatch flagged for confirmation.".into()),
+            resolution.summary_line(),
+            Some("Level conflict flagged for confirmation; saved profile is unchanged.".into()),
         )
     }
 }
@@ -1410,6 +1447,20 @@ pub fn answer_question(
         if !chosen.is_empty() {
             reqs.format_rules.citation_style = Some(chosen);
         }
+    } else if answered.field == "expected_level"
+        && let Ok(mut bind) = ProfileBind::read_from_job(&layout)
+    {
+        let trimmed = answer.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("use profile") {
+            bind.level_override = None;
+        } else if lower.starts_with("override to assignment") {
+            bind.level_override = bind.assignment_level.clone();
+        } else {
+            let parsed = EducationLevel::parse(trimmed)?;
+            bind.level_override = (!parsed.is_unspecified()).then_some(parsed);
+        }
+        bind.write_to_job(&layout)?;
     }
 
     qfile.write_to_file(&layout.questions_path())?;
