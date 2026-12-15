@@ -136,13 +136,13 @@ Exit: Met (`tests/wave12_profiles_and_routes.rs`).
 
 Exit: Met (`crates/homeworky-gui/src/markdown.rs`, `crates/homeworky-gui/src/workspace.rs`, `crates/homeworky-gui/tests/gui_smoke.rs`, visually audited 1280x800 screenshots).
 
-## Wave 14: Cross-surface qualification pilot (issue #13) and native desktop packaging
+## Wave 14: Cross-surface qualification pilot (issue #13) and native desktop packaging (complete)
 
-- Execute one end-to-end synthetic local-only qualification trace across CLI, native desktop (`homeworky-gui`), native TUI (`homeworky-tui`), and MCP/skill client (`homeworky-mcp`), verifying start -> draft -> QA/source inspection -> refusal/no-fallback -> interrupted resume.
-- Publish `docs/support-matrix.md` (`shipped`, `preview`, `planned`, `intentionally absent`) per surface and OS/arch target with evidence links and explicitly labeled untested targets.
-- Add native cross-platform desktop packaging assets (`Packager.toml` for `.dmg`, `.msi`/NSIS, `.AppImage`/`.deb`, desktop entry, and vector/raster app icons).
+- Executed an offline synthetic local-only qualification pilot (`tests/wave14_qualification_pilot.rs`, `crates/homeworky-gui/tests/gui_smoke.rs`, `crates/homeworky-tui/tests/tui_render.rs`, `crates/homeworky-mcp/tests/mcp_conformance.rs`) tracing start -> clearly labeled draft -> QA/source inspection -> terminal refusal (`auto_rerouted: false`, no fallback) -> interrupted step resume recovery across CLI, native desktop, native TUI, and MCP `2026-07-28`.
+- Published [docs/support-matrix.md](docs/support-matrix.md) with per-surface and per-OS/arch support statuses (`shipped`, `preview`, `planned`, `intentionally absent`), concrete evidence links, explicitly labeled untested targets, and operations unavailable by design to MCP/skill clients.
+- Added cross-platform native desktop packaging assets (`crates/homeworky-gui/Packager.toml`, `assets/icon.svg`, `assets/icon.png`, and `assets/homeworky.desktop`).
 
-Exit: Qualification evidence recorded, `docs/support-matrix.md` published, issue #13 closed, green CI on `main`.
+Exit: Met (`docs/support-matrix.md`, `tests/wave14_qualification_pilot.rs`, `crates/homeworky-gui/Packager.toml`, issue #13).
 
 ## Wave 15 (planned, pending open-question decisions): Document formats, OCR/vision, hosted TLS crate, and model-powered tutoring
 

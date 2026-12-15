@@ -237,7 +237,10 @@ fn has_recorded_refusal(layout: &JobLayout) -> bool {
     }
     if let Ok(raw) = fs::read_to_string(layout.receipt_path())
         && let Ok(val) = json::parse(&raw)
-        && val.get_str("outcome") == Some("refused")
+        && val
+            .get("refusals")
+            .and_then(json::JsonValue::as_array)
+            .is_some_and(|arr| !arr.is_empty())
     {
         return true;
     }

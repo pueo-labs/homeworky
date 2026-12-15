@@ -37,7 +37,7 @@ The fuller write-up, including a short note on responsibility, is in [docs/why.m
 - You're responsible for how you use the output.
 - This is not legal advice.
 
-Status: implemented across Waves 1 through 13. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md).
+Status: implemented across Waves 1 through 14. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
 
 ## Interface
 

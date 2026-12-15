@@ -1,0 +1,44 @@
+# Native cross-platform desktop packaging configuration for `cargo-packager`
+# Produces native installers without Electron or any webview runtime:
+#   - Windows: .msi (WiX) and .exe (NSIS)
+#   - macOS:   .app bundle and .dmg disk image
+#   - Linux:   .AppImage and .deb package
+#
+# Run from workspace root with cargo-packager installed:
+#   cargo build --release -p homeworky-gui --locked
+#   cargo packager --config crates/homeworky-gui/Packager.toml --release
+
+name = "homeworky"
+product-name = "homeworky"
+version = "0.1.2"
+identifier = "dev.pueolabs.homeworky"
+publisher = "pueo-labs"
+homepage = "https://github.com/pueo-labs/homeworky"
+description = "Local-first multi-route drafting studio (pure native desktop app)"
+long-description = """
+homeworky turns an assignment or long-form brief and a local profile into one
+reviewed draft to consider, plus an optional study guide and handoff note.
+Local-first, zero telemetry, pure native Rust and Slint with no Electron or webview.
+"""
+authors = ["pueo-labs"]
+license = "Apache-2.0"
+out-dir = "../../target/packages"
+icons = ["assets/icon.png"]
+category = "Education"
+
+[[binaries]]
+path = "../../target/release/homeworky-gui"
+main = true
+
+[nsis]
+install-mode = "currentUser"
+
+[deb]
+desktop-template = "assets/homeworky.desktop"
+section = "education"
+
+[appimage]
+desktop-template = "assets/homeworky.desktop"
+
+[macos]
+minimum-system-version = "12.0"

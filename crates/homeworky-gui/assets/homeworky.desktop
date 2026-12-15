@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=homeworky
+GenericName=Drafting Studio
+Comment=Local-first multi-route drafting studio
+Exec=homeworky-gui %F
+Icon=homeworky
+Terminal=false
+Categories=Education;Office;Utility;
+MimeType=text/markdown;text/plain;application/pdf;
+StartupWMClass=homeworky
+Keywords=homework;writing;drafting;study;local;

@@ -102,6 +102,65 @@ fn native_slint_gui_renders_all_studio_views_and_themes_headlessly() {
 }
 
 #[test]
+fn gui_observes_refused_and_delivered_jobs_consistently_with_engine() {
+    let root = temp_root("qual");
+    let data = DataDir::new(&root);
+
+    let profile = Profile {
+        id: "pilot".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        course: Some("Environmental Science 201".into()),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "refused-job".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: "Write an essay on urban green roofs.".into(),
+            }],
+            explicit_date: None,
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 14,
+            },
+        },
+    )
+    .expect("intake");
+
+    fs::write(
+        intake.layout.receipt_path(),
+        r#"{"schema_version":1,"job_id":"refused-job","refusals":[{"stage":"research","route_id":"local-openai","host":"127.0.0.1","model":"pilot-local","auto_rerouted":false}]}"#,
+    )
+    .expect("write refusal receipt");
+
+    let state = GuiState::load(data);
+    let job = state
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "refused-job")
+        .expect("gui loaded refused job");
+    assert!(job.has_refusal, "desktop must surface recorded refusal");
+    assert!(
+        job.handoff.to_ascii_lowercase().contains("refusal")
+            && job.handoff.contains("auto_rerouted: false"),
+        "desktop handoff fallback must state terminal refusal honestly"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn gui_state_handles_dropped_files_and_open_question_answers() {
     let root = temp_root("dnd");
     let data = DataDir::new(&root);

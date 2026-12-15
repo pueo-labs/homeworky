@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#18181B"/>
+  <rect x="14" y="14" width="228" height="228" rx="50" fill="none" stroke="#2E2E36" stroke-width="4"/>
+  <!-- Crisp geometric lowercase 'h' monogram -->
+  <path d="M74 62 H102 V114 C110 104 123 98 139 98 C166 98 182 115 182 144 V194 H154 V148 C154 131 145 122 130 122 C113 122 102 133 102 150 V194 H74 Z" fill="#F4F4F5"/>
+  <!-- Subtle calm indigo studio dot -->
+  <circle cx="192" cy="70" r="11" fill="#4263EB"/>
+</svg>
