@@ -2134,6 +2134,7 @@ dependencies = [
  "rfd",
  "slint",
  "slint-build",
+ "zip",
 ]
 
 [[package]]

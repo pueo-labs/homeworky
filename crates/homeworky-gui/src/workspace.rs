@@ -1,6 +1,7 @@
 //! Local workspace data loading, drag-and-drop file staging, clipboard/folder actions,
 //! and profile/question updates for `homeworky-gui`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,18 +10,19 @@ use std::time::Duration;
 use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
 use homeworky::json;
-use homeworky::paths::{DataDir, JobLayout, validate_id};
+use homeworky::paths::{DataDir, JobLayout, validate_id, write_atomic};
 use homeworky::planner::{CallOutcome, read_ledger};
 use homeworky::profile::{EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
-use homeworky::retention::{Config, resolve_local_url};
+use homeworky::retention::{Config, JobMeta, now_epoch_secs, resolve_local_url, set_job_pinned};
 use homeworky::routes::{
     RouteStatus, SystemProbeEnv, detect_routes, is_valid_opt_in_route, policy_notice_for,
 };
-use homeworky::schema::{OpenGap, QuestionsFile, Requirements};
-use homeworky::sources::read_source_records;
-use homeworky_docs::docx::export_markdown_to_docx;
-use homeworky_docs::{ExtractOptions, intake_sources_from_document};
+use homeworky::schema::{OpenGap, OutputMode, QuestionsFile, Requirements};
+use homeworky::sources::{SourceKind, SourceRecord, append_source_record, read_source_records};
+use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
+use homeworky_docs::odt::fill_odt_form;
+use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
 #[derive(Clone, Debug)]
@@ -39,8 +41,12 @@ pub struct GuiJob {
     pub completed_stages: usize,
     /// Whether this job recorded a terminal policy refusal.
     pub has_refusal: bool,
+    /// Whether this job's `work/` folder is pinned against 180-day pruning.
+    pub is_pinned: bool,
     /// Primary deliverable Markdown (or intake framing brief fallback before Stage 9).
     pub deliverable: String,
+    /// Work directory path (`<data-dir>/work/<job-id>`).
+    pub work_dir: PathBuf,
     /// Output directory path (`<data-dir>/output/<job-id>`).
     pub output_dir: PathBuf,
     /// Handoff Markdown.
@@ -51,12 +57,49 @@ pub struct GuiJob {
     pub qa_summary: String,
     /// Concise sources count line.
     pub qa_sources: String,
+    /// Individual cited source entries (`[S1] Title (kind)`).
+    pub qa_source_items: Vec<String>,
+    /// Concise receipt audit summary (hosts, calls, spend, or refusal).
+    pub qa_receipt_summary: String,
     /// Formatted rubric check lines (never predicted grades).
     pub qa_rubric_lines: Vec<String>,
     /// Open intake questions from `questions.json`.
     pub open_questions: Vec<OpenGap>,
     /// Optional 20+ question Quiz Me bank.
     pub quiz: Option<QuizBank>,
+}
+
+/// Role assigned to a dropped or attached file in New Assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedFileRole {
+    /// Governing assignment prompt, rubric, or worksheet.
+    Assignment,
+    /// Course book chapter, article, or lecture notes ingested as Stage 2 source `[S<n>]`.
+    Reading,
+    /// Non-governing prior example that never overrides the current rubric.
+    PriorExample,
+}
+
+impl StagedFileRole {
+    /// Short display label for the role toggle button.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Assignment => "Assignment",
+            Self::Reading => "Reading",
+            Self::PriorExample => "Prior Example",
+        }
+    }
+
+    /// Cycles to the next role on click.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Assignment => Self::Reading,
+            Self::Reading => Self::PriorExample,
+            Self::PriorExample => Self::Assignment,
+        }
+    }
 }
 
 /// One staged file dropped or attached in New Assignment.
@@ -66,12 +109,12 @@ pub struct StagedFile {
     pub path: PathBuf,
     /// Display filename.
     pub name: String,
-    /// Short type label (`Markdown`, `Text`, `PDF`, `Image`, `File`).
+    /// Short type label (`Markdown`, `Text`, `PDF`, `DOCX`, `ODT`, `Image`, `File`).
     pub kind_label: String,
-    /// Whether this file should be treated as readable UTF-8 text.
+    /// Whether this file has extractable text locally.
     pub is_text: bool,
-    /// Whether the user marked this file as a non-governing prior example.
-    pub is_prior_example: bool,
+    /// Role assigned to this file (`Assignment`, `Reading`, or `PriorExample`).
+    pub role: StagedFileRole,
 }
 
 /// Structured route inventory entry for the Routes view.
@@ -144,6 +187,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
     let completed_stages = count_completed_stages(&layout);
     let has_refusal = has_recorded_refusal(&layout);
+    let is_pinned = JobMeta::read_from_job(&layout).is_ok_and(|m| m.pinned);
 
     let title = reqs
         .as_ref()
@@ -175,6 +219,12 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     } else {
         format!("{} source(s) recorded in sources.jsonl", sources.len())
     };
+    let qa_source_items: Vec<String> = sources
+        .iter()
+        .take(12)
+        .map(|s| format!("[{}] {} ({})", s.id, s.title, s.kind.as_str()))
+        .collect();
+    let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
     let open_questions =
         QuestionsFile::read_from_file(&layout.questions_path()).map_or_default(|qf| qf.questions);
     let quiz = reqs
@@ -190,12 +240,16 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         level,
         completed_stages,
         has_refusal,
+        is_pinned,
         deliverable,
+        work_dir: layout.work_dir().to_path_buf(),
         output_dir: layout.output_dir().to_path_buf(),
         handoff,
         study_guide,
         qa_summary,
         qa_sources,
+        qa_source_items,
+        qa_receipt_summary,
         qa_rubric_lines,
         open_questions,
         quiz,
@@ -257,6 +311,32 @@ fn has_recorded_refusal(layout: &JobLayout) -> bool {
         return true;
     }
     false
+}
+
+fn read_receipt_summary(layout: &JobLayout, has_refusal: bool) -> String {
+    if has_refusal {
+        return "Receipt: terminal vendor policy refusal recorded (auto_rerouted: false).".into();
+    }
+    let entries = read_ledger(&layout.ledger_path()).unwrap_or_default();
+    if !entries.is_empty() {
+        let mut hosts: Vec<String> = entries.iter().map(|e| e.host.clone()).collect();
+        hosts.sort();
+        hosts.dedup();
+        let total_cents: u64 = entries
+            .iter()
+            .map(|e| e.observed_cost_cents)
+            .fold(0, u64::saturating_add);
+        let cost = format!("${}.{:02}", total_cents / 100, total_cents % 100);
+        return format!(
+            "Receipt: {} call(s) via {} - spend {cost}",
+            entries.len(),
+            hosts.join(", ")
+        );
+    }
+    if layout.receipt_path().is_file() {
+        return "Receipt saved (0 external model calls; $0.00).".into();
+    }
+    "No model calls recorded yet ($0.00).".into()
 }
 
 fn read_qa_summary(layout: &JobLayout) -> (String, Vec<String>) {
@@ -500,16 +580,169 @@ pub fn set_route_opt_in(
     }
 }
 
-/// Exports the selected job's deliverable Markdown directly to a native `.docx` Word file
-/// inside `output/<job-id>/<job-id>.docx` in pure Rust (zero pandoc required).
+/// Loads saved `(theme_mode_idx, tone_mode_idx)` preferences from `<data-dir>/config.json`.
+#[must_use]
+pub fn load_ui_prefs_from_config(data_dir: &DataDir) -> (i32, i32) {
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let theme = match config.ui_theme.as_deref() {
+        Some("light") => 0,
+        Some("green") => 2,
+        Some("amber") => 3,
+        _ => 1,
+    };
+    let tone = match config.fun_tone.as_deref() {
+        Some("plain") => 0,
+        Some("hype") => 2,
+        Some("unhinged") => 3,
+        _ => 1,
+    };
+    (theme, tone)
+}
+
+/// Persists the chosen UI theme and/or Quiz tone into `<data-dir>/config.json`.
+///
+/// # Errors
+///
+/// Returns a descriptive error string if saving `config.json` fails.
+pub fn save_ui_prefs_to_config(
+    data_dir: &DataDir,
+    theme_mode: Option<i32>,
+    tone_mode: Option<i32>,
+) -> Result<(), String> {
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    if let Some(t) = theme_mode {
+        config.ui_theme = Some(
+            match t {
+                0 => "light",
+                2 => "green",
+                3 => "amber",
+                _ => "dark",
+            }
+            .into(),
+        );
+    }
+    if let Some(tn) = tone_mode {
+        config.fun_tone = Some(
+            match tn {
+                0 => "plain",
+                2 => "hype",
+                3 => "unhinged",
+                _ => "chill",
+            }
+            .into(),
+        );
+    }
+    config.save(data_dir).map_err(|e| e.to_string())
+}
+
+/// Toggles retention pin protection on `work/<job-id>/` so 180-day pruning skips it.
+///
+/// # Errors
+///
+/// Returns an error string if the job metadata cannot be updated.
+pub fn toggle_job_pin(data_dir: &DataDir, job_id: &str, pinned: bool) -> Result<bool, String> {
+    let meta = set_job_pinned(data_dir, job_id, pinned).map_err(|e| e.to_string())?;
+    Ok(meta.pinned)
+}
+
+/// Exports the selected job to a native Office document inside `output/<job-id>/` in pure Rust:
+/// - For Fill-mode jobs with an original `.docx` or `.odt` form template in `brief/` and matching
+///   `answers.json` entries, produces a filled copy preserving the original template layout.
+/// - Otherwise composes a clean Word-compatible `.docx` from `deliverable.md` (zero `pandoc`).
 ///
 /// # Errors
 ///
 /// Returns an error string if exporting fails.
 pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
+    if let Some(filled_path) = try_fill_original_worksheet(job)? {
+        return Ok(filled_path);
+    }
     let dst = job.output_dir.join(format!("{}.docx", job.job_id));
     export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
     Ok(dst)
+}
+
+fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> {
+    let reqs_path = job.work_dir.join("requirements.json");
+    let Ok(reqs) = Requirements::read_from_file(&reqs_path) else {
+        return Ok(None);
+    };
+    if !matches!(reqs.output_mode, Some(OutputMode::Fill | OutputMode::Both)) {
+        return Ok(None);
+    }
+    let answers_path = job.output_dir.join("answers.json");
+    let Ok(raw_answers) = fs::read_to_string(&answers_path) else {
+        return Ok(None);
+    };
+    let answers = parse_answers_map(&raw_answers);
+    if answers.is_empty() {
+        return Ok(None);
+    }
+
+    let brief_dir = job.work_dir.join("brief");
+    let Ok(entries) = fs::read_dir(&brief_dir) else {
+        return Ok(None);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match ext.as_deref() {
+            Some("docx") => {
+                let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
+                let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
+                if report.fields_filled > 0 {
+                    return Ok(Some(dst));
+                }
+            }
+            Some("odt") => {
+                let dst = job.output_dir.join(format!("{}-filled.odt", job.job_id));
+                let report = fill_odt_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
+                if report.fields_filled > 0 {
+                    return Ok(Some(dst));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn parse_answers_map(raw: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(val) = json::parse(raw) else {
+        return map;
+    };
+    if let Some(name) = val.get_str("name") {
+        map.insert("name".into(), name.to_owned());
+        map.insert("student_name".into(), name.to_owned());
+        map.insert("Student Name".into(), name.to_owned());
+    }
+    if let Some(date) = val.get_str("date") {
+        map.insert("date".into(), date.to_owned());
+        map.insert("Date".into(), date.to_owned());
+    }
+    if let Some(arr) = val.get("answers").and_then(json::JsonValue::as_array) {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(ans) = item.get_str("proposed_answer") else {
+                continue;
+            };
+            let n = idx + 1;
+            if let Some(tid) = item.get_str("task_id") {
+                map.insert(tid.to_owned(), ans.to_owned());
+            }
+            if let Some(prompt) = item.get_str("prompt") {
+                map.insert(prompt.to_owned(), ans.to_owned());
+            }
+            map.insert(format!("q{n}"), ans.to_owned());
+            map.insert(format!("Q{n}"), ans.to_owned());
+            map.insert(format!("Question {n}"), ans.to_owned());
+            map.insert(format!("answer_{n}"), ans.to_owned());
+        }
+    }
+    map
 }
 
 /// Opens the native OS multi-file picker dialog (`rfd`: Windows Explorer / macOS Finder / Linux Portal).
@@ -567,28 +800,58 @@ pub fn classify_dropped_path(path: &Path) -> Result<StagedFile, String> {
         _ => ("File", false),
     };
     let lower = name.to_ascii_lowercase();
-    let is_prior_example = is_text
+    let is_assignment_hint =
+        lower.contains("rubric") || lower.contains("assignment") || lower.contains("prompt");
+    let role = if is_text
+        && !is_assignment_hint
         && (lower.contains("prior") || lower.contains("example") || lower.contains("sample"))
-        && !(lower.contains("rubric") || lower.contains("assignment") || lower.contains("prompt"));
+    {
+        StagedFileRole::PriorExample
+    } else if is_text
+        && !is_assignment_hint
+        && (lower.contains("chapter")
+            || lower.contains("reading")
+            || lower.contains("textbook")
+            || lower.contains("article")
+            || lower.contains("excerpt"))
+    {
+        StagedFileRole::Reading
+    } else {
+        StagedFileRole::Assignment
+    };
 
     Ok(StagedFile {
         path: path.to_path_buf(),
         name,
         kind_label: kind_label.into(),
         is_text,
-        is_prior_example,
+        role,
     })
 }
 
-/// Converts staged files plus optional pasted prompt text into [`IntakeSource`] entries,
-/// extracting text from readable `.pdf`, `.docx`, and `.odt` documents locally via
-/// `homeworky-docs` while preserving scanned PDFs and screenshots as [`IntakeSource::UnreadFile`].
+/// Converts staged `Assignment` and `PriorExample` files plus optional pasted prompt text into
+/// [`IntakeSource`] entries, extracting text from readable `.pdf`, `.docx`, and `.odt` documents
+/// locally via `homeworky-docs` (with optional local `tesseract` OCR when opted in).
+///
+/// Files tagged [`StagedFileRole::Reading`] are excluded here and ingested into Stage 2
+/// `research/` + `sources.jsonl` by [`ingest_staged_readings`].
 #[must_use]
-pub fn build_intake_sources(staged: &[StagedFile], prompt: &str) -> Vec<IntakeSource> {
+pub fn build_intake_sources(
+    staged: &[StagedFile],
+    prompt: &str,
+    use_local_ocr: bool,
+) -> Vec<IntakeSource> {
     let mut sources = Vec::new();
-    let opts = ExtractOptions::default();
+    let opts = ExtractOptions {
+        enable_local_ocr: use_local_ocr,
+        ..ExtractOptions::default()
+    };
     for file in staged {
-        match intake_sources_from_document(&file.path, file.is_prior_example, &opts) {
+        if file.role == StagedFileRole::Reading {
+            continue;
+        }
+        let is_prior = file.role == StagedFileRole::PriorExample;
+        match intake_sources_from_document(&file.path, is_prior, &opts) {
             Ok(extracted) => sources.extend(extracted),
             Err(_) => sources.push(IntakeSource::UnreadFile {
                 path: file.path.clone(),
@@ -603,6 +866,61 @@ pub fn build_intake_sources(staged: &[StagedFile], prompt: &str) -> Vec<IntakeSo
         });
     }
     sources
+}
+
+/// Extracts and ingests any staged [`StagedFileRole::Reading`] files directly into Stage 2
+/// `work/<job-id>/research/` and `sources.jsonl` as `[S<n>]` `provided_reading` records.
+///
+/// Returns the number of reading sources successfully ingested.
+#[must_use]
+pub fn ingest_staged_readings(
+    layout: &JobLayout,
+    staged: &[StagedFile],
+    use_local_ocr: bool,
+) -> usize {
+    let opts = ExtractOptions {
+        enable_local_ocr: use_local_ocr,
+        ..ExtractOptions::default()
+    };
+    let existing = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let mut next_num = existing.len() + 1;
+    let mut ingested = 0usize;
+    let now = now_epoch_secs();
+
+    for file in staged.iter().filter(|f| f.role == StagedFileRole::Reading) {
+        let Ok(extracted) = extract_document(&file.path, &opts) else {
+            continue;
+        };
+        let Some(text) = extracted.text.filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let id = format!("S{next_num}");
+        let rel_path = format!("research/reading-{next_num:02}.md");
+        let full_path = layout.work_dir().join(&rel_path);
+        if write_atomic(&full_path, text.as_bytes()).is_err() {
+            continue;
+        }
+        let excerpt: String = text
+            .split_whitespace()
+            .take(40)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let rec = SourceRecord {
+            id,
+            kind: SourceKind::ProvidedReading,
+            title: file.name.clone(),
+            url_or_citation: file.path.display().to_string(),
+            retrieved_at_epoch_secs: now,
+            route: "user".into(),
+            excerpt,
+            stored_path: rel_path,
+        };
+        if append_source_record(&layout.sources_path(), &rec).is_ok() {
+            next_num += 1;
+            ingested += 1;
+        }
+    }
+    ingested
 }
 
 /// Suggests a clean validated job ID slug from attached files or prompt text.
@@ -756,11 +1074,11 @@ mod tests {
         let f1 = classify_dropped_path(&essay).expect("md");
         let f2 = classify_dropped_path(&sample).expect("prior");
         let f3 = classify_dropped_path(&pdf).expect("pdf");
-        assert!(f1.is_text && !f1.is_prior_example);
-        assert!(f2.is_text && f2.is_prior_example);
+        assert!(f1.is_text && f1.role == StagedFileRole::Assignment);
+        assert!(f2.is_text && f2.role == StagedFileRole::PriorExample);
         assert_eq!(f3.kind_label, "PDF");
 
-        let sources = build_intake_sources(&[f1.clone(), f2, f3], "Extra note");
+        let sources = build_intake_sources(&[f1.clone(), f2, f3], "Extra note", false);
         assert_eq!(sources.len(), 4);
         assert!(matches!(sources[0], IntakeSource::TextFile(_)));
         assert!(matches!(sources[1], IntakeSource::PriorExampleFile(_)));

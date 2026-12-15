@@ -15,8 +15,8 @@ use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::schema::QuestionsFile;
 use homeworky_gui::workspace::{
-    build_intake_sources, export_job_docx, probe_routes_snapshot, save_question_answer,
-    save_route_settings_to_config, set_route_opt_in,
+    StagedFileRole, build_intake_sources, export_job_docx, probe_routes_snapshot,
+    save_question_answer, save_route_settings_to_config, set_route_opt_in,
 };
 use homeworky_gui::{GuiState, render_screenshots_to_dir};
 
@@ -203,8 +203,8 @@ fn gui_state_handles_dropped_files_and_open_question_answers() {
     ]);
     assert!(msg.contains("Attached 3 file(s)"), "unexpected msg: {msg}");
     assert_eq!(state.staged_files.len(), 3);
-    assert!(!state.staged_files[0].is_prior_example);
-    assert!(state.staged_files[1].is_prior_example);
+    assert_eq!(state.staged_files[0].role, StagedFileRole::Assignment);
+    assert_eq!(state.staged_files[1].role, StagedFileRole::PriorExample);
     assert_eq!(state.staged_files[2].kind_label, "PDF");
 
     // Run intake with no course so an open question is generated, then answer it via GUI helper.
@@ -279,7 +279,7 @@ fn gui_docx_drop_extract_and_export_roundtrip() {
     assert_eq!(state.staged_files[0].kind_label, "DOCX");
     assert!(state.staged_files[0].is_text);
 
-    let sources = build_intake_sources(&state.staged_files, "");
+    let sources = build_intake_sources(&state.staged_files, "", false);
     let intake = run_intake(
         &data,
         &profile,

@@ -216,8 +216,20 @@ impl TuiApp {
     /// Loads all jobs and local route inventory from `data_dir`.
     #[must_use]
     pub fn load(data_dir: &DataDir) -> Self {
-        let jobs = scan_jobs(data_dir, FunTone::Chill);
         let config = Config::load_or_default(data_dir).unwrap_or_default();
+        let theme = match config.ui_theme.as_deref() {
+            Some("light") => TuiTheme::Light,
+            Some("green") => TuiTheme::PhosphorGreen,
+            Some("amber") => TuiTheme::AmberCrt,
+            _ => TuiTheme::Dark,
+        };
+        let tone = match config.fun_tone.as_deref() {
+            Some("plain") => FunTone::Plain,
+            Some("hype") => FunTone::Hype,
+            Some("unhinged") => FunTone::Unhinged,
+            _ => FunTone::Chill,
+        };
+        let jobs = scan_jobs(data_dir, tone);
         let inv = detect_routes(&SystemProbeEnv, &config, None, Duration::from_millis(400));
         let route_lines = inv
             .routes
@@ -241,7 +253,7 @@ impl TuiApp {
             )
         };
         Self {
-            theme: TuiTheme::Dark,
+            theme,
             tab: ActiveTab::Dashboard,
             jobs,
             selected_job: 0,
@@ -249,9 +261,34 @@ impl TuiApp {
             guide_slice: 0,
             reveal_answer: false,
             quiz_index: 0,
-            tone: FunTone::Chill,
+            tone,
             route_lines,
             status_message,
+        }
+    }
+
+    /// Saves the active theme and Quiz tone preferences into `<data-dir>/config.json`.
+    pub fn save_prefs(&self, data_dir: &DataDir) {
+        if let Ok(mut config) = Config::load_or_default(data_dir) {
+            config.ui_theme = Some(
+                match self.theme {
+                    TuiTheme::Light => "light",
+                    TuiTheme::Dark => "dark",
+                    TuiTheme::PhosphorGreen => "green",
+                    TuiTheme::AmberCrt => "amber",
+                }
+                .into(),
+            );
+            config.fun_tone = Some(
+                match self.tone {
+                    FunTone::Plain => "plain",
+                    FunTone::Chill => "chill",
+                    FunTone::Hype => "hype",
+                    FunTone::Unhinged => "unhinged",
+                }
+                .into(),
+            );
+            let _ = config.save(data_dir);
         }
     }
 
@@ -874,7 +911,13 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
                     app.reload(data_dir);
                     false
                 }
-                KeyCode::Char(c) => app.handle_key(c),
+                KeyCode::Char(c) => {
+                    let should_quit = app.handle_key(c);
+                    if matches!(c, 't' | 'T' | 'm') {
+                        app.save_prefs(data_dir);
+                    }
+                    should_quit
+                }
                 KeyCode::Tab => app.handle_key('\t'),
                 KeyCode::Down => app.handle_key('j'),
                 KeyCode::Up => app.handle_key('k'),

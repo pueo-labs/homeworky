@@ -1,0 +1,395 @@
+//! Headless Slint interaction tests driving live `MainWindow` callbacks end-to-end:
+//! - Sidebar selection, search filtering, pin protection, and theme/tone persistence
+//! - Three-role drag-and-drop staging (`Assignment` / `Reading` / `Prior Example`) + Stage 2 reading indexing
+//! - Fill-mode `.docx` worksheet template fill-in via `export_deliverable_docx`
+//! - Study Guide slicing, inline `<details>` disclosure toggling, Quiz Me grading & tones
+//! - Personal Profile CRUD and two-step Level Advancement confirmation
+//! - Routes spend-cap persistence and policy-gated opt-in / opt-out flows
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use homeworky::deliver::{VoiceOptions, run_voice_and_deliver};
+use homeworky::fun::FunTone;
+use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
+use homeworky::paths::DataDir;
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
+use homeworky::retention::Config;
+use homeworky_gui::{GuiState, MainWindow, wire_callbacks};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::{Model, PhysicalSize, SharedString};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+static PLATFORM_INIT: OnceLock<()> = OnceLock::new();
+
+fn init_headless_platform() {
+    PLATFORM_INIT.get_or_init(|| {
+        struct HeadlessPlatform {
+            window: Rc<MinimalSoftwareWindow>,
+        }
+        impl slint::platform::Platform for HeadlessPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(PhysicalSize::new(1280, 800));
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform { window }));
+    });
+}
+
+fn temp_root(tag: &str) -> PathBuf {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root =
+        std::env::temp_dir().join(format!("homeworky-gui-cb-{tag}-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("mkdir");
+    root
+}
+
+fn seed_profile_and_delivered_job(data: &DataDir, job_id: &str, title: &str) {
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        course: Some("Environmental Science 201".into()),
+        about_me: Some("Urban ecology focus.".into()),
+        style_guide: Some("APA".into()),
+        writing_preferences: Some("Active voice.".into()),
+    };
+    ProfileStore::new(data).save(&profile).expect("save");
+
+    let intake = run_intake(
+        data,
+        &profile,
+        &IntakeRequest {
+            job_id: job_id.into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: format!(
+                    "Title: {title}\nWrite a 350 word essay analyzing urban green roofs.\n1. Explain stormwater retention.\n2. Address retrofit cost.\n"
+                ),
+            }],
+            explicit_date: Some("2026-12-15".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 15,
+            },
+        },
+    )
+    .expect("intake");
+
+    fs::write(
+        intake.layout.draft_dir().join("full-draft.md"),
+        "## Stormwater Retention\n\nGreen roofs absorb rainfall before storm drains peak [S1].\n",
+    )
+    .expect("draft");
+
+    let bind = ProfileBind::read_from_job(&intake.layout).expect("bind");
+    run_voice_and_deliver(
+        &intake.layout,
+        &intake.requirements,
+        &bind,
+        None,
+        1,
+        &VoiceOptions {
+            retonr_binary: None,
+            export_docx: false,
+            fun_tone: FunTone::Chill,
+        },
+    )
+    .expect("deliver");
+}
+
+#[test]
+fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
+    init_headless_platform();
+    let root = temp_root("nav");
+    let data = DataDir::new(&root);
+    seed_profile_and_delivered_job(&data, "alpha-roofs", "Urban Green Roofs");
+    seed_profile_and_delivered_job(&data, "beta-solar", "Community Solar Microgrids");
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    // Filter sidebar down to 1 job, select it, then clear filter.
+    win.invoke_set_job_filter(SharedString::from("solar"));
+    assert_eq!(win.get_jobs().row_count(), 1);
+    win.invoke_select_job(0);
+    assert_eq!(
+        win.get_active_job_title().as_str(),
+        "Community Solar Microgrids"
+    );
+    win.invoke_set_job_filter(SharedString::default());
+    assert_eq!(win.get_jobs().row_count(), 2);
+
+    // Pin and unpin active job.
+    assert!(!win.get_active_job_pinned());
+    win.invoke_toggle_pin_selected_job();
+    assert!(win.get_active_job_pinned());
+    win.invoke_toggle_pin_selected_job();
+    assert!(!win.get_active_job_pinned());
+
+    // Theme + tone persist to config.json and reload cleanly.
+    win.invoke_set_theme(3);
+    win.invoke_set_tone(2);
+    let cfg = Config::load_or_default(&data).expect("load cfg");
+    assert_eq!(cfg.ui_theme.as_deref(), Some("amber"));
+    assert_eq!(cfg.fun_tone.as_deref(), Some("hype"));
+    let reloaded = GuiState::load(data.clone());
+    assert_eq!(reloaded.theme_mode, 3);
+    assert_eq!(reloaded.tone, FunTone::Hype);
+
+    // Export deliverable .docx + Guide slice + Disclosure toggle.
+    win.invoke_export_deliverable_docx();
+    assert!(win.get_status_message().contains("Exported"));
+    win.invoke_set_guide_slice(0);
+    win.invoke_toggle_guide_disclosure(0);
+    win.invoke_toggle_guide_disclosure(0);
+
+    // Quiz Me check / reveal / next.
+    win.invoke_check_quiz_answer(SharedString::from("stormwater retention"));
+    assert!(win.get_quiz_revealed());
+    win.invoke_reveal_quiz_answer();
+    win.invoke_next_quiz_question();
+    assert!(!win.get_quiz_revealed());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn callbacks_drive_three_role_staging_profile_studio_and_route_opt_in() {
+    init_headless_platform();
+    let root = temp_root("studio");
+    let data = DataDir::new(&root);
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    // Create + save a profile, then test two-step Advance Level (cancel -> confirm).
+    win.invoke_new_profile();
+    win.set_prof_id(SharedString::from("sam"));
+    win.set_prof_name(SharedString::from("Sam Chen"));
+    win.set_prof_level(SharedString::from("grade-10"));
+    win.set_prof_style_guide(SharedString::from("MLA"));
+    win.set_prof_writing_prefs(SharedString::from("Short clear sentences."));
+    win.set_prof_about_me(SharedString::from("Robotics club captain."));
+    win.invoke_save_profile();
+    assert_eq!(win.get_profiles().row_count(), 1);
+
+    win.invoke_select_profile(0);
+    win.invoke_request_advance_level();
+    assert!(win.get_prof_advance_pending());
+    win.invoke_cancel_advance_level();
+    assert!(!win.get_prof_advance_pending());
+
+    win.invoke_request_advance_level();
+    win.invoke_confirm_advance_level();
+    assert_eq!(win.get_prof_level().as_str(), "grade-11");
+
+    // Stage Assignment + auto-detected Reading + Prior Example, cycle role, remove, and run intake!
+    let prompt_file = root.join("robotics-prompt.md");
+    let reading_file = root.join("chapter-2-sensors.md");
+    let extra_file = root.join("scratch-note.txt");
+    fs::write(
+        &prompt_file,
+        "Write a 300 word lab report on ultrasonic sensors.",
+    )
+    .expect("w");
+    fs::write(
+        &reading_file,
+        "Ultrasonic rangefinders measure time-of-flight pulses at 40 kHz.",
+    )
+    .expect("w");
+    fs::write(&extra_file, "Temporary note.").expect("w");
+
+    win.invoke_add_file_path(SharedString::from(prompt_file.to_string_lossy().as_ref()));
+    win.invoke_add_file_path(SharedString::from(reading_file.to_string_lossy().as_ref()));
+    win.invoke_add_file_path(SharedString::from(extra_file.to_string_lossy().as_ref()));
+    assert_eq!(win.get_staged_files().row_count(), 3);
+    assert_eq!(
+        win.get_staged_files()
+            .row_data(1)
+            .expect("row1")
+            .role_label
+            .as_str(),
+        "Reading"
+    );
+
+    // Cycle role on extra_file (Assignment -> Reading -> Prior Example) and remove it.
+    win.invoke_toggle_staged_file_role(2);
+    assert_eq!(
+        win.get_staged_files()
+            .row_data(2)
+            .expect("row2")
+            .role_label
+            .as_str(),
+        "Reading"
+    );
+    win.invoke_remove_staged_file(2);
+    assert_eq!(win.get_staged_files().row_count(), 2);
+
+    // Run intake-only: indexes chapter-2-sensors.md into Stage 2 sources.jsonl!
+    win.set_draft_profile_id(SharedString::from("sam"));
+    win.invoke_start_drafting(false);
+    assert!(win.get_status_message().contains("1 reading(s) indexed"));
+    assert_eq!(win.get_qa_source_items().row_count(), 1);
+
+    // Routes settings + policy-gated opt-in + cancel + confirm + disable.
+    win.set_config_local_url(SharedString::from("http://127.0.0.1:11434"));
+    win.set_config_run_cap_usd(SharedString::from("0.50"));
+    win.set_config_week_cap_usd(SharedString::from("4.00"));
+    win.invoke_save_route_settings();
+    win.invoke_refresh_routes();
+
+    win.invoke_toggle_route(SharedString::from("openrouter"));
+    assert_eq!(win.get_pending_policy_route().as_str(), "openrouter");
+    win.invoke_cancel_enable_route();
+    assert_eq!(win.get_pending_policy_route().as_str(), "");
+
+    win.invoke_toggle_route(SharedString::from("openrouter"));
+    win.invoke_confirm_enable_route();
+    assert!(
+        win.get_status_message()
+            .contains("Enabled route 'openrouter'")
+    );
+    win.invoke_toggle_route(SharedString::from("openrouter"));
+    assert!(
+        win.get_status_message()
+            .contains("Disabled route 'openrouter'")
+    );
+
+    // Clear staged files callback + OCR toggle callback.
+    win.invoke_clear_staged_files();
+    win.invoke_toggle_local_ocr();
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fill_mode_docx_export_fills_original_worksheet_template() {
+    init_headless_platform();
+    let root = temp_root("fill-docx");
+    let data = DataDir::new(&root);
+
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(10),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+
+    // Build a real fillable .docx worksheet template with w:sdt controls.
+    let template = root.join("math-worksheet.docx");
+    let doc_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Fill in each blank below.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>1. Solve 2x + 3 = 11: _______</w:t></w:r></w:p>
+    <w:sdt>
+      <w:sdtPr><w:tag w:val="student_name"/></w:sdtPr>
+      <w:sdtContent><w:p><w:r><w:t>[name]</w:t></w:r></w:p></w:sdtContent>
+    </w:sdt>
+    <w:sdt>
+      <w:sdtPr><w:tag w:val="q1"/></w:sdtPr>
+      <w:sdtContent><w:p><w:r><w:t>[blank]</w:t></w:r></w:p></w:sdtContent>
+    </w:sdt>
+  </w:body>
+</w:document>"#;
+    {
+        let f = File::create(&template).expect("create");
+        let mut z = ZipWriter::new(f);
+        z.start_file(
+            "word/document.xml",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .expect("start");
+        z.write_all(doc_xml.as_bytes()).expect("write");
+        z.finish().expect("finish");
+    }
+
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "math-ws".into(),
+            sources: vec![
+                IntakeSource::PastedText {
+                    label: "ws.txt".into(),
+                    content: "Complete the worksheet and fill in each blank.\n1. Solve 2x + 3 = 11: _______\n".into(),
+                },
+                IntakeSource::UnreadFile {
+                    kind: homeworky::intake::UnreadSourceKind::from_path(&template),
+                    path: template,
+                },
+            ],
+            explicit_date: Some("2026-12-15".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 15,
+            },
+        },
+    )
+    .expect("intake");
+
+    fs::write(
+        intake.layout.draft_dir().join("full-draft.md"),
+        "1. x = 4\n",
+    )
+    .expect("draft");
+    let bind = ProfileBind::read_from_job(&intake.layout).expect("bind");
+    run_voice_and_deliver(
+        &intake.layout,
+        &intake.requirements,
+        &bind,
+        None,
+        1,
+        &VoiceOptions {
+            retonr_binary: None,
+            export_docx: false,
+            fun_tone: FunTone::Plain,
+        },
+    )
+    .expect("deliver");
+
+    let state = GuiState::load(data);
+    let job = state
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "math-ws")
+        .expect("job");
+    let exported = homeworky_gui::workspace::export_job_docx(job).expect("fill export");
+    assert!(
+        exported
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with("-filled.docx")),
+        "expected filled worksheet output, got {}",
+        exported.display()
+    );
+    let readback = homeworky_docs::docx::extract_docx(&exported).expect("read filled");
+    assert!(readback.text.contains("Alex Rivera"));
+    assert!(readback.text.contains("x = 4"));
+
+    let _ = fs::remove_dir_all(&root);
+}

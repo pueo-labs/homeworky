@@ -135,3 +135,21 @@ fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
 
     let _ = fs::remove_dir_all(data.root());
 }
+
+#[test]
+fn tui_persists_theme_and_tone_and_handles_navigation_keys() {
+    let data = temp_data_dir("prefs");
+    let mut app = TuiApp::load(&data);
+    assert!(!app.handle_key('t'));
+    assert!(!app.handle_key('m'));
+    app.save_prefs(&data);
+
+    let reloaded = TuiApp::load(&data);
+    assert_eq!(reloaded.theme, app.theme);
+    assert_eq!(reloaded.tone, app.tone);
+
+    for nav in ['1', '2', '3', '4', '5', '\t', 'j', 'k'] {
+        assert!(!app.handle_key(nav));
+    }
+    let _ = fs::remove_dir_all(data.root());
+}

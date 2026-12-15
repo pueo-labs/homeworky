@@ -19,21 +19,24 @@ use homeworky::deliver::{
 };
 use homeworky::fun::{FunTone, quiz_feedback_line, render_local_meme_card};
 use homeworky::intake::{IntakeRequest, run_intake};
-use homeworky::paths::DataDir;
-use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use homeworky::paths::{DataDir, write_atomic};
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::quiz::{AnswerGrade, grade_response};
 use homeworky::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use homeworky::retention::Config;
-use homeworky_routes::resolve_full_route_adapter;
+use homeworky::schema::Requirements;
+use homeworky_docs::ocr::detect_local_tesseract;
+use homeworky_routes::{enrich_study_guide_if_valid, resolve_full_route_adapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, build_intake_sources, classify_dropped_path,
-    copy_text_to_clipboard, export_job_docx, format_cents_usd, load_jobs, load_profiles,
-    open_folder_in_os, pick_homework_files_native, probe_routes_snapshot, route_policy_notice,
-    save_question_answer, save_route_settings_to_config, set_route_opt_in, slice_study_guide,
-    suggest_job_id,
+    copy_text_to_clipboard, export_job_docx, format_cents_usd, ingest_staged_readings, load_jobs,
+    load_profiles, load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
+    probe_routes_snapshot, route_policy_notice, save_question_answer,
+    save_route_settings_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
+    suggest_job_id, toggle_job_pin,
 };
 
 #[allow(missing_docs)]
@@ -52,7 +55,9 @@ pub struct GuiState {
     pub data_dir: DataDir,
     /// Loaded jobs snapshot.
     pub jobs: Vec<GuiJob>,
-    /// Selected job index.
+    /// Case-insensitive sidebar search filter query.
+    pub job_filter: String,
+    /// Selected job index into `jobs`.
     pub selected_job: usize,
     /// Loaded personal profiles.
     pub profiles: Vec<Profile>,
@@ -66,6 +71,12 @@ pub struct GuiState {
     pub route_snapshot: RouteSnapshot,
     /// Files dropped or attached for a new assignment.
     pub staged_files: Vec<StagedFile>,
+    /// Whether local `tesseract` is installed on `PATH`.
+    pub tesseract_available: bool,
+    /// Opt-in flag to run offline `tesseract` OCR on scanned PDFs/images during intake.
+    pub use_local_ocr: bool,
+    /// Saved UI theme mode (`0`=Light, `1`=Dark, `2`=Green, `3`=Amber).
+    pub theme_mode: i32,
     /// Study guide slice (`0`=2 min, `1`=15 min, `2`=Full).
     pub guide_slice: usize,
     /// Currently expanded inline disclosure IDs inside the Study Guide view.
@@ -95,9 +106,18 @@ impl GuiState {
             .unwrap_or(0);
         let profiles = load_profiles(&data_dir);
         let route_snapshot = probe_routes_snapshot(&data_dir);
+        let (theme_mode, tone_idx) = load_ui_prefs_from_config(&data_dir);
+        let tone = match tone_idx {
+            0 => FunTone::Plain,
+            2 => FunTone::Hype,
+            3 => FunTone::Unhinged,
+            _ => FunTone::Chill,
+        };
+        let tesseract_available = detect_local_tesseract().is_some();
         Self {
             data_dir,
             jobs,
+            job_filter: String::new(),
             selected_job,
             profiles,
             selected_profile: 0,
@@ -105,15 +125,39 @@ impl GuiState {
             pending_policy_route: None,
             route_snapshot,
             staged_files: Vec::new(),
+            tesseract_available,
+            use_local_ocr: false,
+            theme_mode,
             guide_slice: 1,
             expanded_disclosures: HashSet::new(),
             quiz_index: 0,
-            tone: FunTone::Chill,
+            tone,
             combo: 0,
             scored_questions: HashSet::new(),
             tts_busy: Arc::new(AtomicBool::new(false)),
             cooking_busy: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Returns indices into `self.jobs` matching the current sidebar filter query.
+    #[must_use]
+    pub fn filtered_job_indices(&self) -> Vec<usize> {
+        let q = self.job_filter.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return (0..self.jobs.len()).collect();
+        }
+        self.jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| {
+                j.job_id.to_ascii_lowercase().contains(&q)
+                    || j.title.to_ascii_lowercase().contains(&q)
+                    || j.course
+                        .as_deref()
+                        .is_some_and(|c| c.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// Reloads jobs and profiles from disk while trying to preserve selection by ID.
@@ -178,6 +222,16 @@ impl GuiState {
     /// Refreshes all bound `MainWindow` properties from the current state.
     pub fn sync_to_window(&self, win: &MainWindow) {
         win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
+        win.set_theme_mode(self.theme_mode);
+        let tone_idx = match self.tone {
+            FunTone::Plain => 0,
+            FunTone::Chill => 1,
+            FunTone::Hype => 2,
+            FunTone::Unhinged => 3,
+        };
+        win.set_tone_mode(tone_idx);
+        win.set_tesseract_available(self.tesseract_available);
+        win.set_use_local_ocr(self.use_local_ocr);
         self.sync_jobs_sidebar(win);
         self.sync_active_job(win);
         self.sync_staged_files(win);
@@ -186,9 +240,10 @@ impl GuiState {
     }
 
     fn sync_jobs_sidebar(&self, win: &MainWindow) {
-        let rows: Vec<JobRow> = self
-            .jobs
+        let filtered = self.filtered_job_indices();
+        let rows: Vec<JobRow> = filtered
             .iter()
+            .filter_map(|&idx| self.jobs.get(idx))
             .map(|j| {
                 let (status_label, status_kind) = if j.has_refusal {
                     ("Refused".to_owned(), 2)
@@ -203,11 +258,17 @@ impl GuiState {
                     subtitle: SharedString::from(&j.profile_badge),
                     status_label: SharedString::from(status_label),
                     status_kind,
+                    pinned: j.is_pinned,
                 }
             })
             .collect();
+        win.set_total_jobs_count(i32::try_from(self.jobs.len()).unwrap_or(0));
         win.set_jobs(ModelRc::new(VecModel::from(rows)));
-        win.set_selected_job_index(i32::try_from(self.selected_job).unwrap_or(0));
+        let visible_sel = filtered
+            .iter()
+            .position(|&idx| idx == self.selected_job)
+            .map_or(-1, |pos| i32::try_from(pos).unwrap_or(0));
+        win.set_selected_job_index(visible_sel);
     }
 
     fn sync_active_job(&self, win: &MainWindow) {
@@ -232,6 +293,7 @@ impl GuiState {
             win.set_active_job_output_hint(SharedString::from(format!("output/{}/", job.job_id)));
             win.set_active_job_complete(job.completed_stages >= 9);
             win.set_active_job_refused(job.has_refusal);
+            win.set_active_job_pinned(job.is_pinned);
 
             let deliv_blocks = parse_markdown_blocks(&job.deliverable, &empty_disclosures);
             win.set_deliverable_blocks(ModelRc::new(VecModel::from(deliv_blocks)));
@@ -245,6 +307,10 @@ impl GuiState {
 
             win.set_qa_summary_line(SharedString::from(&job.qa_summary));
             win.set_qa_sources_line(SharedString::from(&job.qa_sources));
+            let sitems: Vec<SharedString> =
+                job.qa_source_items.iter().map(SharedString::from).collect();
+            win.set_qa_source_items(ModelRc::new(VecModel::from(sitems)));
+            win.set_qa_receipt_summary(SharedString::from(&job.qa_receipt_summary));
             let rlines: Vec<SharedString> =
                 job.qa_rubric_lines.iter().map(SharedString::from).collect();
             win.set_qa_rubric_lines(ModelRc::new(VecModel::from(rlines)));
@@ -281,6 +347,7 @@ impl GuiState {
             win.set_active_job_output_hint(SharedString::default());
             win.set_active_job_complete(false);
             win.set_active_job_refused(false);
+            win.set_active_job_pinned(false);
 
             let empty_md = "# Welcome to homeworky\n\nDrop an assignment file (`.pdf`, `.docx`, `.odt`, `.md`, `.txt`, or a screenshot) anywhere on this window, or click **+ New Assignment** to browse or paste a prompt.\n\n## Personalize your workspace\n\nOpen **Profile & Style** in the sidebar to set your grade level, language, preferred style guide, writing preferences, and a brief note about yourself.\n\n_Deliverables are always drafts to review and edit in your own words._";
             win.set_deliverable_blocks(ModelRc::new(VecModel::from(parse_markdown_blocks(
@@ -291,6 +358,8 @@ impl GuiState {
             win.set_guide_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
             win.set_qa_summary_line(SharedString::from("No job selected."));
             win.set_qa_sources_line(SharedString::from("0 sources"));
+            win.set_qa_source_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            win.set_qa_receipt_summary(SharedString::default());
             win.set_qa_rubric_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             win.set_open_questions(ModelRc::new(VecModel::from(Vec::<OpenQuestionRow>::new())));
             win.set_quiz_progress(SharedString::from("Quiz Me"));
@@ -347,7 +416,7 @@ impl GuiState {
             .map(|f| StagedFileRow {
                 name: SharedString::from(&f.name),
                 kind_label: SharedString::from(&f.kind_label),
-                is_prior_example: f.is_prior_example,
+                role_label: SharedString::from(f.role.label()),
             })
             .collect();
         win.set_staged_files(ModelRc::new(VecModel::from(rows)));
@@ -493,28 +562,82 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
-    let st = Arc::clone(state);
-    let weak = win.as_weak();
-    win.on_select_job(move |idx| {
-        let mut guard = lock_state(&st);
-        if let Ok(i) = usize::try_from(idx)
-            && i < guard.jobs.len()
-        {
-            guard.selected_job = i;
-            guard.quiz_index = 0;
-            guard.combo = 0;
-            guard.scored_questions.clear();
-            guard.expanded_disclosures.clear();
-            if let Some(w) = weak.upgrade() {
-                w.set_quiz_user_input(SharedString::default());
-                w.set_quiz_feedback(SharedString::default());
-                w.set_quiz_revealed(false);
-                w.set_question_answer_id(SharedString::default());
-                w.set_question_answer_text(SharedString::default());
-                guard.sync_to_window(&w);
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_select_job(move |idx| {
+            let mut guard = lock_state(&st);
+            let filtered = guard.filtered_job_indices();
+            if let Ok(pos) = usize::try_from(idx)
+                && let Some(&real_idx) = filtered.get(pos)
+            {
+                guard.selected_job = real_idx;
+                guard.quiz_index = 0;
+                guard.combo = 0;
+                guard.scored_questions.clear();
+                guard.expanded_disclosures.clear();
+                if let Some(w) = weak.upgrade() {
+                    w.set_quiz_user_input(SharedString::default());
+                    w.set_quiz_feedback(SharedString::default());
+                    w.set_quiz_revealed(false);
+                    w.set_question_answer_id(SharedString::default());
+                    w.set_question_answer_text(SharedString::default());
+                    guard.sync_to_window(&w);
+                }
             }
-        }
-    });
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_set_job_filter(move |query| {
+            let mut guard = lock_state(&st);
+            guard.job_filter = query.to_string();
+            if let Some(w) = weak.upgrade() {
+                guard.sync_jobs_sidebar(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_toggle_pin_selected_job(move || {
+            let mut guard = lock_state(&st);
+            let Some((job_id, was_pinned)) = guard
+                .jobs
+                .get(guard.selected_job)
+                .map(|j| (j.job_id.clone(), j.is_pinned))
+            else {
+                return;
+            };
+            let msg = match toggle_job_pin(&guard.data_dir, &job_id, !was_pinned) {
+                Ok(true) => {
+                    guard.reload_workspace(Some(&job_id));
+                    format!("Pinned '{job_id}' (protected from 180-day work pruning).")
+                }
+                Ok(false) => {
+                    guard.reload_workspace(Some(&job_id));
+                    format!("Unpinned '{job_id}'.")
+                }
+                Err(err) => format!("Pin update failed: {err}"),
+            };
+            if let Some(w) = weak.upgrade() {
+                guard.sync_to_window(&w);
+                w.set_status_message(SharedString::from(msg));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        win.on_set_theme(move |mode| {
+            let mut guard = lock_state(&st);
+            guard.theme_mode = mode;
+            let _ = save_ui_prefs_to_config(&guard.data_dir, Some(mode), None);
+        });
+    }
 }
 
 fn wire_route_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -929,6 +1052,7 @@ fn wire_quiz_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                 3 => FunTone::Unhinged,
                 _ => FunTone::Chill,
             };
+            let _ = save_ui_prefs_to_config(&guard.data_dir, None, Some(tone_idx));
             if let Some(w) = weak.upgrade() {
                 guard.sync_active_job(&w);
             }
@@ -1085,13 +1209,32 @@ fn wire_staged_file_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
+        win.on_toggle_local_ocr(move || {
+            let mut guard = lock_state(&st);
+            if guard.tesseract_available {
+                guard.use_local_ocr = !guard.use_local_ocr;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_use_local_ocr(guard.use_local_ocr);
+                w.set_status_message(SharedString::from(if guard.use_local_ocr {
+                    "Local offline Tesseract OCR enabled for scanned PDFs and photos."
+                } else {
+                    "Local offline OCR turned off."
+                }));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
         win.on_toggle_staged_file_role(move |idx| {
             let mut guard = lock_state(&st);
             if let Ok(i) = usize::try_from(idx)
                 && let Some(file) = guard.staged_files.get_mut(i)
                 && file.is_text
             {
-                file.is_prior_example = !file.is_prior_example;
+                file.role = file.role.next();
             }
             if let Some(w) = weak.upgrade() {
                 guard.sync_staged_files(&w);
@@ -1126,7 +1269,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                 run_intake_from_window(&mut guard, &w)
             };
             match intake_out {
-                Ok((job_id, tasks, gaps)) => {
+                Ok((job_id, tasks, gaps, readings)) => {
                     {
                         let mut guard = lock_state(&st);
                         guard.staged_files.clear();
@@ -1136,13 +1279,28 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     w.set_draft_prompt(SharedString::default());
                     w.set_workspace_mode(0);
                     w.set_job_tab(0);
+                    let reading_note = if readings > 0 {
+                        format!(", {readings} reading(s) indexed")
+                    } else {
+                        String::new()
+                    };
                     w.set_status_message(SharedString::from(format!(
-                        "Intake saved for '{job_id}' ({tasks} task(s), {gaps} open question(s))."
+                        "Intake saved for '{job_id}' ({tasks} task(s), {gaps} open question(s){reading_note})."
                     )));
                     if run_full {
-                        let route_id = w.get_draft_route_id().to_string();
-                        let model_id = w.get_draft_model_id().to_string();
-                        spawn_pipeline_cooking(&w, &st, job_id, route_id, model_id, false);
+                        let req = PipelineBgRequest {
+                            job_id,
+                            route_id: w.get_draft_route_id().to_string(),
+                            model_id: w.get_draft_model_id().to_string(),
+                            versions: usize::try_from(w.get_draft_versions())
+                                .unwrap_or(1)
+                                .clamp(1, 2),
+                            max_loops: u64::try_from(w.get_draft_max_loops())
+                                .unwrap_or(1)
+                                .clamp(1, 2),
+                            resume: false,
+                        };
+                        spawn_pipeline_cooking(&w, &st, req);
                     }
                 }
                 Err(err) => {
@@ -1164,9 +1322,19 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                 guard.jobs.get(guard.selected_job).map(|j| j.job_id.clone())
             };
             if let Some(id) = job_id {
-                let route_id = w.get_draft_route_id().to_string();
-                let model_id = w.get_draft_model_id().to_string();
-                spawn_pipeline_cooking(&w, &st, id, route_id, model_id, true);
+                let req = PipelineBgRequest {
+                    job_id: id,
+                    route_id: w.get_draft_route_id().to_string(),
+                    model_id: w.get_draft_model_id().to_string(),
+                    versions: usize::try_from(w.get_draft_versions())
+                        .unwrap_or(1)
+                        .clamp(1, 2),
+                    max_loops: u64::try_from(w.get_draft_max_loops())
+                        .unwrap_or(1)
+                        .clamp(1, 2),
+                    resume: true,
+                };
+                spawn_pipeline_cooking(&w, &st, req);
             }
         });
     }
@@ -1175,11 +1343,11 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
 fn run_intake_from_window(
     guard: &mut GuiState,
     win: &MainWindow,
-) -> Result<(String, usize, usize), String> {
+) -> Result<(String, usize, usize, usize), String> {
     let prompt = win.get_draft_prompt().to_string();
-    let sources = build_intake_sources(&guard.staged_files, &prompt);
+    let sources = build_intake_sources(&guard.staged_files, &prompt, guard.use_local_ocr);
     if sources.is_empty() {
-        return Err("Drop a file or paste an assignment prompt before starting.".into());
+        return Err("Drop an assignment file or paste a prompt before starting.".into());
     }
     let raw_job_id = win.get_draft_job_id().trim().to_owned();
     let job_id = if raw_job_id.is_empty() {
@@ -1204,21 +1372,25 @@ fn run_intake_from_window(
         },
     )
     .map_err(|err| format!("Intake error: {err}"))?;
+    let readings = ingest_staged_readings(&res.layout, &guard.staged_files, guard.use_local_ocr);
     Ok((
         res.layout.job_id().to_owned(),
         res.requirements.tasks.len(),
         res.requirements.open_gaps.len(),
+        readings,
     ))
 }
 
-fn spawn_pipeline_cooking(
-    win: &MainWindow,
-    state: &Arc<Mutex<GuiState>>,
+struct PipelineBgRequest {
     job_id: String,
     route_id: String,
     model_id: String,
+    versions: usize,
+    max_loops: u64,
     resume: bool,
-) {
+}
+
+fn spawn_pipeline_cooking(win: &MainWindow, state: &Arc<Mutex<GuiState>>, req: PipelineBgRequest) {
     let (data_dir, tone, busy) = {
         let guard = lock_state(state);
         (
@@ -1239,7 +1411,8 @@ fn spawn_pipeline_cooking(
     win.set_cooking_stage(1);
     win.set_cooking_label(SharedString::from("Stage 1/9"));
     win.set_cooking_detail(SharedString::from(format!(
-        "Preparing '{job_id}' on {route_id}..."
+        "Preparing '{}' on {}...",
+        req.job_id, req.route_id
     )));
 
     let weak_bg = win.as_weak();
@@ -1252,9 +1425,8 @@ fn spawn_pipeline_cooking(
             }
         }
         let _reset = ResetFlag(busy);
-        let outcome = execute_pipeline_background(
-            &data_dir, &job_id, &route_id, &model_id, tone, resume, &weak_bg,
-        );
+        let job_id = req.job_id.clone();
+        let outcome = execute_pipeline_background(&data_dir, &req, tone, &weak_bg);
         let _ = slint::invoke_from_event_loop(move || {
             let mut guard = lock_state(&st_bg);
             guard.reload_workspace(Some(&job_id));
@@ -1272,22 +1444,19 @@ fn spawn_pipeline_cooking(
 
 fn execute_pipeline_background(
     data_dir: &DataDir,
-    job_id: &str,
-    route_id: &str,
-    model_id: &str,
+    req: &PipelineBgRequest,
     tone: FunTone,
-    resume: bool,
     weak: &slint::Weak<MainWindow>,
 ) -> Result<String, String> {
-    let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
+    let layout = data_dir.job(&req.job_id).map_err(|e| e.to_string())?;
     let config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
-    let model = if model_id.trim().is_empty() {
+    let model = if req.model_id.trim().is_empty() {
         "local-model".to_owned()
     } else {
-        model_id.trim().to_owned()
+        req.model_id.trim().to_owned()
     };
     let adapter = resolve_full_route_adapter(
-        route_id,
+        &req.route_id,
         data_dir,
         &config,
         None,
@@ -1297,15 +1466,15 @@ fn execute_pipeline_background(
     )?;
     let opts = PipelineRunOptions {
         writer: (adapter.as_ref(), model.clone()),
-        judge: (adapter.as_ref(), model),
-        versions: 1,
-        max_loops: 1,
+        judge: (adapter.as_ref(), model.clone()),
+        versions: req.versions,
+        max_loops: req.max_loops,
         voice: VoiceOptions {
             retonr_binary: None,
             export_docx: false,
             fun_tone: tone,
         },
-        resume,
+        resume: req.resume,
     };
     let res = run_full_pipeline_with_progress(data_dir, &layout, &opts, |progress| {
         let w_step = weak.clone();
@@ -1325,8 +1494,21 @@ fn execute_pipeline_background(
     })
     .map_err(|err| format!("Drafting halted: {err}"))?;
 
+    // Post-delivery optional enrichment: deliverable is ALREADY written on disk and never delayed.
+    if let (Ok(reqs), Ok(bind), Ok(guide)) = (
+        Requirements::read_from_file(&layout.requirements_path()),
+        ProfileBind::read_from_job(&layout),
+        fs::read_to_string(layout.study_guide_path()),
+    ) {
+        let enriched = enrich_study_guide_if_valid(&guide, &bind, &reqs, adapter.as_ref(), &model);
+        if enriched != guide {
+            let _ = write_atomic(&layout.study_guide_path(), enriched.as_bytes());
+        }
+    }
+
     Ok(format!(
-        "Draft ready in output/{job_id}/ ({} words, {} unresolved citation(s)).",
+        "Draft ready in output/{}/ ({} words, {} unresolved citation(s)).",
+        req.job_id,
         res.qa_report.word_count,
         res.qa_report.unresolved_citations.len()
     ))
@@ -1707,17 +1889,17 @@ fn populate_demo_drop_and_cook(win: &MainWindow) {
         StagedFileRow {
             name: SharedString::from("urban-green-roofs-prompt.md"),
             kind_label: SharedString::from("Markdown"),
-            is_prior_example: false,
+            role_label: SharedString::from("Assignment"),
+        },
+        StagedFileRow {
+            name: SharedString::from("chapter-4-urban-ecology.pdf"),
+            kind_label: SharedString::from("PDF"),
+            role_label: SharedString::from("Reading"),
         },
         StagedFileRow {
             name: SharedString::from("prior-sample-essay.txt"),
             kind_label: SharedString::from("Text"),
-            is_prior_example: true,
-        },
-        StagedFileRow {
-            name: SharedString::from("district-rubric.pdf"),
-            kind_label: SharedString::from("PDF"),
-            is_prior_example: false,
+            role_label: SharedString::from("Prior Example"),
         },
     ])));
     win.set_draft_job_id(SharedString::from("green-roofs-essay"));
