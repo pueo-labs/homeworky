@@ -881,9 +881,8 @@ impl ProfileBind {
             && !sg.trim().is_empty()
         {
             if assignment_citation_style.is_some_and(|s| !s.trim().is_empty() && s != sg) {
-                local_only_items.push(format!(
-                    "profile style_guide '{sg}' (superseded by assignment citation rule)"
-                ));
+                local_only_items
+                    .push("profile style_guide (superseded by assignment citation rule)".into());
             } else {
                 shared_items.push(("default_style_guide".into(), sanitize_header_field(sg)));
             }

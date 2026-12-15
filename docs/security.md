@@ -50,6 +50,10 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - `ProvidedReading` records store only sanitized file basenames in `url_or_citation` (never leaking local user home paths into model prompts), and Fill mode `original.txt` copies only regular `source-*.txt` files (never `sources-manifest.json`).
   - HTML-escaping is applied to untrusted fields interpolated inside `<details><summary>Show answer</summary>...</details>` blocks in `study-guide.md` and `quiz` sheets.
   - Terminal stdout output strips ANSI/OSC control characters from untrusted intake/quiz/read-aloud strings.
+- **Typed authority and execution boundaries (`src/authority.rs`, `tests/wave20_authority_boundary.rs`)**:
+  - Provenance roles (`ArtifactRole`: `TrustedSettings`, `ApprovedAssignment`, `QuotedReading`, `PriorExample`, `OcrDerivedText`, `DerivedIntermediate`, `UserProfileData`) stay distinct across intake, retrieval, drafting, QA, and retune.
+  - User-approved assignment text may define deliverable constraints (rubric, length, citation style), never permissions; quoted readings inform cited content; prior examples, OCR text, and derived intermediates cannot self-promote into instructions or execution permissions.
+  - Execution actions (`UseRoute`, `ChangeBudget`, `FetchWebUrl`, `AuthorizeNewSource`, `MutateProfile`, `WriteOutputPath`, `LaunchTool`, `SubmitWork`) require trusted `ExecutionAuthorization` from local `config.json` and explicit task scope, rechecked across restarts (`verify_route_authorized_for_run`) so revoked routes or web scopes take effect immediately without keyword-filtering legitimate poems, URLs, or imperative prose.
 - **Deterministic guards**:
   - Stage 8 Polish diff guard (`verify_polish_diff_guard`) rejects empty outputs, altered/swapped/duplicated numeric facts (including negative signs and `[S10+]` multi-digit citation separation), altered direct quotes (ASCII, curly, guillemets), and altered `[S<n>]` citation counts.
   - Stage 7 QA fix rewrites strip unknown citations through `filter_citations_to_known_sources` before saving.

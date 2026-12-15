@@ -1009,6 +1009,17 @@ where
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
 
     check_prior_terminal_refusal(layout)?;
+    let trusted_cfg = Config::load_or_default(data_dir)
+        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+    for route_id in [options.writer.0.id(), options.judge.0.id()] {
+        if let Err(denied) =
+            crate::authority::verify_route_authorized_for_run(&trusted_cfg, route_id)
+        {
+            return Err(DraftError::Route(crate::routes::RouteError::Protocol(
+                denied.to_string(),
+            )));
+        }
+    }
     ensure_plan_written(data_dir, layout, &reqs)?;
 
     let mut skipped = run_early_stages(layout, &reqs, &profile, options, &mut progress)?;
