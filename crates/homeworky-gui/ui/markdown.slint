@@ -1,0 +1,382 @@
+import { StudioTheme } from "theme.slint";
+
+// Block kinds rendered by MarkdownView:
+// 0  = H1
+// 1  = H2
+// 2  = H3
+// 3  = Paragraph (styled-text)
+// 4  = Bullet item (styled-text, indent)
+// 5  = Ordered item (prefix + styled-text, indent)
+// 6  = Blockquote (styled-text)
+// 7  = Code block (plain monospace)
+// 8  = Divider
+// 9  = Notice (subtle italic caption)
+// 10 = Header meta block (Name / Course / Date paper header)
+// 11 = Disclosure (<details><summary>...</summary>...</details>)
+// 12 = Table header row (col1 / col2 / col3)
+// 13 = Table body row (col1 / col2 / col3)
+export struct MdBlock {
+    kind: int,
+    plain: string,
+    styled: styled-text,
+    prefix: string,
+    indent: int,
+    expanded: bool,
+    disclosure-id: int,
+    col1: string,
+    col2: string,
+    col3: string,
+}
+
+export component MarkdownView inherits VerticalLayout {
+    in property <[MdBlock]> blocks: [];
+    callback toggle-disclosure(int);
+
+    spacing: 8px;
+    alignment: start;
+
+    for block in blocks : VerticalLayout {
+        spacing: 0px;
+
+        // 0: H1
+        if block.kind == 0 : VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            Text {
+                text: block.plain;
+                color: StudioTheme.fg-primary;
+                font-size: 22px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                height: 1px;
+                background: StudioTheme.border;
+            }
+        }
+
+        // 1: H2
+        if block.kind == 1 : VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 2px;
+            Text {
+                text: block.plain;
+                color: StudioTheme.fg-primary;
+                font-size: 16px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+        }
+
+        // 2: H3
+        if block.kind == 2 : VerticalLayout {
+            padding-top: 8px;
+            padding-bottom: 1px;
+            Text {
+                text: block.plain;
+                color: StudioTheme.fg-secondary;
+                font-size: 13px;
+                font-weight: 700;
+                letter-spacing: 0.2px;
+                wrap: word-wrap;
+            }
+        }
+
+        // 3: Paragraph (inline Markdown styled-text)
+        if block.kind == 3 : StyledText {
+            text: block.styled;
+            default-color: StudioTheme.fg-primary;
+            default-font-size: 14px;
+            link-color: StudioTheme.accent;
+            selectable: true;
+            selection-background-color: StudioTheme.accent-soft;
+            selection-foreground-color: StudioTheme.fg-primary;
+        }
+
+        // 4: Bullet item
+        if block.kind == 4 : HorizontalLayout {
+            padding-left: block.indent > 0 ? 22px : 6px;
+            spacing: 10px;
+            alignment: stretch;
+
+            VerticalLayout {
+                width: 6px;
+                padding-top: 7px;
+                alignment: start;
+                Rectangle {
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: StudioTheme.fg-muted;
+                }
+            }
+
+            StyledText {
+                horizontal-stretch: 1;
+                text: block.styled;
+                default-color: StudioTheme.fg-primary;
+                default-font-size: 14px;
+                link-color: StudioTheme.accent;
+                selectable: true;
+                selection-background-color: StudioTheme.accent-soft;
+                selection-foreground-color: StudioTheme.fg-primary;
+            }
+        }
+
+        // 5: Ordered item
+        if block.kind == 5 : HorizontalLayout {
+            padding-left: block.indent > 0 ? 22px : 4px;
+            spacing: 8px;
+            alignment: stretch;
+
+            Text {
+                width: 24px;
+                text: block.prefix;
+                color: StudioTheme.fg-muted;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: right;
+            }
+
+            StyledText {
+                horizontal-stretch: 1;
+                text: block.styled;
+                default-color: StudioTheme.fg-primary;
+                default-font-size: 14px;
+                link-color: StudioTheme.accent;
+                selectable: true;
+                selection-background-color: StudioTheme.accent-soft;
+                selection-foreground-color: StudioTheme.fg-primary;
+            }
+        }
+
+        // 6: Blockquote
+        if block.kind == 6 : HorizontalLayout {
+            spacing: 12px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            Rectangle {
+                width: 3px;
+                border-radius: 1.5px;
+                background: StudioTheme.border-strong;
+            }
+            StyledText {
+                horizontal-stretch: 1;
+                text: block.styled;
+                default-color: StudioTheme.fg-secondary;
+                default-font-size: 13.5px;
+                link-color: StudioTheme.accent;
+                selectable: true;
+                selection-background-color: StudioTheme.accent-soft;
+                selection-foreground-color: StudioTheme.fg-primary;
+            }
+        }
+
+        // 7: Code block
+        if block.kind == 7 : Rectangle {
+            border-radius: 7px;
+            background: StudioTheme.bg-subtle;
+            border-width: 1px;
+            border-color: StudioTheme.border;
+            VerticalLayout {
+                padding: 12px;
+                Text {
+                    text: block.plain;
+                    color: StudioTheme.fg-primary;
+                    font-family: "monospace";
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 8: Divider
+        if block.kind == 8 : VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Rectangle {
+                height: 1px;
+                background: StudioTheme.border;
+            }
+        }
+
+        // 9: Subtle draft notice
+        if block.kind == 9 : VerticalLayout {
+            padding-top: 6px;
+            Text {
+                text: block.plain;
+                color: StudioTheme.fg-muted;
+                font-size: 12px;
+                font-italic: true;
+                wrap: word-wrap;
+            }
+        }
+
+        // 10: Academic header meta block (Name / Course / Date)
+        if block.kind == 10 : Rectangle {
+            border-radius: 7px;
+            background: StudioTheme.bg-subtle;
+            border-width: 1px;
+            border-color: StudioTheme.border;
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                Text {
+                    text: block.plain;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12.5px;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 11: Interactive inline disclosure (<details><summary>...</summary>...</details>)
+        if block.kind == 11 : Rectangle {
+            border-radius: 8px;
+            background: block.expanded ? StudioTheme.bg-subtle : StudioTheme.bg-surface;
+            border-width: 1px;
+            border-color: block.expanded ? StudioTheme.border-strong : StudioTheme.border;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                Rectangle {
+                    height: 24px;
+                    background: transparent;
+                    accessible-role: button;
+                    accessible-label: block.expanded ? ("Hide " + block.prefix) : block.prefix;
+                    TouchArea {
+                        clicked => {
+                            root.toggle-disclosure(block.disclosure-id);
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: block.expanded ? "v" : ">";
+                                color: StudioTheme.accent;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: block.prefix;
+                                color: StudioTheme.fg-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: block.expanded ? "Hide" : "Reveal";
+                            color: StudioTheme.fg-muted;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if block.expanded : VerticalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        height: 1px;
+                        background: StudioTheme.border;
+                    }
+                    StyledText {
+                        text: block.styled;
+                        default-color: StudioTheme.fg-primary;
+                        default-font-size: 13.5px;
+                        link-color: StudioTheme.accent;
+                        selectable: true;
+                        selection-background-color: StudioTheme.accent-soft;
+                        selection-foreground-color: StudioTheme.fg-primary;
+                    }
+                }
+            }
+        }
+
+        // 12: Table header row
+        if block.kind == 12 : Rectangle {
+            border-radius: 6px;
+            background: StudioTheme.bg-subtle;
+            border-width: 1px;
+            border-color: StudioTheme.border;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 2;
+                    text: block.col1;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if block.col2 != "" : Text {
+                    horizontal-stretch: 2;
+                    text: block.col2;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                if block.col3 != "" : Text {
+                    horizontal-stretch: 1;
+                    text: block.col3;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 13: Table body row
+        if block.kind == 13 : VerticalLayout {
+            spacing: 0px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 12px;
+                Text {
+                    horizontal-stretch: 2;
+                    text: block.col1;
+                    color: StudioTheme.fg-primary;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if block.col2 != "" : Text {
+                    horizontal-stretch: 2;
+                    text: block.col2;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if block.col3 != "" : Text {
+                    horizontal-stretch: 1;
+                    text: block.col3;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: StudioTheme.border;
+            }
+        }
+    }
+}

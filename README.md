@@ -37,23 +37,35 @@ The fuller write-up, including a short note on responsibility, is in [docs/why.m
 - You're responsible for how you use the output.
 - This is not legal advice.
 
-Status: implemented across Waves 1 through 10. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md).
+Status: implemented across Waves 1 through 13. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md).
 
 ## Interface
 
 One Rust engine sits behind every surface: CLI, Agent Skills, Agent Plugins 1.0, MCP `2026-07-28`, native TUI, and the pure native cross-platform desktop app (Light, Dark, Phosphor Green CRT, and Amber CRT themes).
 
-### Deliverable and Handoff (Dark Theme)
+### Rendered Markdown Deliverable (Dark Theme)
 
-The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids.
+The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids. Documents render as formatted Markdown with copy and output-folder actions.
 
-![homeworky native desktop app in Dark theme showing a delivered essay and operator handoff](docs/screenshots/gui-dark-deliverable.png)
+![homeworky native desktop app in Dark theme showing a rendered Markdown essay deliverable](docs/screenshots/gui-dark-deliverable.png)
+
+### Drag-and-Drop Assignment and Live Drafting (Dark Theme)
+
+Drop assignment prompts, rubrics, prior examples, PDFs, or screenshots right into the window, pick your profile and local model, and track live stage progress across Stages 1 through 9.
+
+![homeworky native desktop app in Dark theme showing drag-and-drop file staging and live stage progress](docs/screenshots/gui-dark-drop-cook.png)
+
+### Personal Profile and Style Studio (Light Theme)
+
+Manage grade or education level (with explicit confirmation before advancing), language, locale, default style guide, writing preferences, and local "About You" notes directly in the app.
+
+![homeworky native desktop app in Light theme showing the Personal Profile and Style Studio](docs/screenshots/gui-light-profile.png)
 
 ### Quick Lessons and Study Guide (Light Theme)
 
-Every job includes an optional, skippable study guide opening with 2-minute and 15-minute Quick lessons, labeled `[judgment]` tutor insights, click-to-show check answers, and local OS read-aloud.
+Every job includes an optional, skippable study guide opening with 2-minute and 15-minute Quick lessons, labeled `[judgment]` tutor insights, inline click-to-expand check answers, and local OS read-aloud.
 
-![homeworky native desktop app in Light theme showing 15-minute Quick lessons with click-to-show answer](docs/screenshots/gui-light-quick-lessons.png)
+![homeworky native desktop app in Light theme showing 15-minute Quick lessons with an inline revealed check answer](docs/screenshots/gui-light-quick-lessons.png)
 
 ### Opt-In Quiz Me with Fun Mode (Phosphor Green CRT)
 
@@ -61,11 +73,11 @@ Every job includes an optional, skippable study guide opening with 2-minute and 
 
 ![homeworky native desktop app in Phosphor Green CRT theme showing opt-in Quiz me with Hype tone](docs/screenshots/gui-phosphor-quiz.png)
 
-### Local-First Routes and Native Surfaces (Amber CRT)
+### Local-First Routes Inventory (Amber CRT)
 
 Read-only loopback discovery with explicit opt-in gates for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
 
-![homeworky native desktop app in Amber CRT theme showing local-first routes and native surfaces](docs/screenshots/gui-amber-routes.png)
+![homeworky native desktop app in Amber CRT theme showing local-first routes inventory](docs/screenshots/gui-amber-routes.png)
 
 ## Pipeline
 

@@ -110,7 +110,10 @@ homeworky-gui [--data-dir <dir>]
 homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
 ```
 
-### Tabs and themes
+### Views and themes
 
-- **5 tabs**: `1. Deliverable & Handoff`, `2. Quick Lessons & Guide` (2-min, 15-min, full guide, click-to-show answers, non-blocking local OS read-aloud), `3. Quiz Me (Opt-In)` (tone dial, Enter-to-check, never-gated reveal), `4. New Intake` (Stage 1 form), `5. Routes & About` (read-only route inventory + `AboutSlint` royalty-free 2.0 attribution).
-- **4 themes**: `Light`, `Dark`, `Phosphor CRT`, `Amber CRT`.
+- **Assignment workspace**: `Document` (rendered Markdown with Copy Markdown, Open Folder, and Resume actions), `Handoff & QA` (rendered handoff note, one-line Retune, QA/sources summary, and inline `questions.json` answering), `Study Guide` (2-min, 15-min, full guide with inline clickable disclosures and non-blocking local OS read-aloud), and `Quiz Me` (opt-in tone dial, Enter-to-check, never-gated reveal).
+- **New Assignment (drag-and-drop and live drafting)**: native OS file drop anywhere in the window (plus keyboard file-path attach), per-file `Assignment` vs `Prior Example` role toggle, profile/route/model selection, and live 9-stage background progress.
+- **Profile & Style**: create/edit local profiles including grade/level (with two-step confirmation for `Advance Level`), language/locale/culture, default style guide, writing preferences, and local "About You" notes.
+- **Routes & About**: read-only local route inventory with refresh button, plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
+- **4 themes**: `Light`, `Dark`, `Green` (Phosphor CRT), and `Amber` (Amber CRT).

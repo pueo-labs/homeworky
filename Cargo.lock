@@ -1994,11 +1994,10 @@ version = "0.1.2"
 name = "homeworky-gui"
 version = "0.1.2"
 dependencies = [
+ "arboard",
  "fontique",
  "homeworky",
- "homeworky-tui",
  "png",
- "ratatui",
  "slint",
  "slint-build",
 ]
@@ -5055,6 +5054,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

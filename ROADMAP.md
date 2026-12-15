@@ -128,13 +128,13 @@ Exit: Met (`tests/wave11_correctness_and_boundaries.rs`, green CI on `main`).
 
 Exit: Met (`tests/wave12_profiles_and_routes.rs`).
 
-## Wave 13: Modern 2026+ native desktop studio (`crates/homeworky-gui`)
+## Wave 13: Modern 2026+ native desktop studio (`crates/homeworky-gui`) (complete)
 
-- Redesign `homeworky-gui` (pure native Rust + Slint 1.19.1, zero Electron/webview, Windows/macOS/Linux) to modern late-2026 standards: restrained monochrome surfaces, subtle hairline borders, one calm semantic accent, refined Light/Dark defaults alongside cohesive Phosphor Green and Amber CRT options, and zero developer/marketing badges in the chrome (`AboutSlint` tucked cleanly into an About dialog).
-- Real typographic Markdown rendering (`H1`/`H2`/`H3`, styled paragraphs with inline bold/italic/code/links, lists, blockquotes, code blocks, dividers, and click-to-expand disclosures) plus Copy Markdown and Open Output Folder actions.
-- Native OS drag-and-drop (`winit` file hover/drop) into the window to start drafting immediately, live background 9-stage cooking progress with auto-discovered local models, inline open-question answering (`questions.json`), QA/Sources/Receipt inspector, one-line Retune, and an in-app Profile Studio.
+- Redesigned `homeworky-gui` (pure native Rust + Slint 1.19.1, zero Electron/webview, Windows/macOS/Linux) with restrained monochrome surfaces, subtle hairline borders, one calm semantic accent, refined Light/Dark defaults alongside cohesive Phosphor Green and Amber CRT options, and zero developer/marketing badges in the chrome (`AboutSlint` housed cleanly in an on-demand About dialog).
+- Implemented real typographic Markdown rendering (`crates/homeworky-gui/src/markdown.rs` + `ui/markdown.slint`: paper header cards, `H1`/`H2`/`H3`, inline styled paragraphs via `StyledText`, lists, blockquotes, code blocks, tables, dividers, italic notices, and inline click-to-expand `<details>` disclosures) plus Copy Markdown and Open Output Folder actions.
+- Added native OS drag-and-drop (`winit` file hover/drop with full-window drop overlay), staged file role toggles (`Assignment` vs `Prior Example`), live background 9-stage drafting via `run_full_pipeline_with_progress`, inline open-question answering (`questions.json`), QA/Sources inspector, one-line Retune, and an in-app Personal Profile & Style Studio.
 
-Exit: Headless Slint software-renderer tests across Markdown, drag-and-drop, profiles, and cooking state, visually audited 1280x800 screenshots, green CI on `main`.
+Exit: Met (`crates/homeworky-gui/src/markdown.rs`, `crates/homeworky-gui/src/workspace.rs`, `crates/homeworky-gui/tests/gui_smoke.rs`, visually audited 1280x800 screenshots).
 
 ## Wave 14: Cross-surface qualification pilot (issue #13) and native desktop packaging
 

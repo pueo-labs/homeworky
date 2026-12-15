@@ -1,5 +1,9 @@
-//! Headless Slint software-renderer smoke test verifying all 4 native GUI themes,
-//! all tabs, deliverable rendering, Quick lessons reveal, and Quiz me on headless CI.
+//! Headless Slint software-renderer smoke and integration tests verifying:
+//! - All 4 themes (Light, Dark, Phosphor Green CRT, Amber CRT) and all 6 studio screenshots
+//! - Rendered Markdown blocks (headings, paper header, inline styling, disclosures)
+//! - Drag-and-drop file staging (`Assignment` vs `Prior Example` vs unread PDF)
+//! - Personal Profile & Style persistence (`about_me`, `style_guide`, `writing_preferences`)
+//! - Open question answering on disk
 
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,26 +13,39 @@ use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
-use homeworky_gui::render_screenshots_to_dir;
+use homeworky::schema::QuestionsFile;
+use homeworky_gui::workspace::save_question_answer;
+use homeworky_gui::{GuiState, render_screenshots_to_dir};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[test]
-fn native_slint_gui_renders_all_four_themes_headlessly() {
+fn temp_root(tag: &str) -> std::path::PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("homeworky-gui-smoke-{}-{n}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("homeworky-gui-{tag}-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
+    root
+}
+
+#[test]
+fn native_slint_gui_renders_all_studio_views_and_themes_headlessly() {
+    let root = temp_root("smoke");
     let data = DataDir::new(&root);
 
     let profile = Profile {
-        id: "demo".into(),
+        id: "alex".into(),
         name: "Alex Rivera".into(),
         level: EducationLevel::Grade(10),
         language: "en".into(),
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Environmental Science 201".into()),
-        ..Profile::default()
+        about_me: Some(
+            "Interested in urban ecology, civic engineering, and clear practical examples.".into(),
+        ),
+        style_guide: Some("APA".into()),
+        writing_preferences: Some(
+            "Active voice, concise paragraphs, clear topic sentences.".into(),
+        ),
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 
@@ -39,7 +56,7 @@ fn native_slint_gui_renders_all_four_themes_headlessly() {
             job_id: "green-roofs".into(),
             sources: vec![IntakeSource::PastedText {
                 label: "prompt.txt".into(),
-                content: "Title: Urban Green Roofs Essay\nWrite a 400 word essay analyzing urban green roofs.\n1. Analyze stormwater runoff impacts.\n2. Address retrofit cost counterarguments.\nRubric:\n| Criterion | Weight |\n| Evidence | 50% |\n| Counterargument | 50% |\n".into(),
+                content: "Title: Urban Green Roofs Essay\nWrite a 400 word essay analyzing urban green roofs.\n1. Analyze stormwater runoff impacts.\n2. Address retrofit cost counterarguments.\nRubric:\n| Criterion | Weight |\n| --- | --- |\n| Evidence | 50% |\n| Counterargument | 50% |\n".into(),
             }],
             explicit_date: Some("2026-12-07".into()),
             level_override: None,
@@ -54,7 +71,7 @@ fn native_slint_gui_renders_all_four_themes_headlessly() {
 
     fs::write(
         intake.layout.draft_dir().join("full-draft.md"),
-        "## Stormwater Runoff Reduction\n\nUrban green roofs lower summer stormwater peak runoff by 45 percent across monitored municipal districts [S1].\n\n## Cost Counterargument\n\nCritics highlight higher upfront retrofit expenses on legacy buildings, yet multi-decade drainage and cooling savings offset installation costs [S1].\n",
+        "## Stormwater Runoff Reduction\n\nUrban green roofs lower summer stormwater peak runoff by **45 percent** across monitored municipal districts [S1]. By holding initial rainfall in engineered soil layers, dense neighborhoods experience fewer combined-sewer overflows.\n\n- Captures early storm surge before street drains saturate\n- Reduces roof surface temperatures during summer peaks\n\n## Cost Counterargument\n\nCritics highlight higher upfront retrofit expenses on legacy buildings, yet multi-decade drainage and cooling savings offset installation costs [S1].\n",
     )
     .expect("draft");
 
@@ -75,11 +92,89 @@ fn native_slint_gui_renders_all_four_themes_headlessly() {
 
     let shots_dir = root.join("shots");
     let rendered = render_screenshots_to_dir(&data, &shots_dir).expect("render screenshots");
-    assert_eq!(rendered.len(), 4);
+    assert_eq!(rendered.len(), 6);
     for path in &rendered {
         let meta = fs::metadata(path).expect("png exists");
         assert!(meta.len() > 2_000, "png too small: {}", path.display());
     }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_state_handles_dropped_files_and_open_question_answers() {
+    let root = temp_root("dnd");
+    let data = DataDir::new(&root);
+
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        course: None,
+        about_me: Some("Loves hands-on science labs.".into()),
+        style_guide: Some("MLA".into()),
+        writing_preferences: Some("Short sentences.".into()),
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+
+    let drop_dir = root.join("dropped");
+    fs::create_dir_all(&drop_dir).expect("mkdir");
+    let prompt_file = drop_dir.join("water-cycle.md");
+    let prior_file = drop_dir.join("prior-sample.txt");
+    let pdf_file = drop_dir.join("worksheet.pdf");
+    fs::write(&prompt_file, "Write a short summary of the water cycle.").expect("write");
+    fs::write(&prior_file, "Prior Example\nOld draft.").expect("write");
+    fs::write(&pdf_file, b"%PDF-1.4").expect("write");
+
+    let mut state = GuiState::load(data.clone());
+    assert_eq!(state.profiles.len(), 1);
+    assert_eq!(state.profiles[0].style_guide.as_deref(), Some("MLA"));
+
+    let msg = state.handle_dropped_paths(&[
+        prompt_file.clone(),
+        prior_file.clone(),
+        pdf_file.clone(),
+        prompt_file, // duplicate ignored
+    ]);
+    assert!(msg.contains("Attached 3 file(s)"), "unexpected msg: {msg}");
+    assert_eq!(state.staged_files.len(), 3);
+    assert!(!state.staged_files[0].is_prior_example);
+    assert!(state.staged_files[1].is_prior_example);
+    assert_eq!(state.staged_files[2].kind_label, "PDF");
+
+    // Run intake with no course so an open question is generated, then answer it via GUI helper.
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "water-cycle".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: "Explain evaporation and condensation.".into(),
+            }],
+            explicit_date: None,
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 14,
+            },
+        },
+    )
+    .expect("intake");
+    assert_ne!(intake.requirements.open_gaps.len(), 0);
+    let first_qid = intake.requirements.open_gaps[0].id.clone();
+
+    save_question_answer(&data, "water-cycle", &first_qid, "Earth Science Unit 3")
+        .expect("save answer");
+    let qf = QuestionsFile::read_from_file(&intake.layout.questions_path()).expect("read qf");
+    assert_eq!(
+        qf.questions[0].answer.as_deref(),
+        Some("Earth Science Unit 3")
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

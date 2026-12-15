@@ -1,910 +1,1266 @@
-import { Button, ScrollView, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { StudioTheme } from "theme.slint";
+import { MdBlock, MarkdownView } from "markdown.slint";
+
+export { MdBlock } from "markdown.slint";
 
 export struct JobRow {
     job-id: string,
     title: string,
-    badge: string,
-    stages-text: string,
+    subtitle: string,
+    status-label: string,
+    // 0 = complete, 1 = intake/in-progress, 2 = refused
+    status-kind: int,
+}
+
+export struct StagedFileRow {
+    name: string,
+    kind-label: string,
+    is-prior-example: bool,
+}
+
+export struct ProfileRow {
+    id: string,
+    name: string,
+    meta: string,
+}
+
+export struct RouteRow {
+    id: string,
+    kind: string,
+    billing: string,
+    status: string,
+    ready: bool,
+    detail: string,
+    models: string,
+}
+
+export struct OpenQuestionRow {
+    id: string,
+    field: string,
+    question: string,
+    hint: string,
+    answer: string,
+}
+
+component StudioButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> disabled: false;
+    in property <length> btn-height: 32px;
+    callback clicked();
+
+    height: btn-height;
+    border-radius: 7px;
+    background: primary ? StudioTheme.accent
+              : touch.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-subtle;
+    border-width: primary ? 0px : 1px;
+    border-color: StudioTheme.border;
+    opacity: disabled ? 0.55 : 1.0;
+    accessible-role: button;
+    accessible-label: label;
+
+    touch := TouchArea {
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.primary ? StudioTheme.accent-fg : StudioTheme.fg-primary;
+            font-size: 12.5px;
+            font-weight: root.primary ? 700 : 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component StudioInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> a11y-label: "";
+    in property <length> box-height: 36px;
+    callback accepted(string);
+
+    height: box-height;
+    border-radius: 7px;
+    background: StudioTheme.bg-root;
+    border-width: 1px;
+    border-color: input.has-focus ? StudioTheme.accent : StudioTheme.border-strong;
+
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.text == "" && root.placeholder != "" : Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                color: StudioTheme.fg-muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            input := TextInput {
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                color: StudioTheme.fg-primary;
+                selection-background-color: StudioTheme.accent-soft;
+                selection-foreground-color: StudioTheme.fg-primary;
+                font-size: 13px;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
+                accepted => { root.accepted(root.text); }
+            }
+        }
+    }
+}
+
+component StudioTextArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> a11y-label: "";
+    in property <length> min-box-height: 92px;
+
+    min-height: min-box-height;
+    border-radius: 8px;
+    background: StudioTheme.bg-root;
+    border-width: 1px;
+    border-color: area.has-focus ? StudioTheme.accent : StudioTheme.border-strong;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        VerticalLayout {
+            padding: 11px;
+            alignment: start;
+
+            Rectangle {
+                min-height: root.min-box-height - 24px;
+                if root.text == "" && root.placeholder != "" : Text {
+                    width: 100%;
+                    text: root.placeholder;
+                    color: StudioTheme.fg-muted;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                area := TextInput {
+                    width: 100%;
+                    min-height: root.min-box-height - 24px;
+                    text <=> root.text;
+                    color: StudioTheme.fg-primary;
+                    selection-background-color: StudioTheme.accent-soft;
+                    selection-foreground-color: StudioTheme.fg-primary;
+                    font-size: 13px;
+                    single-line: false;
+                    wrap: word-wrap;
+                    accessible-role: text-input;
+                    accessible-label: root.a11y-label != "" ? root.a11y-label : root.placeholder;
+                }
+            }
+        }
+    }
 }
 
 export component MainWindow inherits Window {
-    title: "homeworky - Local-First Drafting Studio";
+    title: "homeworky";
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 960px;
-    min-height: 640px;
+    min-width: 980px;
+    min-height: 660px;
 
+    // Theme mode synced directly to StudioTheme global:
     // 0 = Light, 1 = Dark, 2 = Phosphor Green CRT, 3 = Amber CRT
-    in-out property <int> theme-mode: 1;
-    // 0 = Deliverable, 1 = Quick Lessons, 2 = Quiz Me, 3 = New Intake, 4 = Routes & About
-    in-out property <int> active-tab: 0;
-    // 0 = 2 min, 1 = 15 min, 2 = Full guide
+    in-out property <int> theme-mode <=> StudioTheme.mode;
+
+    // Workspace mode:
+    // 0 = Job View, 1 = New Assignment (Drop & Cook), 2 = Personal Profile, 3 = Routes
+    in-out property <int> workspace-mode: 0;
+    // Job sub-tab (when workspace-mode == 0):
+    // 0 = Document, 1 = Handoff & QA, 2 = Study Guide, 3 = Quiz Me
+    in-out property <int> job-tab: 0;
+    // Study guide slice: 0 = 2 min, 1 = 15 min, 2 = Full
     in-out property <int> guide-slice: 1;
-    // 0 = plain, 1 = chill, 2 = hype, 3 = unhinged
+    // Quiz tone: 0 = Plain, 1 = Chill, 2 = Hype, 3 = Unhinged
     in-out property <int> tone-mode: 1;
 
+    // Window-wide overlays
+    in-out property <bool> drag-active: false;
+    in-out property <bool> show-about-modal: false;
+    in-out property <string> app-version: "0.1.2";
+
+    // Live cooking state
+    in-out property <bool> is-cooking: false;
+    in-out property <int> cooking-stage: 0;
+    in-out property <string> cooking-label: "";
+    in-out property <string> cooking-detail: "";
+
+    // Sidebar jobs & active job
     in-out property <[JobRow]> jobs: [];
     in-out property <int> selected-job-index: 0;
+    in-out property <string> active-job-title: "No assignment selected";
+    in-out property <string> active-job-subtitle: "Drop homework files or start a new assignment.";
+    in-out property <string> active-job-output-hint: "";
+    in-out property <bool> active-job-complete: false;
+    in-out property <bool> active-job-refused: false;
 
-    in-out property <string> active-job-title: "No job selected";
-    in-out property <string> active-job-meta: "Create a job via Intake or the CLI";
-    in-out property <string> deliverable-text: "";
-    in-out property <string> handoff-text: "";
-    in-out property <string> study-guide-text: "";
-    in-out property <string> hidden-check-answer: "";
-    in-out property <bool> check-revealed: false;
+    // Rendered Markdown documents
+    in-out property <[MdBlock]> deliverable-blocks: [];
+    in-out property <[MdBlock]> handoff-blocks: [];
+    in-out property <[MdBlock]> guide-blocks: [];
 
-    in-out property <string> quiz-header: "Opt-in Quiz Me";
-    in-out property <string> quiz-card: "";
+    // Handoff & QA sidebar details
+    in-out property <string> qa-summary-line: "QA not run yet.";
+    in-out property <string> qa-sources-line: "0 sources";
+    in-out property <[string]> qa-rubric-lines: [];
+    in-out property <[OpenQuestionRow]> open-questions: [];
+    in-out property <string> question-answer-id: "";
+    in-out property <string> question-answer-text: "";
+    in-out property <string> retune-input: "";
+
+    // Quiz Me
+    in-out property <string> quiz-progress: "Quiz Me";
+    in-out property <string> quiz-banner: "";
     in-out property <string> quiz-prompt: "";
     in-out property <string> quiz-user-input: "";
     in-out property <string> quiz-feedback: "";
     in-out property <string> quiz-answer: "";
     in-out property <bool> quiz-revealed: false;
 
-    in-out property <string> intake-job-id: "essay-01";
-    in-out property <string> intake-profile-id: "demo";
-    in-out property <string> intake-prompt: "";
-    in-out property <string> routes-text: "";
-    in-out property <string> status-banner: "Local-first engine ready. Output is always a draft to consider.";
+    // New Assignment (Drag-and-Drop & Cook)
+    in-out property <[StagedFileRow]> staged-files: [];
+    in-out property <string> attach-path-input: "";
+    in-out property <string> draft-job-id: "assignment-01";
+    in-out property <string> draft-profile-id: "me";
+    in-out property <string> draft-route-id: "local-openai";
+    in-out property <string> draft-model-id: "local-model";
+    in-out property <string> draft-prompt: "";
+    in-out property <[string]> available-routes: ["local-openai"];
+    in-out property <string> available-models-hint: "";
 
+    // Personal Profile Studio
+    in-out property <[ProfileRow]> profiles: [];
+    in-out property <int> selected-profile-index: 0;
+    in-out property <string> prof-id: "me";
+    in-out property <string> prof-name: "";
+    in-out property <string> prof-level: "grade-10";
+    in-out property <string> prof-course: "";
+    in-out property <string> prof-language: "en";
+    in-out property <string> prof-locale: "en-US";
+    in-out property <string> prof-culture: "US";
+    in-out property <string> prof-style-guide: "";
+    in-out property <string> prof-writing-prefs: "";
+    in-out property <string> prof-about-me: "";
+    in-out property <bool> prof-advance-pending: false;
+    in-out property <string> prof-advance-proposal: "";
+
+    // Routes view
+    in-out property <[RouteRow]> routes: [];
+    in-out property <string> local-endpoint-label: "http://127.0.0.1:11434";
+
+    // Quiet status message
+    in-out property <string> status-message: "Ready";
+
+    // Callbacks
     callback select-job(int);
     callback set-theme(int);
-    callback set-tab(int);
+    callback set-workspace-mode(int);
+    callback set-job-tab(int);
+    callback copy-deliverable();
+    callback open-output-folder();
+    callback resume-selected-job();
     callback set-guide-slice(int);
-    callback toggle-check-reveal();
+    callback toggle-guide-disclosure(int);
     callback trigger-read-aloud();
     callback set-tone(int);
     callback check-quiz-answer(string);
     callback reveal-quiz-answer();
     callback next-quiz-question();
-    callback submit-intake(string, string, string);
+    callback submit-retune(string);
+    callback submit-question-answer(string, string);
+    callback add-file-path(string);
+    callback remove-staged-file(int);
+    callback toggle-staged-file-role(int);
+    callback clear-staged-files();
+    callback select-draft-profile(string);
+    callback select-draft-route(string);
+    callback start-drafting(bool);
+    callback select-profile(int);
+    callback new-profile();
+    callback save-profile();
+    callback request-advance-level();
+    callback confirm-advance-level();
+    callback cancel-advance-level();
+    callback refresh-routes();
 
-    // Dynamic palette across Light, Dark, Phosphor Green CRT, and Amber CRT
-    property <color> bg-root: theme-mode == 0 ? #F8FAFC
-                            : theme-mode == 1 ? #0B1120
-                            : theme-mode == 2 ? #041008
-                            : #120B03;
-    property <color> bg-sidebar: theme-mode == 0 ? #FFFFFF
-                               : theme-mode == 1 ? #111827
-                               : theme-mode == 2 ? #071A0E
-                               : #1B1105;
-    property <color> bg-card: theme-mode == 0 ? #FFFFFF
-                            : theme-mode == 1 ? #151F32
-                            : theme-mode == 2 ? #0A2213
-                            : #211507;
-    property <color> bg-pill: theme-mode == 0 ? #EFF6FF
-                            : theme-mode == 1 ? #1E293B
-                            : theme-mode == 2 ? #10361D
-                            : #332009;
-    property <color> border-subtle: theme-mode == 0 ? #E2E8F0
-                                  : theme-mode == 1 ? #263449
-                                  : theme-mode == 2 ? #1B5E30
-                                  : #5C3A0E;
-    property <color> fg-primary: theme-mode == 0 ? #0F172A
-                               : theme-mode == 1 ? #F1F5F9
-                               : theme-mode == 2 ? #4AF66C
-                               : #FFB000;
-    property <color> fg-secondary: theme-mode == 0 ? #475569
-                                 : theme-mode == 1 ? #94A3B8
-                                 : theme-mode == 2 ? #28B44B
-                                 : #C88614;
-    property <color> accent: theme-mode == 0 ? #2563EB
-                           : theme-mode == 1 ? #38BDF8
-                           : theme-mode == 2 ? #6EFF8E
-                           : #FFC94A;
-    property <color> accent-fg: theme-mode == 0 ? #FFFFFF : #090D16;
+    background: StudioTheme.bg-root;
 
-    background: bg-root;
-
-    VerticalLayout {
+    HorizontalLayout {
         spacing: 0px;
 
-        // Top Header Bar
+        // Left Sidebar Rail
         Rectangle {
-            height: 58px;
-            background: bg-sidebar;
-            border-width: 1px;
-            border-color: border-subtle;
+            width: 236px;
+            background: StudioTheme.bg-sidebar;
 
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 16px;
-                alignment: space-between;
-
-                HorizontalLayout {
+                spacing: 0px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: 14px;
                     spacing: 12px;
-                    alignment: start;
 
-                    Rectangle {
-                        width: 30px;
-                        height: 30px;
-                        y: 14px;
-                        border-radius: 7px;
-                        background: accent;
+                    // Minimal Wordmark
+                    HorizontalLayout {
+                        spacing: 9px;
+                        alignment: start;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 6px;
+                            background: StudioTheme.fg-primary;
+                            Text {
+                                text: "h";
+                                color: StudioTheme.bg-surface;
+                                font-size: 13px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
                         Text {
-                            text: "hw";
-                            color: accent-fg;
-                            font-size: 13px;
-                            font-weight: 800;
-                            horizontal-alignment: center;
+                            text: "homeworky";
+                            color: StudioTheme.fg-primary;
+                            font-size: 15px;
+                            font-weight: 700;
                             vertical-alignment: center;
                         }
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        Text {
-                            text: "homeworky";
-                            color: fg-primary;
-                            font-size: 17px;
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: "Local-First Multi-Route Drafting Studio";
-                            color: fg-secondary;
-                            font-size: 11px;
+                    // Primary New Assignment CTA
+                    StudioButton {
+                        label: "+ New Assignment";
+                        primary: true;
+                        btn-height: 34px;
+                        clicked => {
+                            workspace-mode = 1;
+                            root.set-workspace-mode(1);
                         }
                     }
-
-                    Rectangle {
-                        height: 26px;
-                        y: 16px;
-                        border-radius: 13px;
-                        background: bg-pill;
-                        border-width: 1px;
-                        border-color: border-subtle;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            Text {
-                                text: "Draft to consider | Zero Telemetry";
-                                color: accent;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                // Theme Switcher Pills
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: end;
-                    padding-top: 13px;
-                    padding-bottom: 13px;
-
-                    for item[idx] in ["Light", "Dark", "Phosphor CRT", "Amber CRT"] : Rectangle {
-                        height: 30px;
-                        border-radius: 6px;
-                        background: theme-mode == idx ? accent : bg-pill;
-                        border-width: 1px;
-                        border-color: theme-mode == idx ? accent : border-subtle;
-                        accessible-role: button;
-                        accessible-label: "Switch theme to " + item;
-
-                        TouchArea {
-                            clicked => {
-                                theme-mode = idx;
-                                root.set-theme(idx);
-                            }
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text {
-                                text: item;
-                                color: theme-mode == idx ? accent-fg : fg-primary;
-                                font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Main Workspace Body
-        HorizontalLayout {
-            vertical-stretch: 1;
-            spacing: 0px;
-
-            // Left Navigation + Jobs Sidebar
-            Rectangle {
-                width: 268px;
-                background: bg-sidebar;
-                border-width: 1px;
-                border-color: border-subtle;
-
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 12px;
 
                     Text {
-                        text: "SURFACES";
-                        color: fg-secondary;
-                        font-size: 11px;
+                        text: "ASSIGNMENTS";
+                        color: StudioTheme.fg-muted;
+                        font-size: 10.5px;
                         font-weight: 700;
-                        letter-spacing: 1px;
+                        letter-spacing: 0.9px;
                     }
 
-                    for nav[nidx] in [
-                        "1. Deliverable & Handoff",
-                        "2. Quick Lessons & Guide",
-                        "3. Quiz Me (Opt-In)",
-                        "4. New Intake",
-                        "5. Routes & About"
-                    ] : Rectangle {
-                        height: 36px;
-                        border-radius: 7px;
-                        background: active-tab == nidx ? bg-pill : transparent;
-                        border-width: active-tab == nidx ? 1px : 0px;
-                        border-color: accent;
-                        accessible-role: tab;
-                        accessible-label: nav;
-
-                        TouchArea {
-                            clicked => {
-                                active-tab = nidx;
-                                root.set-tab(nidx);
-                            }
-                        }
-
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            Text {
-                                text: nav;
-                                color: active-tab == nidx ? accent : fg-primary;
-                                font-size: 13px;
-                                font-weight: active-tab == nidx ? 700 : 500;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
-                    Rectangle { height: 1px; background: border-subtle; }
-
-                    Text {
-                        text: "LOCAL JOBS";
-                        color: fg-secondary;
-                        font-size: 11px;
-                        font-weight: 700;
-                        letter-spacing: 1px;
-                    }
-
+                    // Local Assignments List
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
-                            spacing: 6px;
+                            spacing: 4px;
                             alignment: start;
 
                             if jobs.length == 0 : Text {
-                                text: "No local jobs yet.\nOpen '4. New Intake' or run `homeworky intake`.";
-                                color: fg-secondary;
+                                text: "Drop a homework file anywhere or start a new assignment.";
+                                color: StudioTheme.fg-muted;
                                 font-size: 12px;
                                 wrap: word-wrap;
                             }
 
                             for job[jidx] in jobs : Rectangle {
-                                height: 58px;
-                                border-radius: 8px;
-                                background: selected-job-index == jidx ? bg-pill : bg-card;
-                                border-width: 1px;
-                                border-color: selected-job-index == jidx ? accent : border-subtle;
+                                height: 52px;
+                                border-radius: 7px;
+                                background: (workspace-mode == 0 && selected-job-index == jidx)
+                                    ? StudioTheme.bg-selected
+                                    : job-touch.has-hover ? StudioTheme.bg-hover : transparent;
                                 accessible-role: button;
-                                accessible-label: "Select job " + job.title;
+                                accessible-label: "Open assignment " + job.title;
 
-                                TouchArea {
+                                job-touch := TouchArea {
                                     clicked => {
+                                        workspace-mode = 0;
                                         selected-job-index = jidx;
                                         root.select-job(jidx);
                                     }
                                 }
 
-                                VerticalLayout {
-                                    padding: 9px;
-                                    spacing: 3px;
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text {
-                                            text: job.job-id;
-                                            color: fg-primary;
-                                            font-size: 12px;
-                                            font-weight: 700;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: job.stages-text;
-                                            color: accent;
-                                            font-size: 11px;
-                                            font-weight: 700;
+                                HorizontalLayout {
+                                    padding-left: 9px;
+                                    padding-right: 9px;
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        width: 3px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        Rectangle {
+                                            width: 3px;
+                                            border-radius: 1.5px;
+                                            background: (workspace-mode == 0 && selected-job-index == jidx)
+                                                ? StudioTheme.accent : transparent;
                                         }
                                     }
-                                    Text {
-                                        text: job.badge;
-                                        color: fg-secondary;
-                                        font-size: 11px;
-                                        overflow: elide;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: job.title;
+                                                color: StudioTheme.fg-primary;
+                                                font-size: 12.5px;
+                                                font-weight: (workspace-mode == 0 && selected-job-index == jidx) ? 600 : 500;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: job.status-label;
+                                                color: job.status-kind == 0 ? StudioTheme.status-ok
+                                                     : job.status-kind == 2 ? StudioTheme.status-warn
+                                                     : StudioTheme.fg-muted;
+                                                font-size: 10.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: job.subtitle;
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    Rectangle {
-                        height: 46px;
-                        border-radius: 8px;
-                        background: bg-pill;
-                        border-width: 1px;
-                        border-color: border-subtle;
+                    Rectangle { height: 1px; background: StudioTheme.border; }
+
+                    // Quiet Bottom Utilities
+                    VerticalLayout {
+                        spacing: 3px;
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: workspace-mode == 2 ? StudioTheme.bg-selected
+                                      : prof-nav.has-hover ? StudioTheme.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Personal Profile";
+                            prof-nav := TouchArea {
+                                clicked => {
+                                    workspace-mode = 2;
+                                    root.set-workspace-mode(2);
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                Text {
+                                    text: "Profile & Style";
+                                    color: workspace-mode == 2 ? StudioTheme.fg-primary : StudioTheme.fg-secondary;
+                                    font-size: 12.5px;
+                                    font-weight: workspace-mode == 2 ? 600 : 500;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: prof-level;
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: workspace-mode == 3 ? StudioTheme.bg-selected
+                                      : route-nav.has-hover ? StudioTheme.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Routes";
+                            route-nav := TouchArea {
+                                clicked => {
+                                    workspace-mode = 3;
+                                    root.set-workspace-mode(3);
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "Routes";
+                                    color: workspace-mode == 3 ? StudioTheme.fg-primary : StudioTheme.fg-secondary;
+                                    font-size: 12.5px;
+                                    font-weight: workspace-mode == 3 ? 600 : 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: 7px;
+                            background: about-nav.has-hover ? StudioTheme.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "About homeworky";
+                            about-nav := TouchArea {
+                                clicked => { show-about-modal = true; }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "About";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Hairline divider between sidebar and main workspace
+                Rectangle {
+                    width: 1px;
+                    background: StudioTheme.border;
+                }
+            }
+        }
+
+        // Main Right Workspace
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Slim Top Bar
+            Rectangle {
+                height: 54px;
+                background: StudioTheme.bg-root;
+
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 24px;
+                        padding-right: 20px;
+                        spacing: 16px;
+                        alignment: space-between;
+
                         VerticalLayout {
-                            padding: 8px;
+                            horizontal-stretch: 1;
                             alignment: center;
+                            spacing: 1px;
+
                             Text {
-                                text: "Native Rust + Slint | No Electron";
-                                color: accent;
-                                font-size: 11px;
+                                text: workspace-mode == 0 ? active-job-title
+                                    : workspace-mode == 1 ? "New Assignment"
+                                    : workspace-mode == 2 ? "Profile & Style"
+                                    : "Routes";
+                                color: StudioTheme.fg-primary;
+                                font-size: 15.5px;
                                 font-weight: 700;
+                                overflow: elide;
                             }
                             Text {
-                                text: "output/ is never auto-deleted";
-                                color: fg-secondary;
-                                font-size: 10px;
+                                text: workspace-mode == 0 ? active-job-subtitle
+                                    : workspace-mode == 1 ? "Drop homework files or paste a prompt to start drafting."
+                                    : workspace-mode == 2 ? "Grade level, language, style guide, and background notes."
+                                    : "Local models and optional opted-in routes.";
+                                color: StudioTheme.fg-muted;
+                                font-size: 11.5px;
+                                overflow: elide;
+                            }
+                        }
+
+                        // Compact Theme Switcher
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: StudioTheme.bg-subtle;
+                                    border-width: 1px;
+                                    border-color: StudioTheme.border;
+
+                                    HorizontalLayout {
+                                        padding: 3px;
+                                        spacing: 2px;
+
+                                        for item[idx] in ["Light", "Dark", "Green", "Amber"] : Rectangle {
+                                            height: 24px;
+                                            border-radius: 5px;
+                                            background: theme-mode == idx ? StudioTheme.bg-surface : transparent;
+                                            border-width: theme-mode == idx ? 1px : 0px;
+                                            border-color: StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: "Theme " + item;
+
+                                            TouchArea {
+                                                clicked => {
+                                                    theme-mode = idx;
+                                                    root.set-theme(idx);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                Text {
+                                                    text: item;
+                                                    color: theme-mode == idx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                                    font-size: 11.5px;
+                                                    font-weight: theme-mode == idx ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: StudioTheme.border; }
+                }
+            }
+
+            // Live Cooking Progress Banner (only visible while drafting)
+            if is-cooking : Rectangle {
+                height: 40px;
+                background: StudioTheme.accent-soft;
+
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 14px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: cooking-label;
+                                color: StudioTheme.accent;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: cooking-detail;
+                                color: StudioTheme.fg-secondary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        // 9-stage segmented progress indicator
+                        HorizontalLayout {
+                            spacing: 3px;
+                            alignment: center;
+                            for step in [1, 2, 3, 4, 5, 6, 7, 8, 9] : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 14px;
+                                    height: 5px;
+                                    border-radius: 2.5px;
+                                    background: step <= cooking-stage ? StudioTheme.accent : StudioTheme.border-strong;
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: StudioTheme.border; }
+                }
+            }
+
+            // Job Sub-Navigation Strip (only visible when viewing an assignment)
+            if workspace-mode == 0 : Rectangle {
+                height: 44px;
+                background: StudioTheme.bg-root;
+
+                VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        alignment: space-between;
+
+                        // Clean Underline Tabs
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            for tab[tidx] in ["Document", "Handoff & QA", "Study Guide", "Quiz Me"] : Rectangle {
+                                background: transparent;
+                                accessible-role: AccessibleRole.tab;
+                                accessible-label: tab;
+
+                                TouchArea {
+                                    clicked => {
+                                        job-tab = tidx;
+                                        root.set-job-tab(tidx);
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 0px;
+                                    HorizontalLayout {
+                                        vertical-stretch: 1;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: tab;
+                                            color: job-tab == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                            font-size: 13px;
+                                            font-weight: job-tab == tidx ? 600 : 500;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: 2px;
+                                        background: job-tab == tidx ? StudioTheme.accent : transparent;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Contextual right-side actions per job tab
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if job-tab == 0 : HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    StudioButton {
+                                        label: "Copy Markdown";
+                                        btn-height: 28px;
+                                        clicked => { root.copy-deliverable(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    StudioButton {
+                                        label: "Open Folder";
+                                        btn-height: 28px;
+                                        clicked => { root.open-output-folder(); }
+                                    }
+                                }
+                                if !active-job-complete && jobs.length > 0 : VerticalLayout {
+                                    alignment: center;
+                                    StudioButton {
+                                        label: active-job-refused ? "Refused" : "Run / Resume";
+                                        primary: !active-job-refused;
+                                        disabled: is-cooking || active-job-refused;
+                                        btn-height: 28px;
+                                        clicked => { root.resume-selected-job(); }
+                                    }
+                                }
+                            }
+
+                            if job-tab == 2 : HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 28px;
+                                        border-radius: 7px;
+                                        background: StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            for sl[sidx] in ["2 min", "15 min", "Full"] : Rectangle {
+                                                height: 22px;
+                                                border-radius: 5px;
+                                                background: guide-slice == sidx ? StudioTheme.bg-surface : transparent;
+                                                border-width: guide-slice == sidx ? 1px : 0px;
+                                                border-color: StudioTheme.border;
+                                                accessible-role: button;
+                                                accessible-label: "Guide length " + sl;
+                                                TouchArea {
+                                                    clicked => {
+                                                        guide-slice = sidx;
+                                                        root.set-guide-slice(sidx);
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 9px;
+                                                    padding-right: 9px;
+                                                    Text {
+                                                        text: sl;
+                                                        color: guide-slice == sidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                                        font-size: 11.5px;
+                                                        font-weight: guide-slice == sidx ? 600 : 500;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    StudioButton {
+                                        label: "Read Aloud";
+                                        btn-height: 28px;
+                                        clicked => { root.trigger-read-aloud(); }
+                                    }
+                                }
+                            }
+
+                            if job-tab == 3 : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 28px;
+                                    border-radius: 7px;
+                                    background: StudioTheme.bg-subtle;
+                                    border-width: 1px;
+                                    border-color: StudioTheme.border;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        for tn[tidx] in ["Plain", "Chill", "Hype", "Unhinged"] : Rectangle {
+                                            height: 22px;
+                                            border-radius: 5px;
+                                            background: tone-mode == tidx ? StudioTheme.bg-surface : transparent;
+                                            border-width: tone-mode == tidx ? 1px : 0px;
+                                            border-color: StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: "Quiz tone " + tn;
+                                            TouchArea {
+                                                clicked => {
+                                                    tone-mode = tidx;
+                                                    root.set-tone(tidx);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                Text {
+                                                    text: tn;
+                                                    color: tone-mode == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                                    font-size: 11.5px;
+                                                    font-weight: tone-mode == tidx ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: StudioTheme.border; }
+                }
+            }
+
+            // ================================================================
+            // MAIN CANVAS
+            // ================================================================
+
+            // MODE 0 / TAB 0: DOCUMENT (Centered Rendered Markdown Sheet)
+            if workspace-mode == 0 && job-tab == 0 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 24px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 780px;
+                        border-radius: 10px;
+                        background: StudioTheme.bg-surface;
+                        border-width: 1px;
+                        border-color: StudioTheme.border;
+
+                        VerticalLayout {
+                            padding-left: 34px;
+                            padding-right: 34px;
+                            padding-top: 28px;
+                            padding-bottom: 30px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            MarkdownView {
+                                blocks: deliverable-blocks;
                             }
                         }
                     }
                 }
             }
 
-            // Main Content Canvas
-            VerticalLayout {
-                horizontal-stretch: 1;
+            // MODE 0 / TAB 1: HANDOFF & QA
+            if workspace-mode == 0 && job-tab == 1 : HorizontalLayout {
+                vertical-stretch: 1;
                 padding: 20px;
-                spacing: 14px;
+                spacing: 16px;
 
-                // Active Job Title Header
-                HorizontalLayout {
-                    alignment: space-between;
+                // Left: Rendered Handoff Note + One-Line Retune
+                Rectangle {
+                    horizontal-stretch: 3;
+                    border-radius: 10px;
+                    background: StudioTheme.bg-surface;
+                    border-width: 1px;
+                    border-color: StudioTheme.border;
+
                     VerticalLayout {
-                        spacing: 3px;
-                        Text {
-                            text: active-job-title;
-                            color: fg-primary;
-                            font-size: 20px;
-                            font-weight: 700;
-                        }
-                        Text {
-                            text: active-job-meta;
-                            color: fg-secondary;
-                            font-size: 12px;
-                        }
-                    }
-                }
-
-                // TAB 0: Deliverable & Handoff
-                if active-tab == 0 : HorizontalLayout {
-                    vertical-stretch: 1;
-                    spacing: 16px;
-
-                    // Primary Deliverable Card (written FIRST)
-                    Rectangle {
-                        horizontal-stretch: 3;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 10px;
-                            HorizontalLayout {
-                                alignment: space-between;
-                                Text {
-                                    text: "PRIMARY DELIVERABLE (output/<job-id>/)";
-                                    color: accent;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                    letter-spacing: 0.8px;
-                                }
-                                Text {
-                                    text: "Written first - never gated";
-                                    color: fg-secondary;
-                                    font-size: 11px;
-                                }
-                            }
-                            Rectangle { height: 1px; background: border-subtle; }
-                            ScrollView {
-                                vertical-stretch: 1;
-                                VerticalLayout {
-                                    padding-right: 10px;
-                                    Text {
-                                        text: deliverable-text;
-                                        color: fg-primary;
-                                        font-size: 13px;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Concise Handoff Card
-                    Rectangle {
-                        horizontal-stretch: 2;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
-
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 10px;
-                            Text {
-                                text: "OPERATOR HANDOFF & NEXT STEPS";
-                                color: accent;
-                                font-size: 11px;
-                                font-weight: 700;
-                                letter-spacing: 0.8px;
-                            }
-                            Rectangle { height: 1px; background: border-subtle; }
-                            ScrollView {
-                                vertical-stretch: 1;
-                                VerticalLayout {
-                                    padding-right: 10px;
-                                    Text {
-                                        text: handoff-text;
-                                        color: fg-primary;
-                                        font-size: 12px;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // TAB 1: Quick Lessons & Study Guide
-                if active-tab == 1 : VerticalLayout {
-                    vertical-stretch: 1;
-                    spacing: 12px;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: space-between;
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            for sl[sidx] in ["2 Minutes (Ear-First)", "15 Minutes (With Check)", "Full Study Guide"] : Rectangle {
-                                height: 34px;
-                                border-radius: 7px;
-                                background: guide-slice == sidx ? accent : bg-card;
-                                border-width: 1px;
-                                border-color: guide-slice == sidx ? accent : border-subtle;
-                                accessible-role: button;
-                                accessible-label: sl;
-                                TouchArea {
-                                    clicked => {
-                                        guide-slice = sidx;
-                                        root.set-guide-slice(sidx);
-                                    }
-                                }
-                                HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    Text {
-                                        text: sl;
-                                        color: guide-slice == sidx ? accent-fg : fg-primary;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Button {
-                                text: check-revealed ? "Hide Check Answer" : "Show Answer";
-                                clicked => { root.toggle-check-reveal(); }
-                            }
-                            Button {
-                                text: "Read Aloud (Local OS TTS)";
-                                clicked => { root.trigger-read-aloud(); }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        vertical-stretch: 1;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
-                        VerticalLayout {
-                            padding: 18px;
-                            spacing: 12px;
-                            ScrollView {
-                                vertical-stretch: 1;
-                                VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: study-guide-text;
-                                        color: fg-primary;
-                                        font-size: 13px;
-                                        wrap: word-wrap;
-                                    }
-                                    if check-revealed && hidden-check-answer != "" : Rectangle {
-                                        border-radius: 8px;
-                                        background: bg-pill;
-                                        border-width: 1px;
-                                        border-color: accent;
-                                        VerticalLayout {
-                                            padding: 12px;
-                                            spacing: 4px;
-                                            Text {
-                                                text: "OPTIONAL CHECK ANSWER (Click-to-Show)";
-                                                color: accent;
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                            }
-                                            Text {
-                                                text: hidden-check-answer;
-                                                color: fg-primary;
-                                                font-size: 13px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // TAB 2: Opt-in Quiz Me
-                if active-tab == 2 : VerticalLayout {
-                    vertical-stretch: 1;
-                    spacing: 12px;
-
-                    HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: quiz-header;
-                            color: accent;
-                            font-size: 13px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            for tn[tidx] in ["Plain", "Chill", "Hype", "Unhinged"] : Rectangle {
-                                height: 30px;
-                                border-radius: 6px;
-                                background: tone-mode == tidx ? accent : bg-card;
-                                border-width: 1px;
-                                border-color: tone-mode == tidx ? accent : border-subtle;
-                                accessible-role: button;
-                                accessible-label: "Quiz tone " + tn;
-                                TouchArea {
-                                    clicked => {
-                                        tone-mode = tidx;
-                                        root.set-tone(tidx);
-                                    }
-                                }
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    Text {
-                                        text: tn;
-                                        color: tone-mode == tidx ? accent-fg : fg-primary;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        vertical-stretch: 1;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
+                        padding: 22px;
+                        spacing: 14px;
 
                         ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-right: 10px;
+                                alignment: start;
+                                MarkdownView {
+                                    blocks: handoff-blocks;
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: StudioTheme.border; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            StudioInput {
+                                horizontal-stretch: 1;
+                                text <=> retune-input;
+                                placeholder: "Quick retune (e.g. tighten the intro, make study guide calmer)...";
+                                a11y-label: "Retune feedback";
+                                accepted(val) => { root.submit-retune(val); }
+                            }
+                            StudioButton {
+                                label: "Retune";
+                                primary: true;
+                                disabled: is-cooking;
+                                btn-height: 36px;
+                                clicked => { root.submit-retune(retune-input); }
+                            }
+                        }
+                    }
+                }
+
+                // Right: Structured QA Checks + Open Questions
+                ScrollView {
+                    horizontal-stretch: 2;
+                    VerticalLayout {
+                        spacing: 14px;
+                        alignment: start;
+
+                        Rectangle {
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
                             VerticalLayout {
                                 padding: 18px;
-                                spacing: 14px;
-                                alignment: start;
-
-                                if quiz-card != "" : Rectangle {
-                                    height: 76px;
-                                    border-radius: 8px;
-                                    background: bg-pill;
-                                    border-width: 1px;
-                                    border-color: accent;
-                                    VerticalLayout {
-                                        padding: 12px;
-                                        alignment: center;
-                                        Text {
-                                            text: quiz-card;
-                                            color: accent;
-                                            font-family: "Consolas";
-                                            font-size: 12px;
-                                        }
-                                    }
-                                }
+                                spacing: 10px;
 
                                 Text {
-                                    text: quiz-prompt;
-                                    color: fg-primary;
-                                    font-size: 16px;
-                                    font-weight: 600;
+                                    text: "Checks & Sources";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: qa-summary-line;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: qa-sources-line;
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
                                     wrap: word-wrap;
                                 }
 
-                                Rectangle {
-                                    height: 42px;
+                                if qa-rubric-lines.length > 0 : VerticalLayout {
+                                    spacing: 6px;
+                                    padding-top: 4px;
+                                    Rectangle { height: 1px; background: StudioTheme.border; }
+                                    for rline in qa-rubric-lines : Text {
+                                        text: rline;
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "Rubric checks guide revisions only; never a predicted grade.";
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11px;
+                                        font-italic: true;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "Open Questions";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                }
+
+                                if open-questions.length == 0 : Text {
+                                    text: "No unresolved intake gaps for this assignment.";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                for q in open-questions : Rectangle {
                                     border-radius: 8px;
-                                    background: bg-root;
+                                    background: StudioTheme.bg-subtle;
                                     border-width: 1px;
-                                    border-color: border-subtle;
-                                    HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 12px;
-                                        TextInput {
-                                            text <=> quiz-user-input;
-                                            color: fg-primary;
-                                            font-size: 13px;
-                                            vertical-alignment: center;
-                                            accessible-role: text-input;
-                                            accessible-label: "Quiz answer input";
-                                            accepted => { root.check-quiz-answer(quiz-user-input); }
+                                    border-color: StudioTheme.border;
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 5px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: q.id + " - " + q.field;
+                                                color: StudioTheme.accent;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                            }
+                                        }
+                                        Text {
+                                            text: q.question;
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 12.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        if q.hint != "" : Text {
+                                            text: q.hint;
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11.5px;
+                                            wrap: word-wrap;
+                                        }
+                                        if q.answer != "" : Text {
+                                            text: "Answer: " + q.answer;
+                                            color: StudioTheme.status-ok;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
                                         }
                                     }
                                 }
+
+                                if open-questions.length > 0 : VerticalLayout {
+                                    spacing: 8px;
+                                    padding-top: 4px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        StudioInput {
+                                            width: 72px;
+                                            text <=> question-answer-id;
+                                            placeholder: "Q1";
+                                            a11y-label: "Question ID";
+                                        }
+                                        StudioInput {
+                                            horizontal-stretch: 1;
+                                            text <=> question-answer-text;
+                                            placeholder: "Your answer...";
+                                            a11y-label: "Answer text";
+                                            accepted(val) => { root.submit-question-answer(question-answer-id, val); }
+                                        }
+                                        StudioButton {
+                                            label: "Save";
+                                            btn-height: 36px;
+                                            clicked => { root.submit-question-answer(question-answer-id, question-answer-text); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // MODE 0 / TAB 2: STUDY GUIDE (Rendered Markdown + Inline Disclosures)
+            if workspace-mode == 0 && job-tab == 2 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 24px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 780px;
+                        border-radius: 10px;
+                        background: StudioTheme.bg-surface;
+                        border-width: 1px;
+                        border-color: StudioTheme.border;
+
+                        VerticalLayout {
+                            padding-left: 34px;
+                            padding-right: 34px;
+                            padding-top: 26px;
+                            padding-bottom: 30px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            MarkdownView {
+                                blocks: guide-blocks;
+                                toggle-disclosure(did) => { root.toggle-guide-disclosure(did); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // MODE 0 / TAB 3: OPT-IN QUIZ ME
+            if workspace-mode == 0 && job-tab == 3 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 24px;
+                    alignment: center;
+
+                    Rectangle {
+                        width: 740px;
+                        border-radius: 10px;
+                        background: StudioTheme.bg-surface;
+                        border-width: 1px;
+                        border-color: StudioTheme.border;
+
+                        VerticalLayout {
+                            padding: 28px;
+                            spacing: 16px;
+                            alignment: start;
+
+                            Text {
+                                text: quiz-progress;
+                                color: StudioTheme.fg-muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+
+                            if quiz-banner != "" : Rectangle {
+                                border-radius: 8px;
+                                background: StudioTheme.bg-subtle;
+                                border-width: 1px;
+                                border-color: StudioTheme.border;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: quiz-banner;
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: quiz-prompt;
+                                color: StudioTheme.fg-primary;
+                                font-size: 17px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+
+                            StudioInput {
+                                box-height: 42px;
+                                text <=> quiz-user-input;
+                                placeholder: "Type your answer or skip anytime...";
+                                a11y-label: "Quiz answer input";
+                                accepted(val) => { root.check-quiz-answer(val); }
+                            }
 
                             HorizontalLayout {
                                 spacing: 10px;
                                 alignment: start;
 
-                                Rectangle {
-                                    height: 36px;
-                                    border-radius: 7px;
-                                    background: accent;
-                                    accessible-role: button;
-                                    accessible-label: "Check Answer";
-                                    TouchArea {
-                                        clicked => { root.check-quiz-answer(quiz-user-input); }
-                                    }
-                                    HorizontalLayout {
-                                        padding-left: 16px;
-                                        padding-right: 16px;
-                                        Text {
-                                            text: "Check Answer";
-                                            color: accent-fg;
-                                            font-size: 13px;
-                                            font-weight: 700;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                StudioButton {
+                                    label: "Check Answer";
+                                    primary: true;
+                                    btn-height: 36px;
+                                    clicked => { root.check-quiz-answer(quiz-user-input); }
                                 }
-
-                                Rectangle {
-                                    height: 36px;
-                                    border-radius: 7px;
-                                    background: bg-pill;
-                                    border-width: 1px;
-                                    border-color: border-subtle;
-                                    accessible-role: button;
-                                    accessible-label: "Reveal Answer";
-                                    TouchArea {
-                                        clicked => { root.reveal-quiz-answer(); }
-                                    }
-                                    HorizontalLayout {
-                                        padding-left: 16px;
-                                        padding-right: 16px;
-                                        Text {
-                                            text: "Reveal Answer";
-                                            color: fg-primary;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                StudioButton {
+                                    label: "Reveal Answer";
+                                    btn-height: 36px;
+                                    clicked => { root.reveal-quiz-answer(); }
                                 }
-
-                                Rectangle {
-                                    height: 36px;
-                                    border-radius: 7px;
-                                    background: bg-pill;
-                                    border-width: 1px;
-                                    border-color: border-subtle;
-                                    accessible-role: button;
-                                    accessible-label: "Next Question";
-                                    TouchArea {
-                                        clicked => { root.next-quiz-question(); }
-                                    }
-                                    HorizontalLayout {
-                                        padding-left: 16px;
-                                        padding-right: 16px;
-                                        Text {
-                                            text: "Next Question";
-                                            color: fg-primary;
-                                            font-size: 13px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                StudioButton {
+                                    label: "Next Question";
+                                    btn-height: 36px;
+                                    clicked => { root.next-quiz-question(); }
                                 }
                             }
 
                             if quiz-feedback != "" : Rectangle {
                                 border-radius: 8px;
-                                background: bg-pill;
+                                background: StudioTheme.bg-subtle;
                                 border-width: 1px;
-                                border-color: accent;
+                                border-color: StudioTheme.border-strong;
                                 VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 6px;
-                                    alignment: start;
+                                    padding: 16px;
+                                    spacing: 8px;
                                     Text {
                                         text: quiz-feedback;
-                                        color: accent;
-                                        font-size: 14px;
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 13.5px;
                                         font-weight: 700;
                                         wrap: word-wrap;
                                     }
-                                    if quiz-revealed : Text {
+                                    if quiz-revealed && quiz-answer != "" : Text {
                                         text: quiz-answer;
-                                        color: fg-primary;
+                                        color: StudioTheme.fg-secondary;
                                         font-size: 13px;
                                         wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
-                }
-
-                // TAB 3: New Intake Form
-                if active-tab == 3 : Rectangle {
-                    vertical-stretch: 1;
-                    border-radius: 10px;
-                    background: bg-card;
-                    border-width: 1px;
-                    border-color: border-subtle;
-
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 12px;
-                        Text {
-                            text: "STAGE 1 INTAKE (Local Framing Brief + Requirements Schema)";
-                            color: accent;
-                            font-size: 12px;
-                            font-weight: 700;
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 4px;
-                                Text { text: "Job ID"; color: fg-secondary; font-size: 12px; }
-                                LineEdit {
-                                    text <=> intake-job-id;
-                                    accessible-label: "Job identifier";
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 4px;
-                                Text { text: "Profile ID"; color: fg-secondary; font-size: 12px; }
-                                LineEdit {
-                                    text <=> intake-profile-id;
-                                    accessible-label: "Profile identifier";
-                                }
-                            }
-                        }
-                        Text { text: "Assignment Prompt / Brief Text"; color: fg-secondary; font-size: 12px; }
-                        TextEdit {
-                            vertical-stretch: 1;
-                            text <=> intake-prompt;
-                            accessible-label: "Assignment prompt or brief text";
-                        }
-                        HorizontalLayout {
-                            alignment: end;
-                            Button {
-                                text: "Run Stage 1 Intake";
-                                primary: true;
-                                clicked => { root.submit-intake(intake-job-id, intake-profile-id, intake-prompt); }
-                            }
-                        }
-                    }
-                }
-
-                // TAB 4: Routes & About (includes AboutSlint for Royalty-Free 2.0)
-                if active-tab == 4 : HorizontalLayout {
-                    vertical-stretch: 1;
-                    spacing: 16px;
-                    Rectangle {
-                        horizontal-stretch: 3;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 12px;
-                            Text {
-                                text: "LOCAL-FIRST ROUTE INVENTORY (Read-Only Probe)";
-                                color: accent;
-                                font-size: 11px;
-                                font-weight: 700;
-                                letter-spacing: 0.8px;
-                            }
-                            Rectangle { height: 1px; background: border-subtle; }
-                            ScrollView {
-                                vertical-stretch: 1;
-                                VerticalLayout {
-                                    alignment: start;
-                                    Text {
-                                        text: routes-text;
-                                        color: fg-primary;
-                                        font-family: "Consolas";
-                                        font-size: 11px;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Rectangle {
-                        horizontal-stretch: 2;
-                        border-radius: 10px;
-                        background: bg-card;
-                        border-width: 1px;
-                        border-color: border-subtle;
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 14px;
-                            alignment: start;
-                            Text {
-                                text: "ABOUT HOMEWORKY";
-                                color: accent;
-                                font-size: 11px;
-                                font-weight: 700;
-                                letter-spacing: 0.8px;
-                            }
-                            Rectangle { height: 1px; background: border-subtle; }
-                            Text {
-                                text: "Apache-2.0 core engine (zero dependencies). Pure native desktop UI built with Slint (no Electron, no webview, built-in AccessKit accessibility).";
-                                color: fg-primary;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: "Surfaces sharing one engine:\n- CLI (`homeworky`)\n- Terminal UI (`homeworky-tui`, ratatui)\n- Native Desktop (`homeworky-gui`, Slint)\n- MCP 2026-07-28 (`homeworky-mcp`, rmcp 3.12)\n- Agent Skills + Agent Plugins 1.0";
-                                color: fg-secondary;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                            Rectangle {
-                                border-radius: 8px;
-                                background: #f8fafc;
-                                border-width: 1px;
-                                border-color: border-subtle;
-                                VerticalLayout {
-                                    padding: 10px;
-                                    AboutSlint {
-                                        preferred-height: 110px;
                                     }
                                 }
                             }
@@ -912,29 +1268,899 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+
+            // ================================================================
+            // MODE 1: NEW ASSIGNMENT (Drag-and-Drop + Live Cooking)
+            // ================================================================
+            if workspace-mode == 1 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 16px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        width: 820px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        // Drag-and-Drop Card
+                        Rectangle {
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    min-height: 64px;
+                                    border-radius: 8px;
+                                    background: drag-active ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                    border-width: 1px;
+                                    border-color: drag-active ? StudioTheme.accent : StudioTheme.border-strong;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 3px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Drop homework files, rubrics, or prior examples anywhere in this window";
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Supports .txt and .md directly; PDFs and screenshots are saved untouched in brief/.";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11.5px;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Quick Path Attach Row (keyboard accessible)
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    StudioInput {
+                                        horizontal-stretch: 1;
+                                        box-height: 32px;
+                                        text <=> attach-path-input;
+                                        placeholder: "Or enter a local file path to attach...";
+                                        a11y-label: "File path to attach";
+                                        accepted(val) => { root.add-file-path(val); }
+                                    }
+                                    StudioButton {
+                                        label: "Attach File";
+                                        btn-height: 32px;
+                                        clicked => { root.add-file-path(attach-path-input); }
+                                    }
+                                    if staged-files.length > 0 : StudioButton {
+                                        label: "Clear";
+                                        btn-height: 32px;
+                                        clicked => { root.clear-staged-files(); }
+                                    }
+                                }
+
+                                // Attached Files List
+                                if staged-files.length > 0 : VerticalLayout {
+                                    spacing: 5px;
+                                    for f[fidx] in staged-files : Rectangle {
+                                        height: 34px;
+                                        border-radius: 7px;
+                                        background: StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 8px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+
+                                            HorizontalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 8px;
+                                                Text {
+                                                    text: f.name;
+                                                    color: StudioTheme.fg-primary;
+                                                    font-size: 12.5px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: f.kind-label;
+                                                    color: StudioTheme.fg-muted;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    StudioButton {
+                                                        label: f.is-prior-example ? "Prior Example" : "Assignment";
+                                                        btn-height: 24px;
+                                                        clicked => { root.toggle-staged-file-role(fidx); }
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    StudioButton {
+                                                        label: "Remove";
+                                                        btn-height: 24px;
+                                                        clicked => { root.remove-staged-file(fidx); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Prompt & Run Configuration Card
+                        Rectangle {
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    Text {
+                                        text: "Assignment Prompt or Notes";
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+                                    StudioTextArea {
+                                        min-box-height: 76px;
+                                        text <=> draft-prompt;
+                                        placeholder: "Paste assignment instructions, rubric criteria, or extra context...";
+                                        a11y-label: "Assignment prompt or notes";
+                                    }
+                                }
+
+                                // Job ID + Profile + Route + Model Grid
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Assignment ID"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> draft-job-id;
+                                            placeholder: "essay-01";
+                                            a11y-label: "Assignment identifier";
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Profile"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> draft-profile-id;
+                                            placeholder: "me";
+                                            a11y-label: "Profile identifier";
+                                        }
+                                    }
+                                }
+
+                                if profiles.length > 0 : HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Use profile:";
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11.5px;
+                                        vertical-alignment: center;
+                                    }
+                                    for p in profiles : Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: draft-profile-id == p.id ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: draft-profile-id == p.id ? StudioTheme.accent : StudioTheme.border;
+                                        accessible-role: button;
+                                        accessible-label: "Select profile " + p.name;
+                                        TouchArea {
+                                            clicked => {
+                                                draft-profile-id = p.id;
+                                                root.select-draft-profile(p.id);
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: p.name != "" ? (p.name + " (" + p.id + ")") : p.id;
+                                                color: draft-profile-id == p.id ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Route"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            for r in available-routes : Rectangle {
+                                                height: 32px;
+                                                border-radius: 7px;
+                                                background: draft-route-id == r ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                                border-width: 1px;
+                                                border-color: draft-route-id == r ? StudioTheme.accent : StudioTheme.border;
+                                                accessible-role: button;
+                                                accessible-label: "Select route " + r;
+                                                TouchArea {
+                                                    clicked => {
+                                                        draft-route-id = r;
+                                                        root.select-draft-route(r);
+                                                    }
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 11px;
+                                                    padding-right: 11px;
+                                                    Text {
+                                                        text: r;
+                                                        color: draft-route-id == r ? StudioTheme.accent : StudioTheme.fg-primary;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Model"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> draft-model-id;
+                                            placeholder: "local-model";
+                                            a11y-label: "Model identifier";
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: space-between;
+                                    padding-top: 2px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: available-models-hint;
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11.5px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        StudioButton {
+                                            label: "Save Intake Only";
+                                            btn-height: 34px;
+                                            disabled: is-cooking;
+                                            clicked => { root.start-drafting(false); }
+                                        }
+                                        StudioButton {
+                                            label: is-cooking ? "Drafting..." : "Start Drafting";
+                                            primary: true;
+                                            btn-height: 34px;
+                                            disabled: is-cooking;
+                                            clicked => { root.start-drafting(true); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // MODE 2: PERSONAL PROFILE & STYLE STUDIO
+            // ================================================================
+            if workspace-mode == 2 : HorizontalLayout {
+                vertical-stretch: 1;
+                padding: 20px;
+                spacing: 16px;
+
+                // Saved Profiles Column
+                Rectangle {
+                    width: 224px;
+                    border-radius: 10px;
+                    background: StudioTheme.bg-surface;
+                    border-width: 1px;
+                    border-color: StudioTheme.border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+
+                        StudioButton {
+                            label: "+ New Profile";
+                            btn-height: 32px;
+                            clicked => { root.new-profile(); }
+                        }
+
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 4px;
+                                alignment: start;
+
+                                if profiles.length == 0 : Text {
+                                    text: "No saved profiles yet. Fill in the form to create one.";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+
+                                for p[pidx] in profiles : Rectangle {
+                                    height: 48px;
+                                    border-radius: 7px;
+                                    background: selected-profile-index == pidx ? StudioTheme.bg-selected
+                                              : pt.has-hover ? StudioTheme.bg-hover : transparent;
+                                    accessible-role: button;
+                                    accessible-label: "Edit profile " + p.id;
+                                    pt := TouchArea {
+                                        clicked => {
+                                            selected-profile-index = pidx;
+                                            root.select-profile(pidx);
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: p.name != "" ? p.name : p.id;
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: p.meta;
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Personal Profile Editor Form
+                ScrollView {
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 730px;
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+                                alignment: start;
+
+                                // Section 1: Identity
+                                VerticalLayout {
+                                    spacing: 7px;
+                                    Text { text: "Identity"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            Text { text: "Profile ID"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-id; placeholder: "alex"; a11y-label: "Profile ID"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 2;
+                                            spacing: 3px;
+                                            Text { text: "Full Name (used in paper headers)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-name; placeholder: "Alex Rivera"; a11y-label: "Full Name"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 2;
+                                            spacing: 3px;
+                                            Text { text: "Course / Subject"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-course; placeholder: "Environmental Science 201"; a11y-label: "Course or subject"; }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+
+                                // Section 2: Grade Level & Language
+                                VerticalLayout {
+                                    spacing: 7px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text { text: "Grade Level & Language"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; vertical-alignment: center; }
+                                        if !prof-advance-pending : StudioButton {
+                                            label: "Advance Level";
+                                            btn-height: 26px;
+                                            clicked => { root.request-advance-level(); }
+                                        }
+                                    }
+
+                                    if prof-advance-pending : Rectangle {
+                                        border-radius: 8px;
+                                        background: StudioTheme.accent-soft;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.accent;
+                                        HorizontalLayout {
+                                            padding: 9px;
+                                            spacing: 10px;
+                                            alignment: space-between;
+                                            Text {
+                                                text: prof-advance-proposal;
+                                                color: StudioTheme.fg-primary;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                StudioButton {
+                                                    label: "Confirm";
+                                                    primary: true;
+                                                    btn-height: 26px;
+                                                    clicked => { root.confirm-advance-level(); }
+                                                }
+                                                StudioButton {
+                                                    label: "Cancel";
+                                                    btn-height: 26px;
+                                                    clicked => { root.cancel-advance-level(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 2;
+                                            spacing: 3px;
+                                            Text { text: "Grade / Level"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-level; placeholder: "grade-10, undergraduate, masters, phd"; a11y-label: "Education level"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            Text { text: "Language"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-language; placeholder: "en"; a11y-label: "Language code"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            Text { text: "Locale"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-locale; placeholder: "en-US"; a11y-label: "Locale tag"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            Text { text: "Culture"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-culture; placeholder: "US"; a11y-label: "Culture region"; }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        for lv in ["grade-8", "grade-10", "grade-12", "undergraduate", "masters", "phd"] : Rectangle {
+                                            height: 23px;
+                                            border-radius: 5px;
+                                            background: prof-level == lv ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                            border-width: 1px;
+                                            border-color: prof-level == lv ? StudioTheme.accent : StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: "Set level " + lv;
+                                            TouchArea { clicked => { prof-level = lv; } }
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                Text {
+                                                    text: lv;
+                                                    color: prof-level == lv ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+
+                                // Section 3: Writing & Style Guide
+                                VerticalLayout {
+                                    spacing: 7px;
+                                    Text { text: "Writing & Style Guide"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; }
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 3px;
+                                            Text { text: "Default Style Guide"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-style-guide; placeholder: "APA, MLA, Chicago, IEEE"; a11y-label: "Default style guide"; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 2;
+                                            spacing: 3px;
+                                            Text { text: "Quick Select"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                padding-top: 3px;
+                                                for sg in ["APA", "MLA", "Chicago", "IEEE"] : Rectangle {
+                                                    height: 26px;
+                                                    border-radius: 6px;
+                                                    background: prof-style-guide == sg ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                                    border-width: 1px;
+                                                    border-color: prof-style-guide == sg ? StudioTheme.accent : StudioTheme.border;
+                                                    accessible-role: button;
+                                                    accessible-label: "Set style guide " + sg;
+                                                    TouchArea { clicked => { prof-style-guide = sg; } }
+                                                    HorizontalLayout {
+                                                        padding-left: 10px;
+                                                        padding-right: 10px;
+                                                        Text {
+                                                            text: sg;
+                                                            color: prof-style-guide == sg ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                            font-size: 11.5px;
+                                                            font-weight: 600;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 3px;
+                                        Text { text: "Writing Preferences"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioTextArea {
+                                            min-box-height: 54px;
+                                            text <=> prof-writing-prefs;
+                                            placeholder: "e.g. active voice, concise paragraphs, clear topic sentences, concrete real-world examples";
+                                            a11y-label: "Writing preferences";
+                                        }
+                                        Text {
+                                            text: "Explicit assignment rules always override your default style guide.";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+
+                                // Section 4: About You
+                                VerticalLayout {
+                                    spacing: 5px;
+                                    Text { text: "About You"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; }
+                                    StudioTextArea {
+                                        min-box-height: 58px;
+                                        text <=> prof-about-me;
+                                        placeholder: "Share interests, background, or learning goals so explanations and examples fit you...";
+                                        a11y-label: "About you";
+                                    }
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 12px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Stored locally. Used to personalize examples and study notes; never copied verbatim into deliverables.";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+                                        StudioButton {
+                                            label: "Save Profile";
+                                            primary: true;
+                                            btn-height: 34px;
+                                            clicked => { root.save-profile(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // MODE 3: ROUTES INVENTORY
+            // ================================================================
+            if workspace-mode == 3 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 24px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        width: 820px;
+                        spacing: 14px;
+                        alignment: start;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Configured Routes";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 14.5px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Local endpoint: " + local-endpoint-label + " (loopback probe only; hosted routes require explicit opt-in)";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                StudioButton {
+                                    label: "Refresh";
+                                    btn-height: 30px;
+                                    clicked => { root.refresh-routes(); }
+                                }
+                            }
+                        }
+
+                        for r in routes : Rectangle {
+                            border-radius: 9px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 5px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 8px;
+                                                height: 8px;
+                                                border-radius: 4px;
+                                                background: r.ready ? StudioTheme.status-ok : StudioTheme.fg-muted;
+                                            }
+                                        }
+                                        Text {
+                                            text: r.id;
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: r.kind + " / " + r.billing;
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Text {
+                                        text: r.status;
+                                        color: r.ready ? StudioTheme.status-ok : StudioTheme.fg-muted;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    text: r.detail;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+
+                                if r.models != "" : Text {
+                                    text: "Models: " + r.models;
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quiet Bottom Status Strip
+            Rectangle {
+                height: 26px;
+                background: StudioTheme.bg-sidebar;
+
+                VerticalLayout {
+                    spacing: 0px;
+                    Rectangle { height: 1px; background: StudioTheme.border; }
+                    HorizontalLayout {
+                        vertical-stretch: 1;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        alignment: space-between;
+
+                        Text {
+                            text: status-message;
+                            color: StudioTheme.fg-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if active-job-output-hint != "" && workspace-mode == 0 : Text {
+                            text: active-job-output-hint;
+                            color: StudioTheme.fg-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Window-Wide Drag-and-Drop Overlay
+    if drag-active : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: StudioTheme.scrim;
+
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 440px;
+                    height: 168px;
+                    border-radius: 12px;
+                    background: StudioTheme.bg-surface;
+                    border-width: 2px;
+                    border-color: StudioTheme.accent;
+
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            text: "Drop homework files to attach";
+                            color: StudioTheme.fg-primary;
+                            font-size: 17px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Prompts, rubrics, notes, PDFs, or screenshots";
+                            color: StudioTheme.fg-secondary;
+                            font-size: 12.5px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // On-Demand About Modal (includes AboutSlint for Royalty-Free 2.0)
+    if show-about-modal : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: StudioTheme.scrim;
+
+        TouchArea {
+            clicked => { show-about-modal = false; }
         }
 
-        // Bottom Status Bar
-        Rectangle {
-            height: 30px;
-            background: bg-sidebar;
-            border-width: 1px;
-            border-color: border-subtle;
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                alignment: space-between;
-                Text {
-                    text: status-banner;
-                    color: fg-secondary;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "homeworky native desktop | CLI + MCP 2026-07-28 + Agent Plugins 1.0";
-                    color: fg-secondary;
-                    font-size: 11px;
-                    vertical-alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 420px;
+                    border-radius: 12px;
+                    background: StudioTheme.bg-surface;
+                    border-width: 1px;
+                    border-color: StudioTheme.border-strong;
+
+                    TouchArea {} // absorbs clicks inside modal
+
+                    VerticalLayout {
+                        padding: 24px;
+                        spacing: 14px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "homeworky";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 17px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "Version " + app-version + " - Apache-2.0";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: start;
+                                StudioButton {
+                                    label: "Close";
+                                    btn-height: 28px;
+                                    clicked => { show-about-modal = false; }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Local-first drafting studio. Your profiles, drafts, and output files stay on your machine unless you enable a route.";
+                            color: StudioTheme.fg-secondary;
+                            font-size: 12.5px;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle {
+                            border-radius: 8px;
+                            background: #F8FAFC;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+                            VerticalLayout {
+                                padding: 10px;
+                                AboutSlint {
+                                    preferred-height: 104px;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

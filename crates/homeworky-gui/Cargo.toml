@@ -8,11 +8,10 @@ description = "Pure native cross-platform desktop app (Windows, macOS, Linux) fo
 publish = false
 
 [dependencies]
+arboard = { version = "3.7.0", default-features = false }
 homeworky = { path = "../.." }
-homeworky-tui = { path = "../homeworky-tui" }
 png = "0.18.1"
-ratatui = "0.30.2"
-slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
 
 # Load libfontconfig at runtime via dlopen on Linux/FreeBSD so headless and minimal
 # build hosts do not require fontconfig.pc development headers (matches Wayland/X11 dlopen).
