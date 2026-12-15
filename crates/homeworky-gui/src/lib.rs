@@ -34,7 +34,7 @@ use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, build_intake_sources, classify_dropped_path,
     copy_text_to_clipboard, export_job_docx, format_cents_usd, ingest_staged_readings, load_jobs,
     load_profiles, load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
-    probe_routes_snapshot, route_policy_notice, save_question_answer,
+    probe_routes_snapshot, resolve_theme_mode, route_policy_notice, save_question_answer,
     save_route_settings_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
     suggest_job_id, toggle_job_pin,
 };
@@ -75,7 +75,7 @@ pub struct GuiState {
     pub tesseract_available: bool,
     /// Opt-in flag to run offline `tesseract` OCR on scanned PDFs/images during intake.
     pub use_local_ocr: bool,
-    /// Saved UI theme mode (`0`=Light, `1`=Dark, `2`=Green, `3`=Amber).
+    /// Saved UI theme preference (`0`=System, `1`=Light, `2`=Dark).
     pub theme_mode: i32,
     /// Study guide slice (`0`=2 min, `1`=15 min, `2`=Full).
     pub guide_slice: usize,
@@ -223,6 +223,7 @@ impl GuiState {
     pub fn sync_to_window(&self, win: &MainWindow) {
         win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
         win.set_theme_mode(self.theme_mode);
+        win.set_resolved_theme(resolve_theme_mode(self.theme_mode));
         let tone_idx = match self.tone {
             FunTone::Plain => 0,
             FunTone::Chill => 1,
@@ -273,108 +274,137 @@ impl GuiState {
 
     fn sync_active_job(&self, win: &MainWindow) {
         win.set_guide_slice(i32::try_from(self.guide_slice).unwrap_or(1));
-        let empty_disclosures = HashSet::new();
-
         if let Some(job) = self.jobs.get(self.selected_job) {
-            win.set_active_job_title(SharedString::from(&job.title));
-            let mut sub_parts = Vec::new();
-            if let Some(course) = &job.course {
-                sub_parts.push(course.clone());
-            }
-            sub_parts.push(job.profile_badge.clone());
-            sub_parts.push(if job.has_refusal {
-                "Halted by policy refusal".into()
-            } else if job.completed_stages >= 9 {
-                "Draft to review".into()
-            } else {
-                format!("Stage {}/9 saved", job.completed_stages)
-            });
-            win.set_active_job_subtitle(SharedString::from(sub_parts.join("  -  ")));
-            win.set_active_job_output_hint(SharedString::from(format!("output/{}/", job.job_id)));
-            win.set_active_job_complete(job.completed_stages >= 9);
-            win.set_active_job_refused(job.has_refusal);
-            win.set_active_job_pinned(job.is_pinned);
-
-            let deliv_blocks = parse_markdown_blocks(&job.deliverable, &empty_disclosures);
-            win.set_deliverable_blocks(ModelRc::new(VecModel::from(deliv_blocks)));
-
-            let handoff_blocks = parse_markdown_blocks(&job.handoff, &empty_disclosures);
-            win.set_handoff_blocks(ModelRc::new(VecModel::from(handoff_blocks)));
-
-            let guide_slice_md = slice_study_guide(&job.study_guide, self.guide_slice);
-            let guide_blocks = parse_markdown_blocks(guide_slice_md, &self.expanded_disclosures);
-            win.set_guide_blocks(ModelRc::new(VecModel::from(guide_blocks)));
-
-            win.set_active_job_level_line(SharedString::from(&job.effective_level_line));
-            win.set_active_job_route_context(SharedString::from(&job.route_context_summary));
-            win.set_qa_summary_line(SharedString::from(&job.qa_summary));
-            win.set_qa_sources_line(SharedString::from(&job.qa_sources));
-            let sitems: Vec<SharedString> =
-                job.qa_source_items.iter().map(SharedString::from).collect();
-            win.set_qa_source_items(ModelRc::new(VecModel::from(sitems)));
-            win.set_qa_receipt_summary(SharedString::from(&job.qa_receipt_summary));
-            let rlines: Vec<SharedString> =
-                job.qa_rubric_lines.iter().map(SharedString::from).collect();
-            win.set_qa_rubric_lines(ModelRc::new(VecModel::from(rlines)));
-
-            let qrows: Vec<OpenQuestionRow> = job
-                .open_questions
-                .iter()
-                .map(|q| OpenQuestionRow {
-                    id: SharedString::from(&q.id),
-                    field: SharedString::from(&q.field),
-                    question: SharedString::from(&q.question),
-                    hint: SharedString::from(if q.choices.is_empty() {
-                        q.context.clone()
-                    } else {
-                        format!("Options: {}", q.choices.join(", "))
-                    }),
-                    answer: SharedString::from(q.answer.as_deref().unwrap_or("")),
-                })
-                .collect();
-            if win.get_question_answer_id().is_empty()
-                && let Some(first_unanswered) =
-                    job.open_questions.iter().find(|q| q.answer.is_none())
-            {
-                win.set_question_answer_id(SharedString::from(&first_unanswered.id));
-            }
-            win.set_open_questions(ModelRc::new(VecModel::from(qrows)));
-
+            self.sync_selected_job_details(win, job);
             self.sync_quiz_to_window(win, job);
         } else {
-            win.set_active_job_title(SharedString::from("No assignments yet"));
-            win.set_active_job_subtitle(SharedString::from(
-                "Drop homework files anywhere or click + New Assignment to begin.",
-            ));
-            win.set_active_job_output_hint(SharedString::default());
-            win.set_active_job_complete(false);
-            win.set_active_job_refused(false);
-            win.set_active_job_pinned(false);
-
-            let empty_md = "# Welcome to homeworky\n\nDrop an assignment file (`.pdf`, `.docx`, `.odt`, `.md`, `.txt`, or a screenshot) anywhere on this window, or click **+ New Assignment** to browse or paste a prompt.\n\n## Personalize your workspace\n\nOpen **Profile & Style** in the sidebar to set your grade level, language, preferred style guide, writing preferences, and a brief note about yourself.\n\n_Deliverables are always drafts to review and edit in your own words._";
-            win.set_deliverable_blocks(ModelRc::new(VecModel::from(parse_markdown_blocks(
-                empty_md,
-                &empty_disclosures,
-            ))));
-            win.set_handoff_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
-            win.set_guide_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
-            win.set_active_job_level_line(SharedString::from("Effective level: unspecified"));
-            win.set_active_job_route_context(SharedString::default());
-            win.set_qa_summary_line(SharedString::from("No job selected."));
-            win.set_qa_sources_line(SharedString::from("0 sources"));
-            win.set_qa_source_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            win.set_qa_receipt_summary(SharedString::default());
-            win.set_qa_rubric_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            win.set_open_questions(ModelRc::new(VecModel::from(Vec::<OpenQuestionRow>::new())));
-            win.set_quiz_progress(SharedString::from("Quiz Me"));
-            win.set_quiz_banner(SharedString::default());
-            win.set_quiz_prompt(SharedString::from(
-                "Select a finished assignment to practice with optional Quiz Me questions.",
-            ));
-            win.set_quiz_answer(SharedString::default());
-            win.set_quiz_feedback(SharedString::default());
-            win.set_quiz_revealed(false);
+            Self::sync_empty_job_state(win);
         }
+    }
+
+    fn sync_selected_job_details(&self, win: &MainWindow, job: &GuiJob) {
+        let empty_disclosures = HashSet::new();
+        win.set_active_job_title(SharedString::from(&job.title));
+        let mut sub_parts = Vec::new();
+        if let Some(course) = &job.course {
+            sub_parts.push(course.clone());
+        }
+        sub_parts.push(job.profile_badge.clone());
+        if !job.citation_support_line.is_empty() {
+            sub_parts.push(job.citation_support_line.clone());
+        }
+        sub_parts.push(if job.has_refusal {
+            "Halted by policy refusal".into()
+        } else if job.completed_stages >= 9 {
+            "Draft to review".into()
+        } else {
+            format!("Stage {}/9 saved", job.completed_stages)
+        });
+        win.set_active_job_subtitle(SharedString::from(sub_parts.join("  -  ")));
+        win.set_active_job_output_hint(SharedString::from(format!("output/{}/", job.job_id)));
+        win.set_active_job_complete(job.completed_stages >= 9);
+        win.set_active_job_refused(job.has_refusal);
+        win.set_active_job_pinned(job.is_pinned);
+
+        let deliv_blocks = parse_markdown_blocks(&job.deliverable, &empty_disclosures);
+        win.set_deliverable_blocks(ModelRc::new(VecModel::from(deliv_blocks)));
+
+        let handoff_blocks = parse_markdown_blocks(&job.handoff, &empty_disclosures);
+        win.set_handoff_blocks(ModelRc::new(VecModel::from(handoff_blocks)));
+
+        let guide_slice_md = slice_study_guide(&job.study_guide, self.guide_slice);
+        let guide_blocks = parse_markdown_blocks(guide_slice_md, &self.expanded_disclosures);
+        win.set_guide_blocks(ModelRc::new(VecModel::from(guide_blocks)));
+
+        win.set_active_job_level_line(SharedString::from(&job.effective_level_line));
+        win.set_active_job_route_context(SharedString::from(&job.route_context_summary));
+        win.set_qa_summary_line(SharedString::from(&job.qa_summary));
+        win.set_qa_sources_line(SharedString::from(&job.qa_sources));
+        let sitems: Vec<SharedString> =
+            job.qa_source_items.iter().map(SharedString::from).collect();
+        win.set_qa_source_items(ModelRc::new(VecModel::from(sitems)));
+        win.set_qa_receipt_summary(SharedString::from(&job.qa_receipt_summary));
+        win.set_qa_citation_line(SharedString::from(&job.citation_support_line));
+        win.set_qa_citation_ok(job.citation_support_ok);
+        let cissues: Vec<SharedString> = job
+            .citation_issue_lines
+            .iter()
+            .map(SharedString::from)
+            .collect();
+        win.set_qa_citation_issues(ModelRc::new(VecModel::from(cissues)));
+        win.set_qa_adaptive_line(SharedString::from(&job.adaptive_status_line));
+        let alines: Vec<SharedString> = job
+            .adaptive_decision_lines
+            .iter()
+            .map(SharedString::from)
+            .collect();
+        win.set_qa_adaptive_lines(ModelRc::new(VecModel::from(alines)));
+        let rlines: Vec<SharedString> =
+            job.qa_rubric_lines.iter().map(SharedString::from).collect();
+        win.set_qa_rubric_lines(ModelRc::new(VecModel::from(rlines)));
+
+        let qrows: Vec<OpenQuestionRow> = job
+            .open_questions
+            .iter()
+            .map(|q| OpenQuestionRow {
+                id: SharedString::from(&q.id),
+                field: SharedString::from(&q.field),
+                question: SharedString::from(&q.question),
+                hint: SharedString::from(if q.choices.is_empty() {
+                    q.context.clone()
+                } else {
+                    format!("Options: {}", q.choices.join(", "))
+                }),
+                answer: SharedString::from(q.answer.as_deref().unwrap_or("")),
+            })
+            .collect();
+        if win.get_question_answer_id().is_empty()
+            && let Some(first_unanswered) = job.open_questions.iter().find(|q| q.answer.is_none())
+        {
+            win.set_question_answer_id(SharedString::from(&first_unanswered.id));
+        }
+        win.set_open_questions(ModelRc::new(VecModel::from(qrows)));
+    }
+
+    fn sync_empty_job_state(win: &MainWindow) {
+        let empty_disclosures = HashSet::new();
+        win.set_active_job_title(SharedString::from("No assignments yet"));
+        win.set_active_job_subtitle(SharedString::from(
+            "Drop homework files anywhere or click + New Assignment to begin.",
+        ));
+        win.set_active_job_output_hint(SharedString::default());
+        win.set_active_job_complete(false);
+        win.set_active_job_refused(false);
+        win.set_active_job_pinned(false);
+
+        let empty_md = "# Welcome to homeworky\n\nDrop an assignment file (`.pdf`, `.docx`, `.odt`, `.md`, `.txt`, or a screenshot) anywhere on this window, or click **+ New Assignment** to browse or paste a prompt.\n\n## Personalize your workspace\n\nOpen **Profile & Style** in the sidebar to set your grade level, language, preferred style guide, writing preferences, and a brief note about yourself.\n\n_Deliverables are always drafts to review and edit in your own words._";
+        win.set_deliverable_blocks(ModelRc::new(VecModel::from(parse_markdown_blocks(
+            empty_md,
+            &empty_disclosures,
+        ))));
+        win.set_handoff_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
+        win.set_guide_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
+        win.set_active_job_level_line(SharedString::from("Effective level: unspecified"));
+        win.set_active_job_route_context(SharedString::default());
+        win.set_qa_summary_line(SharedString::from("No job selected."));
+        win.set_qa_sources_line(SharedString::from("0 sources"));
+        win.set_qa_source_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_receipt_summary(SharedString::default());
+        win.set_qa_citation_line(SharedString::default());
+        win.set_qa_citation_ok(true);
+        win.set_qa_citation_issues(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_adaptive_line(SharedString::default());
+        win.set_qa_adaptive_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_rubric_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_open_questions(ModelRc::new(VecModel::from(Vec::<OpenQuestionRow>::new())));
+        win.set_quiz_progress(SharedString::from("Quiz Me"));
+        win.set_quiz_banner(SharedString::default());
+        win.set_quiz_prompt(SharedString::from(
+            "Select a finished assignment to practice with optional Quiz Me questions.",
+        ));
+        win.set_quiz_answer(SharedString::default());
+        win.set_quiz_feedback(SharedString::default());
+        win.set_quiz_revealed(false);
     }
 
     fn sync_quiz_to_window(&self, win: &MainWindow, job: &GuiJob) {
@@ -662,11 +692,15 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     }
 
     {
+        let weak = win.as_weak();
         let st = Arc::clone(state);
         win.on_set_theme(move |mode| {
             let mut guard = lock_state(&st);
             guard.theme_mode = mode;
             let _ = save_ui_prefs_to_config(&guard.data_dir, Some(mode), None);
+            if let Some(w) = weak.upgrade() {
+                w.set_resolved_theme(resolve_theme_mode(mode));
+            }
         });
     }
 }
@@ -1897,13 +1931,33 @@ pub fn render_screenshots_to_dir(
     };
 
     // 1. Dark Theme - Rendered Markdown Document
-    win.set_theme_mode(1);
+    win.set_theme_mode(2);
+    win.set_resolved_theme(1);
     win.set_workspace_mode(0);
     win.set_job_tab(0);
     capture("gui-dark-deliverable.png")?;
 
-    // 2. Light Theme - Study Guide (15 min) with expanded inline Disclosure
-    win.set_theme_mode(0);
+    // 2. Dark Theme - Handoff & QA (ALCE Citation Support, Effective Level, Digest Reuse)
+    win.set_theme_mode(2);
+    win.set_resolved_theme(1);
+    win.set_workspace_mode(0);
+    win.set_job_tab(1);
+    capture("gui-dark-handoff-qa.png")?;
+
+    // 3. Light Theme - Drag-and-Drop New Assignment + Level Override + Live Progress
+    populate_demo_drop_and_cook(&win);
+    capture("gui-light-drop-cook.png")?;
+
+    // 4. Light Theme - Personal Profile & Style Studio (Free-Text Level & Route Disclosure)
+    win.set_is_cooking(false);
+    win.set_theme_mode(1);
+    win.set_resolved_theme(0);
+    win.set_workspace_mode(2);
+    capture("gui-light-profile.png")?;
+
+    // 5. Dark Theme - Study Guide & Quick Lessons (15 min + inline expanded disclosure)
+    win.set_theme_mode(2);
+    win.set_resolved_theme(1);
     win.set_workspace_mode(0);
     win.set_job_tab(2);
     {
@@ -1912,57 +1966,35 @@ pub fn render_screenshots_to_dir(
         guard.expanded_disclosures.insert(0);
         guard.sync_active_job(&win);
     }
-    capture("gui-light-quick-lessons.png")?;
+    capture("gui-dark-quick-lessons.png")?;
 
-    // 3. Phosphor Green CRT - Opt-in Quiz Me (Hype tone + feedback)
-    win.set_theme_mode(2);
-    win.set_workspace_mode(0);
-    win.set_job_tab(3);
-    {
-        let mut guard = lock_state(&state);
-        guard.tone = FunTone::Hype;
-        guard.combo = 3;
-        guard.sync_active_job(&win);
-    }
-    win.set_tone_mode(2);
-    win.set_quiz_user_input(SharedString::from(
-        "stormwater runoff and retrofit cost trade-offs",
-    ));
-    win.set_quiz_feedback(SharedString::from("LOCKED IN! Combo x3 - keep rolling!"));
-    win.set_quiz_revealed(true);
-    capture("gui-phosphor-quiz.png")?;
-
-    // 4. Amber CRT - Clean Routes Inventory & Spend-Cap Controls
-    win.set_theme_mode(3);
+    // 6. Light Theme - Local-First Routes & Spend-Cap Controls
+    win.set_theme_mode(1);
+    win.set_resolved_theme(0);
     win.set_workspace_mode(3);
     win.set_config_local_url(SharedString::from("http://127.0.0.1:11434"));
     win.set_config_run_cap_usd(SharedString::from("0.50"));
     win.set_config_week_cap_usd(SharedString::from("5.00"));
     win.set_pending_policy_route(SharedString::default());
     win.set_routes(ModelRc::new(VecModel::from(demo_route_rows())));
-    capture("gui-amber-routes.png")?;
-
-    // 5. Dark Theme - Drag-and-Drop New Assignment + Live Cooking Strip
-    populate_demo_drop_and_cook(&win);
-    capture("gui-dark-drop-cook.png")?;
-
-    // 6. Light Theme - Personal Profile & Style Studio
-    win.set_is_cooking(false);
-    win.set_theme_mode(0);
-    win.set_workspace_mode(2);
-    capture("gui-light-profile.png")?;
+    capture("gui-light-routes.png")?;
 
     Ok(written)
 }
 
 fn populate_demo_drop_and_cook(win: &MainWindow) {
     win.set_theme_mode(1);
+    win.set_resolved_theme(0);
     win.set_workspace_mode(1);
     win.set_is_cooking(true);
     win.set_cooking_stage(4);
     win.set_cooking_label(SharedString::from("Stage 4/9 - build"));
     win.set_cooking_detail(SharedString::from(
-        "Drafting sections pitched to Alex Rivera (grade-10, APA)...",
+        "Drafting sections pitched to Alex Rivera (10th grade honors, APA)...",
+    ));
+    win.set_draft_level_override(SharedString::from("10th grade honors"));
+    win.set_draft_route_context_preview(SharedString::from(
+        "Shared with route: level '10th grade honors', locale en-US, style APA. Local only: About You.",
     ));
     win.set_staged_files(ModelRc::new(VecModel::from(vec![
         StagedFileRow {

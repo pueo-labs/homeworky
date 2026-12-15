@@ -347,6 +347,13 @@ async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_i
         );
     }
     assert!(st.has_receipt);
+    assert!(st.stage_digests_present);
+    assert!(st.effective_level.is_some());
+    assert_eq!(
+        st.effective_level_source.as_deref(),
+        Some("profile default")
+    );
+    assert!(st.citation_support.is_some());
     assert_eq!(st.quick_lessons_lint_issues, Some(0));
 
     let rcpt = server

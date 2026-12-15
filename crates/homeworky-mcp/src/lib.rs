@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
+use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
 use homeworky::fun::FunTone;
 use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
+use homeworky::passages::read_citation_support_summary;
 use homeworky::paths::{DataDir, validate_id};
 use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use homeworky::profile::{CivilDate, ProfileBind, ProfileStore};
@@ -148,15 +150,40 @@ pub struct JobIdParams {
     pub job_id: String,
 }
 
+/// Compact ALCE citation-support status included in MCP [`StatusOutput`].
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CitationSupportStatus {
+    /// Sentences carrying valid `[S<n>]` citation IDs.
+    pub cited_claims: usize,
+    /// Cited sentences whose cited source passage genuinely supports the claim.
+    pub supported_claims: usize,
+    /// Count of cited sentences not supported by their cited source passage.
+    pub unsupported_count: usize,
+    /// `true` when every cited claim is supported and zero unknown IDs exist.
+    pub all_supported: bool,
+    /// Concise single-line summary.
+    pub summary: String,
+}
+
 /// Structured output for `status` (`outputSchema`).
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StatusOutput {
     /// Job identifier.
     pub job_id: String,
+    /// Effective level bound to this job, if a profile is bound.
+    pub effective_level: Option<String>,
+    /// Effective level source (`profile_default`, `job_override`, `assignment_stated`, `unspecified`).
+    pub effective_level_source: Option<String>,
     /// Completed pipeline stages whose durable artifacts exist on disk.
     pub completed_stages: Vec<String>,
     /// Whether `receipt.json` exists.
     pub has_receipt: bool,
+    /// Whether `stage-digests.json` input-digest manifest is recorded.
+    pub stage_digests_present: bool,
+    /// Count of recorded adaptive decision entries in `adaptive-decisions.jsonl`.
+    pub adaptive_decisions_count: usize,
+    /// ALCE citation-support audit summary when `notes/citation-support.json` exists.
+    pub citation_support: Option<CitationSupportStatus>,
     /// Count of unanswered questions remaining in `questions.json`.
     pub open_questions: usize,
     /// Remaining non-secret gaps in `questions.json`.
@@ -548,15 +575,36 @@ impl HomeworkyMcpServer {
                 .is_file()
                 .then(|| layout.handoff_path().to_string_lossy().into_owned());
 
-            let quick_lessons_lint_issues = if let (Some(reqs), Ok(bind), Ok(guide)) = (
+            let bind_opt = ProfileBind::read_from_job(&layout).ok();
+            let (effective_level, effective_level_source) =
+                bind_opt.as_ref().map_or((None, None), |b| {
+                    let res = b.level_resolution();
+                    (
+                        Some(res.effective.as_canonical()),
+                        Some(res.source.as_str().to_owned()),
+                    )
+                });
+            let quick_lessons_lint_issues = if let (Some(reqs), Some(bind), Ok(guide)) = (
                 reqs_opt.as_ref(),
-                ProfileBind::read_from_job(&layout),
+                bind_opt.as_ref(),
                 fs::read_to_string(layout.study_guide_path()),
             ) {
-                Some(lint_quick_lessons(&guide, &bind, reqs).len())
+                Some(lint_quick_lessons(&guide, bind, reqs).len())
             } else {
                 None
             };
+            let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
+            let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
+            let citation_support = read_citation_support_summary(&layout).map(|cs| {
+                let summary = cs.one_line_summary();
+                CitationSupportStatus {
+                    cited_claims: cs.syntactically_cited_claims,
+                    supported_claims: cs.supported_claims,
+                    unsupported_count: cs.unsupported_count,
+                    all_supported: cs.all_cited_claims_supported,
+                    summary,
+                }
+            });
 
             let mut completed_stages = Vec::new();
             if layout.requirements_path().is_file() {
@@ -583,8 +631,13 @@ impl HomeworkyMcpServer {
 
             Ok(StatusOutput {
                 job_id: params.job_id,
+                effective_level,
+                effective_level_source,
                 completed_stages,
                 has_receipt: layout.receipt_path().is_file(),
+                stage_digests_present,
+                adaptive_decisions_count,
+                citation_support,
                 open_questions: pending_gaps.len(),
                 pending_gaps,
                 deliverable_path,

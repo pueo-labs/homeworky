@@ -4,9 +4,11 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
-Waves 11 through 16: correctness hardening, rich personal profiles, modern native Desktop Studio, cross-surface qualification pilot, pure-Rust document engine, isolated HTTPS/TLS metered routes, and daily-driver polish.
+Waves 11 through 22: correctness hardening, rich personal profiles, modern native Desktop Studio, cross-surface qualification pilot, pure-Rust document engine, isolated HTTPS/TLS metered routes, free-text Level, passage retrieval, authority boundary, adaptive checks, and System/Light/Dark parity.
 
 ### Added
+
+- **Cross-surface Wave 18-21 parity, `System | Light | Dark` desktop themes, and arbitrary-column Markdown tables (`src/cli.rs`, `src/passages.rs`, `src/adaptive.rs`, `crates/homeworky-gui`, `crates/homeworky-tui`, `crates/homeworky-mcp`, `tests/wave22_surface_parity.rs`)**: added `homeworky check` CLI verification (`--math`, `--equation`, `--value`/`--unit`/`--expected`/`--sig-figs`, and job ALCE citation checks), `homeworky research --saved-web`, and shared `read_citation_support_summary` / `read_adaptive_decisions` reporting across CLI `status`, Desktop `Handoff & QA`, TUI Dashboard, and MCP `status`; upgraded `homeworky-gui` to native **System | Light | Dark** theme switching with OS appearance detection; upgraded `MarkdownView` to render arbitrary-column Markdown tables cleanly; and refreshed the 6 Light/Dark screenshots in a 2x3 `README.md` grid.
 
 - **Pure-Rust document engine (`crates/homeworky-docs`, `unsafe_code = "forbid"`)**: bounded ZIP/XML/PDF safety guards, `.docx` text + rubric-table extraction, `<w:sdt>`/legacy form-field fill-in, pure-Rust Markdown-to-`.docx` export (zero `pandoc` needed), `.odt` extraction and ODF-compliant fill-in (preserving uncompressed `mimetype` at entry 0), `.pdf` text/`AcroForm` extraction with honest `ScannedOrImageOnly` classification, and an opt-in local `tesseract` CLI OCR bridge.
 - **Isolated HTTPS/TLS metered route crate (`crates/homeworky-routes`, `unsafe_code = "forbid"`)**: direct `ureq 3.6` + `rustls` execution for explicitly opted-in metered routes (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`) enforcing positive per-run and per-week USD spend caps, known integer-cent pricing, `max_redirects(0)`, scrubbed env-only keys, zero silent fallback, and `lint_quick_lessons`-guarded study-guide tutor enrichment.

@@ -26,9 +26,9 @@ homeworky is for doing it better: sources kept, work pitched at the right level,
 
 ## An exceptional draft, and your choice
 
-The output is an exceptional draft. It is not a substitute for your judgment.
+The output is an exceptional draft. What you do with it is your choice and your responsibility: review it, refine it, redo it, or use it. People can decide for themselves. That choice belongs to you, not to a provider that thinks it knows better.
 
-What you do with it is your choice and your responsibility. Review it, refine it, redo it, or use it. People can decide for themselves. That includes the zero-time case in the origin story: a big deliverable due tomorrow, and no time left to start from a blank page. homeworky is for that situation. You still read the draft. You still own what you turn in.
+The maker of this project is not in school anymore. If they were, this is the tool they would want in a crunch, so why not share it. That includes the zero-time case in the origin story: a big deliverable due tomorrow, and no time left to start from a blank page. You still read the draft, check every calculation and source, and own whatever you do with it.
 
 ## Freedom, on your own hardware
 
@@ -44,13 +44,14 @@ homeworky does not add, remove, or claim anything about hidden marks in text, an
 
 Homework is the flagship example. The same pipeline fits reports, proposals, briefs, and research. If the work has a brief, requirements, and sources, the tool is the same.
 
-## Concerns and responsibility
+## Concerns, responsibility, and disclaimer
 
-Schools, instructors, and employers sometimes worry about academic integrity, whether an assessment still measures what it should, and whether the person still learns. homeworky takes those concerns seriously in how it is built: the study guide and self-check are there if you want to learn, and they are easy to ignore; the output is framed as a draft to consider, not as something to submit unreviewed; and sources are kept so you can see where the work came from.
+Schools, instructors, and employers often have strict policies about AI-assisted work, and generating responses with AI may not align with those policies. homeworky builds in good-faith safeguards: a study guide and self-check are there if you want to learn, the output is explicitly framed as a draft to consider rather than finished work, and sources are kept so you can inspect where every claim came from.
 
-Those design choices do not decide the rules for you.
+Those design choices do not decide the rules for you, and the project author assumes no responsibility for how anyone uses the software.
 
 - Don't use homeworky for anything illegal.
-- If your school, employer, or a policy restricts AI-assisted work, use homeworky's output as a research draft only: research and study material, not a submission. Follow those rules.
-- You're responsible for how you use the output.
-- This is not legal advice.
+- If your school, instructor, employer, or any policy restricts AI-assisted work, using generated output as a submission may violate those rules. Use homeworky only within the rules that apply to you (for example, as private study or research notes only, or not at all where prohibited).
+- You are solely responsible for checking accuracy, sources, and citations, and for every decision you make with the output.
+- No grade, score, or correctness guarantee is offered. Rubric checks guide draft revision only.
+- Provided "AS IS" under the Apache-2.0 License without warranties or liability of any kind. This is not legal advice.

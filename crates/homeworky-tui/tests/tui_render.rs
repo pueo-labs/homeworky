@@ -186,6 +186,12 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
     )
     .expect("intake");
     assert!(intake.layout.profile_bind_path().is_file());
+    fs::write(
+        intake.layout.notes_dir().join("citation-support.json"),
+        r#"{"schema_version":1,"total_claims":3,"syntactically_cited_claims":2,"supported_claims":2,"all_cited_claims_supported":true,"unsupported_claims":[],"unknown_citation_claims":[],"model_note_only_claims":[],"independent_evidence_cited":["S1"],"independent_web_evidence_cited":[]}"#,
+    )
+    .expect("write citation support");
+    let _ = homeworky::adaptive::record_stage_digests(&intake.layout, &intake.requirements);
 
     let app = TuiApp::load(&data);
     let job = app
@@ -202,6 +208,11 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
         job.route_context_summary
             .contains("display_name (local header only)")
     );
+    assert!(
+        job.citation_support_line
+            .contains("2/2 cited claims grounded")
+    );
+    assert!(job.adaptive_status_line.contains("Digest-verified"));
 
     let backend = TestBackend::new(110, 30);
     let mut terminal = Terminal::new(backend).expect("test backend");
@@ -209,6 +220,7 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
     let text = format!("{:?}", terminal.backend().buffer());
     assert!(text.contains("Effective level:"));
     assert!(text.contains("Shared with route"));
+    assert!(text.contains("Citation support:"));
 
     let _ = fs::remove_dir_all(data.root());
 }

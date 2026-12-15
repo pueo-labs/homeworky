@@ -12,7 +12,9 @@ use std::fs;
 use std::io;
 use std::time::Duration;
 
+use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::fun::{FunTone, render_local_meme_card};
+use homeworky::passages::read_citation_support_summary;
 use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, ProfileBind};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
@@ -175,6 +177,10 @@ pub struct JobSummary {
     pub effective_level_detail: String,
     /// Summary of job-relevant context shared with routes versus kept local.
     pub route_context_summary: String,
+    /// ALCE citation-support summary line (`notes/citation-support.json`).
+    pub citation_support_line: String,
+    /// Input-digest reuse and adaptive decision log summary line.
+    pub adaptive_status_line: String,
     /// Bound profile education level (`Unspecified` when unbound or blank).
     pub level: EducationLevel,
     /// Number of completed stages (`0..=9`).
@@ -538,8 +544,17 @@ impl TuiApp {
                     .to_owned()
             },
             |job| {
+                let mut extra = String::new();
+                if !job.citation_support_line.is_empty() {
+                    extra.push_str("\nCitation support: ");
+                    extra.push_str(&job.citation_support_line);
+                }
+                if !job.adaptive_status_line.is_empty() {
+                    extra.push('\n');
+                    extra.push_str(&job.adaptive_status_line);
+                }
                 format!(
-                    "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete\n\n--- Handoff Summary ---\n{}",
+                    "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete{extra}\n\n--- Handoff Summary ---\n{}",
                     job.title,
                     job.profile_badge,
                     job.effective_level_detail,
@@ -819,12 +834,17 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         _ => None,
     };
     let completed = count_tui_completed_stages(&layout, has_delivered);
+    let citation_support_line =
+        read_citation_support_summary(&layout).map_or_else(String::new, |cs| cs.one_line_summary());
+    let adaptive_status_line = tui_adaptive_status_line(&layout);
     Some(JobSummary {
         job_id: id,
         title,
         profile_badge,
         effective_level_detail,
         route_context_summary,
+        citation_support_line,
+        adaptive_status_line,
         level,
         completed_stages: completed.min(9),
         deliverable,
@@ -832,6 +852,20 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         study_guide,
         quiz,
     })
+}
+
+fn tui_adaptive_status_line(layout: &homeworky::paths::JobLayout) -> String {
+    let digest = StageDigestManifest::read_from_job(layout).map(|m| m.combined_digest());
+    let decisions = read_adaptive_decisions(layout).len();
+    match (digest, decisions) {
+        (Some(d), 0) => format!("Digest-verified resume ({}...)", &d[..d.len().min(12)]),
+        (Some(d), n) => format!(
+            "Digest-verified ({}...) | {n} adaptive step(s)",
+            &d[..d.len().min(12)]
+        ),
+        (None, n) if n > 0 => format!("Adaptive steps recorded: {n}"),
+        (None, _) => String::new(),
+    }
 }
 
 fn count_tui_completed_stages(layout: &homeworky::paths::JobLayout, has_delivered: bool) -> usize {

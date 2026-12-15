@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::json::JsonValue;
+use crate::json::{JsonValue, parse as parse_json};
+use crate::paths::JobLayout;
 use crate::sources::{SourceKind, SourceRecord, extract_cited_source_ids};
 
 /// Default maximum character window for one indexed passage chunk.
@@ -777,6 +778,195 @@ impl CitationSupportReport {
     pub fn all_cited_claims_supported(&self) -> bool {
         self.unsupported_claims.is_empty() && self.unknown_citation_claims.is_empty()
     }
+
+    /// Converts this full report into a compact cross-surface [`CitationSupportSummary`].
+    #[must_use]
+    pub fn to_summary(&self) -> CitationSupportSummary {
+        let mut issue_lines = Vec::new();
+        for c in &self.unknown_citation_claims {
+            if issue_lines.len() < 12 {
+                issue_lines.push(format!("[unknown] {}", c.detail));
+            }
+        }
+        for c in &self.unsupported_claims {
+            if issue_lines.len() < 12 {
+                let ids = if c.cited_ids.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}] ", c.cited_ids.join(", "))
+                };
+                issue_lines.push(format!("{ids}{}", c.detail));
+            }
+        }
+        for c in &self.model_note_only_claims {
+            if issue_lines.len() < 12 {
+                issue_lines.push(format!("[model-note-only] {}", c.detail));
+            }
+        }
+        CitationSupportSummary {
+            total_claims: self.total_claims,
+            syntactically_cited_claims: self.syntactically_cited_claims,
+            supported_claims: self.supported_claims,
+            unsupported_count: self.unsupported_claims.len(),
+            unknown_citation_count: self.unknown_citation_claims.len(),
+            model_note_only_count: self.model_note_only_claims.len(),
+            all_cited_claims_supported: self.all_cited_claims_supported(),
+            issue_lines,
+        }
+    }
+}
+
+/// Compact cross-surface summary of `notes/citation-support.json` shared by CLI, GUI, TUI, and MCP.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CitationSupportSummary {
+    /// Total prose sentences audited.
+    pub total_claims: usize,
+    /// Sentences carrying valid `[S<n>]` citation IDs.
+    pub syntactically_cited_claims: usize,
+    /// Cited sentences whose cited source passage genuinely supports the claim.
+    pub supported_claims: usize,
+    /// Count of cited sentences not supported by their cited source passage.
+    pub unsupported_count: usize,
+    /// Count of sentences citing unknown source IDs.
+    pub unknown_citation_count: usize,
+    /// Count of claims relying solely on generated model research notes.
+    pub model_note_only_count: usize,
+    /// `true` when zero unsupported or unknown citations were found.
+    pub all_cited_claims_supported: bool,
+    /// Concise human-readable issue lines (up to 12) for inspection views.
+    pub issue_lines: Vec<String>,
+}
+
+impl CitationSupportSummary {
+    /// Concise single-line status string for headers and dashboards.
+    #[must_use]
+    pub fn one_line_summary(&self) -> String {
+        if self.syntactically_cited_claims == 0 && self.unknown_citation_count == 0 {
+            return format!(
+                "0 cited claims audited ({} total claims)",
+                self.total_claims
+            );
+        }
+        if self.all_cited_claims_supported {
+            if self.model_note_only_count > 0 {
+                format!(
+                    "{}/{} cited claims grounded ({} model-note only)",
+                    self.supported_claims,
+                    self.syntactically_cited_claims,
+                    self.model_note_only_count
+                )
+            } else {
+                format!(
+                    "{}/{} cited claims grounded",
+                    self.supported_claims, self.syntactically_cited_claims
+                )
+            }
+        } else {
+            format!(
+                "{}/{} cited claims grounded ({} unsupported, {} unknown IDs)",
+                self.supported_claims,
+                self.syntactically_cited_claims,
+                self.unsupported_count,
+                self.unknown_citation_count
+            )
+        }
+    }
+
+    /// Serializes this summary to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            (
+                "total_claims".into(),
+                JsonValue::u64(self.total_claims as u64),
+            ),
+            (
+                "syntactically_cited_claims".into(),
+                JsonValue::u64(self.syntactically_cited_claims as u64),
+            ),
+            (
+                "supported_claims".into(),
+                JsonValue::u64(self.supported_claims as u64),
+            ),
+            (
+                "unsupported_count".into(),
+                JsonValue::u64(self.unsupported_count as u64),
+            ),
+            (
+                "unknown_citation_count".into(),
+                JsonValue::u64(self.unknown_citation_count as u64),
+            ),
+            (
+                "model_note_only_count".into(),
+                JsonValue::u64(self.model_note_only_count as u64),
+            ),
+            (
+                "all_cited_claims_supported".into(),
+                JsonValue::Bool(self.all_cited_claims_supported),
+            ),
+            ("summary".into(), JsonValue::string(self.one_line_summary())),
+            (
+                "issues".into(),
+                JsonValue::Array(self.issue_lines.iter().map(JsonValue::string).collect()),
+            ),
+        ])
+    }
+}
+
+/// Reads `work/<job-id>/notes/citation-support.json` into a compact [`CitationSupportSummary`].
+#[must_use]
+pub fn read_citation_support_summary(layout: &JobLayout) -> Option<CitationSupportSummary> {
+    let raw = fs::read_to_string(layout.notes_dir().join("citation-support.json")).ok()?;
+    let val = parse_json(&raw).ok()?;
+    let obj = val.as_object()?;
+    let get_usize = |k: &str| {
+        obj.iter()
+            .find(|(key, _)| key == k)
+            .and_then(|(_, v)| v.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0)
+    };
+    let get_arr = |k: &str| {
+        obj.iter()
+            .find(|(key, _)| key == k)
+            .and_then(|(_, v)| v.as_array())
+            .map_or_default(<[JsonValue]>::to_vec)
+    };
+    let unsupported = get_arr("unsupported_claims");
+    let unknown = get_arr("unknown_citation_claims");
+    let model_only = get_arr("model_note_only_claims");
+    let all_supported = obj
+        .iter()
+        .find(|(k, _)| k == "all_cited_claims_supported")
+        .and_then(|(_, v)| v.as_bool())
+        .unwrap_or(unsupported.is_empty() && unknown.is_empty());
+
+    let mut issue_lines = Vec::new();
+    for (tag, list) in [
+        ("unknown", &unknown),
+        ("unsupported", &unsupported),
+        ("model-note-only", &model_only),
+    ] {
+        for item in list {
+            if issue_lines.len() >= 12 {
+                break;
+            }
+            if let Some(detail) = item.get("detail").and_then(JsonValue::as_str) {
+                issue_lines.push(format!("[{tag}] {detail}"));
+            }
+        }
+    }
+
+    Some(CitationSupportSummary {
+        total_claims: get_usize("total_claims"),
+        syntactically_cited_claims: get_usize("syntactically_cited_claims"),
+        supported_claims: get_usize("supported_claims"),
+        unsupported_count: unsupported.len(),
+        unknown_citation_count: unknown.len(),
+        model_note_only_count: model_only.len(),
+        all_cited_claims_supported: all_supported,
+        issue_lines,
+    })
 }
 
 /// Audits every claim sentence in `draft` against the actual stored passages of `sources`,

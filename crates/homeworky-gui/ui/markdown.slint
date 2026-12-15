@@ -26,6 +26,7 @@ export struct MdBlock {
     col1: string,
     col2: string,
     col3: string,
+    cells: [string],
 }
 
 export component MarkdownView inherits VerticalLayout {
@@ -303,7 +304,7 @@ export component MarkdownView inherits VerticalLayout {
             }
         }
 
-        // 12: Table header row
+        // 12: Table header row (arbitrary columns)
         if block.kind == 12 : Rectangle {
             border-radius: 6px;
             background: StudioTheme.bg-subtle;
@@ -315,25 +316,9 @@ export component MarkdownView inherits VerticalLayout {
                 padding-top: 7px;
                 padding-bottom: 7px;
                 spacing: 12px;
-                Text {
-                    horizontal-stretch: 2;
-                    text: block.col1;
-                    color: StudioTheme.fg-secondary;
-                    font-size: 12px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if block.col2 != "" : Text {
-                    horizontal-stretch: 2;
-                    text: block.col2;
-                    color: StudioTheme.fg-secondary;
-                    font-size: 12px;
-                    font-weight: 700;
-                    wrap: word-wrap;
-                }
-                if block.col3 != "" : Text {
+                for cell in block.cells : Text {
                     horizontal-stretch: 1;
-                    text: block.col3;
+                    text: cell;
                     color: StudioTheme.fg-secondary;
                     font-size: 12px;
                     font-weight: 700;
@@ -342,7 +327,7 @@ export component MarkdownView inherits VerticalLayout {
             }
         }
 
-        // 13: Table body row
+        // 13: Table body row (arbitrary columns)
         if block.kind == 13 : VerticalLayout {
             spacing: 0px;
             HorizontalLayout {
@@ -351,25 +336,12 @@ export component MarkdownView inherits VerticalLayout {
                 padding-top: 6px;
                 padding-bottom: 6px;
                 spacing: 12px;
-                Text {
-                    horizontal-stretch: 2;
-                    text: block.col1;
-                    color: StudioTheme.fg-primary;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-                if block.col2 != "" : Text {
-                    horizontal-stretch: 2;
-                    text: block.col2;
-                    color: StudioTheme.fg-secondary;
-                    font-size: 12.5px;
-                    wrap: word-wrap;
-                }
-                if block.col3 != "" : Text {
+                for cell[cidx] in block.cells : Text {
                     horizontal-stretch: 1;
-                    text: block.col3;
-                    color: StudioTheme.fg-secondary;
+                    text: cell;
+                    color: cidx == 0 ? StudioTheme.fg-primary : StudioTheme.fg-secondary;
                     font-size: 12.5px;
+                    font-weight: cidx == 0 ? 500 : 400;
                     wrap: word-wrap;
                 }
             }

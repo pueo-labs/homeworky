@@ -185,8 +185,10 @@ export component MainWindow inherits Window {
     min-height: 660px;
 
     // Theme mode synced directly to StudioTheme global:
-    // 0 = Light, 1 = Dark, 2 = Phosphor Green CRT, 3 = Amber CRT
-    in-out property <int> theme-mode <=> StudioTheme.mode;
+    // 0 = System, 1 = Light, 2 = Dark
+    in-out property <int> theme-mode: 0;
+    // Resolved palette: 0 = Light, 1 = Dark
+    in-out property <int> resolved-theme <=> StudioTheme.mode;
 
     // Workspace mode:
     // 0 = Job View, 1 = New Assignment (Drop & Cook), 2 = Personal Profile, 3 = Routes
@@ -234,6 +236,11 @@ export component MainWindow inherits Window {
     in-out property <string> qa-sources-line: "0 sources";
     in-out property <[string]> qa-source-items: [];
     in-out property <string> qa-receipt-summary: "";
+    in-out property <string> qa-citation-line: "";
+    in-out property <bool> qa-citation-ok: true;
+    in-out property <[string]> qa-citation-issues: [];
+    in-out property <string> qa-adaptive-line: "";
+    in-out property <[string]> qa-adaptive-lines: [];
     in-out property <[string]> qa-rubric-lines: [];
     in-out property <[OpenQuestionRow]> open-questions: [];
     in-out property <string> question-answer-id: "";
@@ -686,7 +693,7 @@ export component MainWindow inherits Window {
                                         padding: 3px;
                                         spacing: 2px;
 
-                                        for item[idx] in ["Light", "Dark", "Green", "Amber"] : Rectangle {
+                                        for item[idx] in ["System", "Light", "Dark"] : Rectangle {
                                             height: 24px;
                                             border-radius: 5px;
                                             background: theme-mode == idx ? StudioTheme.bg-surface : transparent;
@@ -1113,6 +1120,42 @@ export component MainWindow inherits Window {
                                     color: StudioTheme.fg-secondary;
                                     font-size: 11.5px;
                                     wrap: word-wrap;
+                                }
+                                if qa-citation-line != "" : VerticalLayout {
+                                    spacing: 4px;
+                                    padding-top: 2px;
+                                    Rectangle { height: 1px; background: StudioTheme.border; }
+                                    Text {
+                                        text: "Citation Support: " + qa-citation-line;
+                                        color: qa-citation-ok ? StudioTheme.status-ok : StudioTheme.status-warn;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    for cissue in qa-citation-issues : Text {
+                                        text: cissue;
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 11.5px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                if qa-adaptive-line != "" : VerticalLayout {
+                                    spacing: 4px;
+                                    padding-top: 2px;
+                                    Rectangle { height: 1px; background: StudioTheme.border; }
+                                    Text {
+                                        text: qa-adaptive-line;
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    for aline in qa-adaptive-lines : Text {
+                                        text: aline;
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
                                 }
                                 if qa-source-items.length > 0 : VerticalLayout {
                                     spacing: 4px;

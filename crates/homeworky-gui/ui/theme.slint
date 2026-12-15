@@ -1,86 +1,38 @@
 export global StudioTheme {
-    // 0 = Light, 1 = Dark, 2 = Phosphor Green CRT, 3 = Amber CRT
+    // Resolved rendering palette: 0 = Light, 1 = Dark
     in-out property <int> mode: 1;
 
-    out property <color> bg-root: mode == 0 ? #F6F6F4
-                                : mode == 1 ? #111113
-                                : mode == 2 ? #070E09
-                                : #100B05;
+    out property <color> bg-root: mode == 0 ? #F6F6F4 : #111113;
 
-    out property <color> bg-sidebar: mode == 0 ? #EEEEEB
-                                   : mode == 1 ? #161619
-                                   : mode == 2 ? #0A140D
-                                   : #150F06;
+    out property <color> bg-sidebar: mode == 0 ? #EEEEEB : #161619;
 
-    out property <color> bg-surface: mode == 0 ? #FFFFFF
-                                   : mode == 1 ? #1A1A1E
-                                   : mode == 2 ? #0D1A11
-                                   : #1B1308;
+    out property <color> bg-surface: mode == 0 ? #FFFFFF : #1A1A1E;
 
-    out property <color> bg-subtle: mode == 0 ? #F3F3F0
-                                  : mode == 1 ? #212127
-                                  : mode == 2 ? #122317
-                                  : #241A0C;
+    out property <color> bg-subtle: mode == 0 ? #F3F3F0 : #212127;
 
-    out property <color> bg-hover: mode == 0 ? #E9E9E4
-                                 : mode == 1 ? #26262D
-                                 : mode == 2 ? #162B1C
-                                 : #2C200F;
+    out property <color> bg-hover: mode == 0 ? #E9E9E4 : #26262D;
 
-    out property <color> bg-selected: mode == 0 ? #E4E4DF
-                                    : mode == 1 ? #282830
-                                    : mode == 2 ? #183220
-                                    : #302210;
+    out property <color> bg-selected: mode == 0 ? #E4E4DF : #282830;
 
-    out property <color> border: mode == 0 ? #E3E3DD
-                               : mode == 1 ? #28282F
-                               : mode == 2 ? #1B3B25
-                               : #3A2811;
+    out property <color> border: mode == 0 ? #E3E3DD : #28282F;
 
-    out property <color> border-strong: mode == 0 ? #CECEC7
-                                      : mode == 1 ? #383842
-                                      : mode == 2 ? #295938
-                                      : #573C1B;
+    out property <color> border-strong: mode == 0 ? #CECEC7 : #383842;
 
-    out property <color> fg-primary: mode == 0 ? #18181B
-                                   : mode == 1 ? #EDEDEF
-                                   : mode == 2 ? #C8F5D1
-                                   : #FAE3B9;
+    out property <color> fg-primary: mode == 0 ? #18181B : #EDEDEF;
 
-    out property <color> fg-secondary: mode == 0 ? #585860
-                                     : mode == 1 ? #9B9BA5
-                                     : mode == 2 ? #6EC482
-                                     : #C6964E;
+    out property <color> fg-secondary: mode == 0 ? #585860 : #9B9BA5;
 
-    out property <color> fg-muted: mode == 0 ? #878790
-                                 : mode == 1 ? #6C6C76
-                                 : mode == 2 ? #427D50
-                                 : #87632D;
+    out property <color> fg-muted: mode == 0 ? #878790 : #6C6C76;
 
-    out property <color> accent: mode == 0 ? #2F54EB
-                               : mode == 1 ? #4263EB
-                               : mode == 2 ? #34C769
-                               : #E69A1E;
+    out property <color> accent: mode == 0 ? #2F54EB : #4263EB;
 
-    out property <color> accent-soft: mode == 0 ? #EEF2FF
-                                    : mode == 1 ? #1B2238
-                                    : mode == 2 ? #102618
-                                    : #2B1E0B;
+    out property <color> accent-soft: mode == 0 ? #EEF2FF : #1B2238;
 
-    out property <color> accent-fg: mode == 0 ? #FFFFFF
-                                  : mode == 1 ? #FFFFFF
-                                  : mode == 2 ? #051108
-                                  : #120B03;
+    out property <color> accent-fg: #FFFFFF;
 
-    out property <color> status-ok: mode == 0 ? #1D7346
-                                  : mode == 1 ? #45B87A
-                                  : mode == 2 ? #4ADE80
-                                  : #F5A623;
+    out property <color> status-ok: mode == 0 ? #1D7346 : #45B87A;
 
-    out property <color> status-warn: mode == 0 ? #A46214
-                                    : mode == 1 ? #D99B43
-                                    : mode == 2 ? #A3E635
-                                    : #FBBF24;
+    out property <color> status-warn: mode == 0 ? #A46214 : #D99B43;
 
     out property <color> scrim: mode == 0 ? #18181B44 : #00000088;
 }

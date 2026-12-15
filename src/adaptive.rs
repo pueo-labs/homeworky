@@ -1160,6 +1160,65 @@ pub fn record_stage_digests(
     Ok(manifest)
 }
 
+/// Compact parsed view of one line in `adaptive-decisions.jsonl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdaptiveDecisionSummary {
+    /// Step number (`1`, `2`, ...).
+    pub step: usize,
+    /// Action label (`direct_answer`, `read_allowed_source`, `repair_section`, `stop`, ...).
+    pub action: String,
+    /// Short recorded rationale (never private chain-of-thought).
+    pub rationale: String,
+    /// Input-digest prefix recorded for reproducibility.
+    pub input_digest: String,
+}
+
+/// Reads all valid entries from `work/<job-id>/adaptive-decisions.jsonl`, returning an empty
+/// list when the log does not exist.
+#[must_use]
+pub fn read_adaptive_decisions(layout: &JobLayout) -> Vec<AdaptiveDecisionSummary> {
+    let Ok(raw) = fs::read_to_string(layout.work_dir().join("adaptive-decisions.jsonl")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = crate::json::parse(trimmed) else {
+            continue;
+        };
+        let step = val
+            .get("step")
+            .and_then(JsonValue::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(out.len() + 1);
+        let action = val
+            .get("action")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        let rationale = val
+            .get("rationale")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let input_digest = val
+            .get("input_digest")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned();
+        out.push(AdaptiveDecisionSummary {
+            step,
+            action,
+            rationale,
+            input_digest,
+        });
+    }
+    out
+}
+
 /// Helper verifying whether `path` exists as a non-empty file.
 #[must_use]
 pub fn durable_artifact_ready(path: &Path) -> bool {

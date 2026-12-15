@@ -9,11 +9,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::Stage;
+use crate::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use crate::checks::{
+    count_significant_figures, eval_exact_arithmetic, verify_equation_solution,
+    verify_quantity_with_units_and_sig_figs,
+};
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
 use crate::eval::{default_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::json::JsonValue;
+use crate::passages::{
+    CitationSupportSummary, read_citation_support_summary, verify_draft_citation_support,
+};
 use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
 use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
@@ -29,8 +37,8 @@ use crate::routes::{
 };
 use crate::schema::{QuestionsFile, Requirements};
 use crate::sources::{
-    AuthorizedTranscript, NemaloCli, ProvidedReading, ResearchRequest, read_source_records,
-    refuse_video_scrape, run_research_stage,
+    AuthorizedTranscript, NemaloCli, ProvidedReading, ResearchRequest, SavedWebSource,
+    ingest_saved_web_source, read_source_records, refuse_video_scrape, run_research_stage,
 };
 
 /// Executes the `homeworky` CLI with the given arguments and I/O streams.
@@ -95,6 +103,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("check") => run_check_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("run") => run_pipeline_cmd(&data_dir, &rest[1..], false, stdout, stderr),
@@ -982,6 +991,7 @@ struct ParsedResearchArgs {
     job_id: String,
     readings: Vec<ProvidedReading>,
     transcripts: Vec<AuthorizedTranscript>,
+    saved_web: Vec<SavedWebSource>,
     local_url: Option<String>,
     route_id: String,
     model: Option<String>,
@@ -989,10 +999,40 @@ struct ParsedResearchArgs {
     nemalo_queries: Vec<String>,
 }
 
+fn parse_saved_web_arg(
+    args: &[String],
+    idx: usize,
+) -> Result<(SavedWebSource, usize), (u8, String)> {
+    let Some(p) = args.get(idx + 1) else {
+        return Err((2, "missing path for --saved-web".into()));
+    };
+    let path = PathBuf::from(p);
+    let url = args
+        .get(idx + 2)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .cloned()
+        .unwrap_or_else(|| "saved-web-local".to_owned());
+    let step = if url == "saved-web-local" { 2 } else { 3 };
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Saved Web Page")
+        .to_owned();
+    Ok((
+        SavedWebSource {
+            title,
+            original_url: url,
+            path,
+        },
+        step,
+    ))
+}
+
 fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, String)> {
     let mut job_id: Option<String> = None;
     let mut readings = Vec::new();
     let mut transcripts = Vec::new();
+    let mut saved_web = Vec::new();
     let mut local_url: Option<String> = None;
     let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
@@ -1005,6 +1045,11 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
             "--transcript" => {
                 let (tr, step) = parse_transcript_arg(args, idx)?;
                 transcripts.push(tr);
+                idx += step;
+            }
+            "--saved-web" => {
+                let (sw, step) = parse_saved_web_arg(args, idx)?;
+                saved_web.push(sw);
                 idx += step;
             }
             "--scrape-url" => {
@@ -1045,7 +1090,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let job_id = job_id.ok_or_else(|| {
         (
             2,
-            "usage: homeworky research --job <id> [--reading <path>...] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]"
+            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]"
                 .into(),
         )
     })?;
@@ -1054,6 +1099,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
         job_id,
         readings,
         transcripts,
+        saved_web,
         local_url,
         route_id,
         model,
@@ -1085,6 +1131,38 @@ fn parse_transcript_arg(
         },
         step,
     ))
+}
+
+fn ingest_cli_saved_web(
+    layout: &crate::paths::JobLayout,
+    saved_web: &[SavedWebSource],
+) -> Result<usize, String> {
+    if saved_web.is_empty() {
+        return Ok(0);
+    }
+    let mut existing = read_source_records(&layout.sources_path()).unwrap_or_default();
+    for sw in saved_web {
+        ingest_saved_web_source(layout, sw, &mut existing).map_err(|e| e.to_string())?;
+    }
+    Ok(saved_web.len())
+}
+
+type ResolvedRouteAdapter = (Box<dyn RouteAdapter>, String);
+
+fn resolve_research_route(
+    parsed: &ParsedResearchArgs,
+    config: &Config,
+) -> Result<Option<ResolvedRouteAdapter>, String> {
+    let Some(ref m) = parsed.model else {
+        return Ok(None);
+    };
+    let adapter = resolve_route_adapter(
+        &parsed.route_id,
+        config,
+        parsed.local_url.as_deref(),
+        Duration::from_secs(60),
+    )?;
+    Ok(Some((adapter, m.clone())))
 }
 
 fn run_research_cmd<W: Write, E: Write>(
@@ -1129,21 +1207,12 @@ fn run_research_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let adapter_opt = if let Some(m) = parsed.model {
-        match resolve_route_adapter(
-            &parsed.route_id,
-            &config,
-            parsed.local_url.as_deref(),
-            Duration::from_secs(60),
-        ) {
-            Ok(a) => Some((a, m)),
-            Err(err) => {
-                let _ = writeln!(stderr, "error: {err}");
-                return 1;
-            }
+    let adapter_opt = match resolve_research_route(&parsed, &config) {
+        Ok(a) => a,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
         }
-    } else {
-        None
     };
 
     let nemalo_cli = if let Some(root) = parsed.nemalo_root {
@@ -1166,6 +1235,14 @@ fn run_research_cmd<W: Write, E: Write>(
         .as_ref()
         .map(|n| n as &dyn crate::sources::NemaloBackend);
 
+    let saved_web_count = match ingest_cli_saved_web(&layout, &parsed.saved_web) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+
     match run_research_stage(
         &layout,
         &reqs,
@@ -1182,9 +1259,10 @@ fn run_research_cmd<W: Write, E: Write>(
         Ok(summary) => {
             let _ = writeln!(
                 stdout,
-                "Stage 2 research complete for '{}': {} sources, {} research files, {} transcripts",
+                "Stage 2 research complete for '{}': {} sources ({} saved web), {} research files, {} transcripts",
                 layout.job_id(),
                 summary.sources.len(),
+                saved_web_count,
                 summary.research_files.len(),
                 summary.transcript_files.len()
             );
@@ -1846,11 +1924,14 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
+        "check" => Some(
+            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--sig-figs <n>]) [--json]",
+        ),
         "intake" => Some(
             "usage: homeworky intake --job <id> --profile <id> (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
         ),
         "research" => Some(
-            "usage: homeworky research --job <id> [--reading <path>...] [--transcript <path> [lesson-url]] [--local-url <url>] [--model <model>]",
+            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--transcript <path> [lesson-url]] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
             "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
@@ -1875,10 +1956,15 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
 struct JobStatusView {
     job_id: String,
     title: String,
+    effective_level: Option<String>,
+    effective_level_source: Option<String>,
     completed_stages: Vec<&'static str>,
     open_questions: usize,
     pinned: bool,
     has_refusal: bool,
+    stage_digests_present: bool,
+    adaptive_decisions_count: usize,
+    citation_support: Option<CitationSupportSummary>,
     deliverable_path: Option<String>,
     study_guide_path: Option<String>,
     handoff_path: Option<String>,
@@ -1891,6 +1977,11 @@ impl JobStatusView {
         JsonValue::Object(vec![
             ("job_id".into(), JsonValue::string(&self.job_id)),
             ("title".into(), JsonValue::string(&self.title)),
+            ("effective_level".into(), opt_str(&self.effective_level)),
+            (
+                "effective_level_source".into(),
+                opt_str(&self.effective_level_source),
+            ),
             (
                 "completed_stages".into(),
                 JsonValue::Array(
@@ -1906,6 +1997,20 @@ impl JobStatusView {
             ),
             ("pinned".into(), JsonValue::Bool(self.pinned)),
             ("has_refusal".into(), JsonValue::Bool(self.has_refusal)),
+            (
+                "stage_digests_present".into(),
+                JsonValue::Bool(self.stage_digests_present),
+            ),
+            (
+                "adaptive_decisions_count".into(),
+                JsonValue::u64(self.adaptive_decisions_count as u64),
+            ),
+            (
+                "citation_support".into(),
+                self.citation_support
+                    .as_ref()
+                    .map_or(JsonValue::Null, CitationSupportSummary::to_json),
+            ),
             ("deliverable_path".into(), opt_str(&self.deliverable_path)),
             ("study_guide_path".into(), opt_str(&self.study_guide_path)),
             ("handoff_path".into(), opt_str(&self.handoff_path)),
@@ -1920,9 +2025,17 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         return Err(format!("job '{job_id}' not found"));
     }
     let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
+    let bind = ProfileBind::read_from_job(&layout).ok();
     let title = reqs
         .as_ref()
         .map_or_else(|| job_id.to_owned(), |r| r.title.clone());
+    let (effective_level, effective_level_source) = bind.as_ref().map_or((None, None), |b| {
+        let level_res = b.level_resolution();
+        (
+            Some(level_res.effective.as_canonical()),
+            Some(level_res.source.as_str().to_owned()),
+        )
+    });
     let open_questions = QuestionsFile::read_from_file(&layout.questions_path()).map_or_else(
         |_| {
             reqs.as_ref().map_or(0, |r| {
@@ -1934,6 +2047,9 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     let pinned = JobMeta::read_from_job(&layout).is_ok_and(|m| m.pinned);
     let has_refusal = read_ledger(&layout.ledger_path())
         .is_ok_and(|entries| entries.iter().any(|e| e.outcome == CallOutcome::Refusal));
+    let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
+    let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
+    let citation_support = read_citation_support_summary(&layout);
     let deliverable_path = [
         layout.output_dir().join("deliverable.md"),
         layout.output_dir().join("filled-draft.md"),
@@ -1980,15 +2096,75 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     Ok(JobStatusView {
         job_id: job_id.to_owned(),
         title,
+        effective_level,
+        effective_level_source,
         completed_stages,
         open_questions,
         pinned,
         has_refusal,
+        stage_digests_present,
+        adaptive_decisions_count,
+        citation_support,
         deliverable_path,
         study_guide_path,
         handoff_path,
         receipt_path,
     })
+}
+
+fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
+    let _ = writeln!(stdout, "job: {}", view.job_id);
+    let _ = writeln!(stdout, "title: {}", sanitize_terminal_text(&view.title));
+    if let (Some(lvl), Some(src)) = (&view.effective_level, &view.effective_level_source) {
+        let _ = writeln!(
+            stdout,
+            "effective_level: {} ({src})",
+            sanitize_terminal_text(lvl)
+        );
+    }
+    let _ = writeln!(
+        stdout,
+        "stages: {}",
+        if view.completed_stages.is_empty() {
+            "none".to_owned()
+        } else {
+            view.completed_stages.join(", ")
+        }
+    );
+    let _ = writeln!(stdout, "open_questions: {}", view.open_questions);
+    let _ = writeln!(stdout, "pinned: {}", view.pinned);
+    let _ = writeln!(stdout, "has_refusal: {}", view.has_refusal);
+    let _ = writeln!(
+        stdout,
+        "stage_digests: {}",
+        if view.stage_digests_present {
+            "recorded"
+        } else {
+            "absent"
+        }
+    );
+    if view.adaptive_decisions_count > 0 {
+        let _ = writeln!(
+            stdout,
+            "adaptive_decisions: {}",
+            view.adaptive_decisions_count
+        );
+    }
+    if let Some(ref cs) = view.citation_support {
+        let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());
+    }
+    if let Some(ref p) = view.deliverable_path {
+        let _ = writeln!(stdout, "deliverable: {p}");
+    }
+    if let Some(ref p) = view.study_guide_path {
+        let _ = writeln!(stdout, "study_guide: {p}");
+    }
+    if let Some(ref p) = view.handoff_path {
+        let _ = writeln!(stdout, "handoff: {p}");
+    }
+    if let Some(ref p) = view.receipt_path {
+        let _ = writeln!(stdout, "receipt: {p}");
+    }
 }
 
 fn run_status_cmd<W: Write, E: Write>(
@@ -2016,32 +2192,7 @@ fn run_status_cmd<W: Write, E: Write>(
                 if as_json {
                     let _ = write!(stdout, "{}", view.to_json().to_pretty_string());
                 } else {
-                    let _ = writeln!(stdout, "job: {}", view.job_id);
-                    let _ = writeln!(stdout, "title: {}", sanitize_terminal_text(&view.title));
-                    let _ = writeln!(
-                        stdout,
-                        "stages: {}",
-                        if view.completed_stages.is_empty() {
-                            "none".to_owned()
-                        } else {
-                            view.completed_stages.join(", ")
-                        }
-                    );
-                    let _ = writeln!(stdout, "open_questions: {}", view.open_questions);
-                    let _ = writeln!(stdout, "pinned: {}", view.pinned);
-                    let _ = writeln!(stdout, "has_refusal: {}", view.has_refusal);
-                    if let Some(ref p) = view.deliverable_path {
-                        let _ = writeln!(stdout, "deliverable: {p}");
-                    }
-                    if let Some(ref p) = view.study_guide_path {
-                        let _ = writeln!(stdout, "study_guide: {p}");
-                    }
-                    if let Some(ref p) = view.handoff_path {
-                        let _ = writeln!(stdout, "handoff: {p}");
-                    }
-                    if let Some(ref p) = view.receipt_path {
-                        let _ = writeln!(stdout, "receipt: {p}");
-                    }
+                    print_job_status_text(stdout, &view);
                 }
                 0
             }
@@ -2096,10 +2247,307 @@ fn run_status_cmd<W: Write, E: Write>(
     0
 }
 
+#[derive(Default)]
+struct ParsedCheckArgs {
+    job_id: Option<String>,
+    math_expr: Option<String>,
+    equation: Option<String>,
+    var_name: Option<char>,
+    value: Option<String>,
+    forbid: Vec<String>,
+    unit: Option<String>,
+    expected: Option<String>,
+    expected_unit: Option<String>,
+    sig_figs: Option<usize>,
+    as_json: bool,
+}
+
+fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
+    let mut parsed = ParsedCheckArgs::default();
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => {
+                parsed.as_json = true;
+                idx += 1;
+            }
+            flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
+            | "--expected" | "--expected-unit" | "--sig-figs") => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err(format!("missing value for {flag}"));
+                };
+                match flag {
+                    "--math" => parsed.math_expr = Some(val.clone()),
+                    "--equation" => parsed.equation = Some(val.clone()),
+                    "--var" => {
+                        let mut chars = val.chars();
+                        let Some(ch) = chars.next() else {
+                            return Err("empty value for --var".into());
+                        };
+                        if chars.next().is_some() || !ch.is_ascii_alphabetic() {
+                            return Err(format!(
+                                "invalid --var '{val}': expected one ASCII letter"
+                            ));
+                        }
+                        parsed.var_name = Some(ch);
+                    }
+                    "--value" => parsed.value = Some(val.clone()),
+                    "--forbid" => parsed.forbid.push(val.clone()),
+                    "--unit" => parsed.unit = Some(val.clone()),
+                    "--expected" => parsed.expected = Some(val.clone()),
+                    "--expected-unit" => parsed.expected_unit = Some(val.clone()),
+                    _ => {
+                        let n = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --sig-figs '{val}'"))?;
+                        parsed.sig_figs = Some(n);
+                    }
+                }
+                idx += 2;
+            }
+            other if !other.starts_with('-') && parsed.job_id.is_none() => {
+                parsed.job_id = Some(other.to_owned());
+                idx += 1;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    Ok(parsed)
+}
+
+fn run_check_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let parsed = match parse_check_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
+    if let Some(expr) = &parsed.math_expr {
+        return run_check_math(expr, parsed.as_json, stdout, stderr);
+    }
+    if let Some(eq) = &parsed.equation {
+        return run_check_equation(eq, &parsed, stdout, stderr);
+    }
+    if let (Some(val), Some(expected)) = (&parsed.value, &parsed.expected) {
+        return run_check_quantity(val, expected, &parsed, stdout, stderr);
+    }
+    if let Some(job_id) = &parsed.job_id {
+        return run_check_job(data_dir, job_id, parsed.as_json, stdout, stderr);
+    }
+    let _ = writeln!(
+        stderr,
+        "{}",
+        subcommand_help("check").unwrap_or("usage: homeworky check <job-id>")
+    );
+    2
+}
+
+fn run_check_math<W: Write, E: Write>(
+    expr: &str,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(rat) = eval_exact_arithmetic(expr) else {
+        let _ = writeln!(
+            stderr,
+            "error: could not evaluate exact expression '{expr}'"
+        );
+        return 1;
+    };
+    let exact = if rat.den == 1 {
+        rat.num.to_string()
+    } else {
+        format!("{}/{}", rat.num, rat.den)
+    };
+    if as_json {
+        let doc = JsonValue::Object(vec![
+            ("expression".into(), JsonValue::string(expr)),
+            ("exact".into(), JsonValue::string(&exact)),
+            (
+                "approx".into(),
+                JsonValue::string(format!("{:.6}", rat.to_f64())),
+            ),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(stdout, "{expr} = {exact} ({:.6})", rat.to_f64());
+    }
+    0
+}
+
+fn run_check_equation<W: Write, E: Write>(
+    eq: &str,
+    parsed: &ParsedCheckArgs,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let var = parsed.var_name.unwrap_or('x');
+    let Some(val_str) = parsed.value.as_deref() else {
+        let _ = writeln!(stderr, "error: --equation requires --value <expr>");
+        return 2;
+    };
+    let Some(candidate) = eval_exact_arithmetic(val_str) else {
+        let _ = writeln!(stderr, "error: invalid numeric --value '{val_str}'");
+        return 2;
+    };
+    let mut forbidden = Vec::new();
+    for f in &parsed.forbid {
+        let Some(r) = eval_exact_arithmetic(f) else {
+            let _ = writeln!(stderr, "error: invalid numeric --forbid '{f}'");
+            return 2;
+        };
+        forbidden.push(r);
+    }
+    let res = verify_equation_solution(eq, var, candidate, &forbidden);
+    if parsed.as_json {
+        let doc = JsonValue::Object(vec![
+            ("equation".into(), JsonValue::string(eq)),
+            ("variable".into(), JsonValue::string(var.to_string())),
+            ("verified".into(), JsonValue::Bool(res.verified)),
+            (
+                "domain_violation".into(),
+                JsonValue::Bool(res.domain_violation),
+            ),
+            ("detail".into(), JsonValue::string(&res.detail)),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(stdout, "{}", res.detail);
+    }
+    u8::from(!res.verified)
+}
+
+fn run_check_quantity<W: Write, E: Write>(
+    value: &str,
+    expected_expr: &str,
+    parsed: &ParsedCheckArgs,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(expected) = eval_exact_arithmetic(expected_expr) else {
+        let _ = writeln!(
+            stderr,
+            "error: invalid --expected expression '{expected_expr}'"
+        );
+        return 2;
+    };
+    let unit = parsed.unit.as_deref().unwrap_or("");
+    let expected_unit = parsed.expected_unit.as_deref().unwrap_or(unit);
+    let res = verify_quantity_with_units_and_sig_figs(
+        value,
+        unit,
+        expected,
+        expected_unit,
+        parsed.sig_figs,
+    );
+    let ok = res.is_verified();
+    if parsed.as_json {
+        let doc = JsonValue::Object(vec![
+            ("verified".into(), JsonValue::Bool(ok)),
+            ("value_ok".into(), JsonValue::Bool(res.value_ok)),
+            ("unit_ok".into(), JsonValue::Bool(res.unit_ok)),
+            ("sig_figs_ok".into(), JsonValue::Bool(res.sig_figs_ok)),
+            (
+                "observed_sig_figs".into(),
+                count_significant_figures(value)
+                    .map_or(JsonValue::Null, |n| JsonValue::u64(n as u64)),
+            ),
+            ("detail".into(), JsonValue::string(&res.detail)),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(stdout, "{}", res.detail);
+    }
+    u8::from(!ok)
+}
+
+fn run_check_job<W: Write, E: Write>(
+    data_dir: &DataDir,
+    job_id: &str,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let layout = match data_dir.job(job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let draft_path = [
+        layout.output_dir().join("deliverable.md"),
+        layout.output_dir().join("filled-draft.md"),
+        layout.draft_dir().join("full-draft.md"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    let Some(draft_path) = draft_path else {
+        let _ = writeln!(
+            stderr,
+            "error: no draft or deliverable found for '{job_id}'"
+        );
+        return 1;
+    };
+    let draft = match read_bounded_text_file(&draft_path, MAX_TEXT_FILE_BYTES) {
+        Ok(text) => text,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let report = verify_draft_citation_support(layout.work_dir(), &draft, &sources);
+    let summary = report.to_summary();
+    let digest = StageDigestManifest::read_from_job(&layout).map(|m| m.combined_digest());
+    let decisions = read_adaptive_decisions(&layout);
+
+    if as_json {
+        let doc = JsonValue::Object(vec![
+            ("job_id".into(), JsonValue::string(job_id)),
+            (
+                "draft_path".into(),
+                JsonValue::string(draft_path.to_string_lossy()),
+            ),
+            ("citation_support".into(), summary.to_json()),
+            (
+                "stage_digest".into(),
+                digest.as_deref().map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "adaptive_decisions".into(),
+                JsonValue::u64(decisions.len() as u64),
+            ),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(stdout, "job: {job_id}");
+        let _ = writeln!(stdout, "citation_support: {}", summary.one_line_summary());
+        for issue in &summary.issue_lines {
+            let _ = writeln!(stdout, "  - {}", sanitize_terminal_text(issue));
+        }
+        if let Some(d) = digest {
+            let short = &d[..d.len().min(16)];
+            let _ = writeln!(stdout, "stage_digest: {short}...");
+        }
+        if !decisions.is_empty() {
+            let _ = writeln!(stdout, "adaptive_decisions: {}", decisions.len());
+        }
+    }
+    u8::from(!summary.all_cited_claims_supported)
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | check | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -2125,7 +2573,11 @@ fn print_help<W: Write>(out: &mut W) {
     );
     let _ = writeln!(
         out,
-        "  status                 List local jobs or inspect one job's stages and deliverables"
+        "  status                 List local jobs or inspect one job's stages, level, and citation support"
+    );
+    let _ = writeln!(
+        out,
+        "  check                  Verify job citations or deterministic math, equations, units, and sig figs"
     );
     let _ = writeln!(
         out,

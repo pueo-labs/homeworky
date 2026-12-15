@@ -101,6 +101,38 @@ fn native_slint_gui_renders_all_studio_views_and_themes_headlessly() {
         assert!(meta.len() > 2_000, "png too small: {}", path.display());
     }
 
+    // Verify Wave 19/21 citation-support and adaptive decision artifacts surface cleanly in GuiJob.
+    fs::write(
+        intake.layout.notes_dir().join("citation-support.json"),
+        r#"{"schema_version":1,"total_claims":4,"syntactically_cited_claims":2,"supported_claims":2,"all_cited_claims_supported":true,"unsupported_claims":[],"unknown_citation_claims":[],"model_note_only_claims":[],"independent_evidence_cited":["S1"],"independent_web_evidence_cited":[]}"#,
+    )
+    .expect("write citation support");
+    let _ = homeworky::adaptive::record_stage_digests(&intake.layout, &intake.requirements);
+    let _ = homeworky::adaptive::append_adaptive_decision(
+        &intake.layout,
+        &homeworky::adaptive::AdaptiveDecision {
+            step: 1,
+            action: homeworky::adaptive::AdaptiveAction::RunTargetedCheck {
+                check_kind: "citation_support",
+            },
+            rationale: "Verified all cited claims against stored source passages.".into(),
+            input_digest: "abcdef0123456789".into(),
+        },
+    );
+    let loaded = GuiState::load(data);
+    let job = loaded
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "green-roofs")
+        .expect("green-roofs loaded");
+    assert!(job.citation_support_ok);
+    assert!(
+        job.citation_support_line
+            .contains("2/2 cited claims grounded")
+    );
+    assert!(job.adaptive_status_line.contains("Input-digest verified"));
+    assert_eq!(job.adaptive_decision_lines.len(), 1);
+
     let _ = fs::remove_dir_all(&root);
 }
 

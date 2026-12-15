@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 
-use slint::{SharedString, StyledText};
+use slint::{ModelRc, SharedString, StyledText, VecModel};
 
 use crate::MdBlock;
 
@@ -106,6 +106,7 @@ fn empty_block(kind: i32) -> MdBlock {
         col1: SharedString::default(),
         col2: SharedString::default(),
         col3: SharedString::default(),
+        cells: ModelRc::default(),
     }
 }
 
@@ -258,13 +259,14 @@ fn split_table_cells(trimmed: &str) -> Vec<String> {
 
 fn make_table_block(kind: i32, cells: &[String]) -> MdBlock {
     let mut b = empty_block(kind);
-    b.col1 = SharedString::from(cells.first().map_or("", String::as_str));
-    b.col2 = SharedString::from(cells.get(1).map_or("", String::as_str));
-    if cells.len() > 3 {
-        b.col3 = SharedString::from(cells[2..].join(" | "));
-    } else {
-        b.col3 = SharedString::from(cells.get(2).map_or("", String::as_str));
-    }
+    let cleaned: Vec<SharedString> = cells
+        .iter()
+        .map(|c| SharedString::from(c.replace("**", "").replace('`', "")))
+        .collect();
+    b.col1 = cleaned.first().cloned().unwrap_or_default();
+    b.col2 = cleaned.get(1).cloned().unwrap_or_default();
+    b.col3 = cleaned.get(2).cloned().unwrap_or_default();
+    b.cells = ModelRc::new(VecModel::from(cleaned));
     b
 }
 

@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
 use homeworky::json;
+use homeworky::passages::read_citation_support_summary;
 use homeworky::paths::{DataDir, JobLayout, validate_id, write_atomic};
 use homeworky::planner::{CallOutcome, read_ledger};
 use homeworky::profile::{EducationLevel, Profile, ProfileBind, ProfileStore};
@@ -65,6 +67,16 @@ pub struct GuiJob {
     pub qa_source_items: Vec<String>,
     /// Concise receipt audit summary (hosts, calls, spend, or refusal).
     pub qa_receipt_summary: String,
+    /// ALCE citation-support summary line (`notes/citation-support.json`).
+    pub citation_support_line: String,
+    /// Whether all cited claims are grounded in their cited source passages.
+    pub citation_support_ok: bool,
+    /// Unsupported, unknown, or model-note-only citation lines for inspection.
+    pub citation_issue_lines: Vec<String>,
+    /// Digest-verified resume and adaptive decision summary line.
+    pub adaptive_status_line: String,
+    /// Concise adaptive decision log entries (`#1 [action] rationale`, no private reasoning).
+    pub adaptive_decision_lines: Vec<String>,
     /// Formatted rubric check lines (never predicted grades).
     pub qa_rubric_lines: Vec<String>,
     /// Open intake questions from `questions.json`.
@@ -184,6 +196,35 @@ pub fn load_jobs(data_dir: &DataDir) -> Vec<GuiJob> {
         .collect()
 }
 
+fn resolve_job_profile_strings(
+    bind: Option<&ProfileBind>,
+    reqs: Option<&Requirements>,
+) -> (String, String, String) {
+    let profile_badge = bind.map_or_else(
+        || "unbound".into(),
+        |b| {
+            let badge = b.level_resolution().short_badge();
+            if b.locale.trim().is_empty() {
+                badge
+            } else {
+                format!("{badge} - {}", b.locale)
+            }
+        },
+    );
+    let effective_level_line = bind.map_or_else(
+        || "Effective level: unspecified".into(),
+        |b| b.level_resolution().summary_line(),
+    );
+    let route_context_summary = bind.map_or_else(
+        || "Shared with route: none (unbound).".into(),
+        |b| {
+            b.route_context_disclosure(reqs.and_then(|r| r.format_rules.citation_style.as_deref()))
+                .summary_text()
+        },
+    );
+    (profile_badge, effective_level_line, route_context_summary)
+}
+
 fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let layout = data_dir.job(job_id).ok()?;
     let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
@@ -200,31 +241,8 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let level = bind
         .as_ref()
         .map_or(EducationLevel::Unspecified, |b| b.effective_level().clone());
-    let profile_badge = bind.as_ref().map_or_else(
-        || "unbound".into(),
-        |b| {
-            let badge = b.level_resolution().short_badge();
-            if b.locale.trim().is_empty() {
-                badge
-            } else {
-                format!("{badge} - {}", b.locale)
-            }
-        },
-    );
-    let effective_level_line = bind.as_ref().map_or_else(
-        || "Effective level: unspecified".into(),
-        |b| b.level_resolution().summary_line(),
-    );
-    let route_context_summary = bind.as_ref().map_or_else(
-        || "Shared with route: none (unbound).".into(),
-        |b| {
-            b.route_context_disclosure(
-                reqs.as_ref()
-                    .and_then(|r| r.format_rules.citation_style.as_deref()),
-            )
-            .summary_text()
-        },
-    );
+    let (profile_badge, effective_level_line, route_context_summary) =
+        resolve_job_profile_strings(bind.as_ref(), reqs.as_ref());
 
     let deliverable = read_deliverable_or_brief(&layout);
     let handoff = fs::read_to_string(layout.handoff_path()).unwrap_or_else(|_| {
@@ -250,6 +268,18 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         .map(|s| format!("[{}] {} ({})", s.id, s.title, s.kind.as_str()))
         .collect();
     let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
+    let (citation_support_line, citation_support_ok, citation_issue_lines) =
+        read_citation_support_summary(&layout).map_or_else(
+            || (String::new(), true, Vec::new()),
+            |cs| {
+                (
+                    cs.one_line_summary(),
+                    cs.all_cited_claims_supported,
+                    cs.issue_lines,
+                )
+            },
+        );
+    let (adaptive_status_line, adaptive_decision_lines) = read_adaptive_summary(&layout);
     let open_questions =
         QuestionsFile::read_from_file(&layout.questions_path()).map_or_default(|qf| qf.questions);
     let quiz = reqs
@@ -277,10 +307,38 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         qa_sources,
         qa_source_items,
         qa_receipt_summary,
+        citation_support_line,
+        citation_support_ok,
+        citation_issue_lines,
+        adaptive_status_line,
+        adaptive_decision_lines,
         qa_rubric_lines,
         open_questions,
         quiz,
     })
+}
+
+fn read_adaptive_summary(layout: &JobLayout) -> (String, Vec<String>) {
+    let digest = StageDigestManifest::read_from_job(layout).map(|m| m.combined_digest());
+    let decisions = read_adaptive_decisions(layout);
+    let status = match (digest, decisions.len()) {
+        (Some(d), 0) => format!(
+            "Input-digest resume verified ({}...)",
+            &d[..d.len().min(12)]
+        ),
+        (Some(d), n) => format!(
+            "Input-digest verified ({}...) - {n} adaptive step(s)",
+            &d[..d.len().min(12)]
+        ),
+        (None, n) if n > 0 => format!("{n} adaptive step(s) recorded"),
+        (None, _) => String::new(),
+    };
+    let lines = decisions
+        .into_iter()
+        .take(6)
+        .map(|d| format!("#{} [{}] {}", d.step, d.action, d.rationale))
+        .collect();
+    (status, lines)
 }
 
 fn read_deliverable_or_brief(layout: &JobLayout) -> String {
@@ -607,15 +665,81 @@ pub fn set_route_opt_in(
     }
 }
 
-/// Loads saved `(theme_mode_idx, tone_mode_idx)` preferences from `<data-dir>/config.json`.
+/// Detects whether the host OS prefers dark mode (best-effort, zero external crates).
+#[must_use]
+pub fn detect_os_prefers_dark() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output()
+            && out.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if stdout.contains("0x1") {
+                return false;
+            }
+            if stdout.contains("0x0") {
+                return true;
+            }
+        }
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .to_ascii_lowercase()
+                .contains("dark");
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Ok(gtk) = std::env::var("GTK_THEME") {
+            return gtk.to_ascii_lowercase().contains("dark");
+        }
+        if let Ok(out) = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout)
+                .to_ascii_lowercase()
+                .contains("dark");
+        }
+        true
+    }
+}
+
+/// Resolves a UI theme choice (`0`=System, `1`=Light, `2`=Dark) into a palette (`0`=Light, `1`=Dark).
+#[must_use]
+pub fn resolve_theme_mode(theme_choice: i32) -> i32 {
+    match theme_choice {
+        1 => 0,
+        2 => 1,
+        _ => i32::from(detect_os_prefers_dark()),
+    }
+}
+
+/// Loads saved `(theme_choice_idx, tone_mode_idx)` preferences from `<data-dir>/config.json`.
+/// Theme choice: `0`=System, `1`=Light, `2`=Dark.
 #[must_use]
 pub fn load_ui_prefs_from_config(data_dir: &DataDir) -> (i32, i32) {
     let config = Config::load_or_default(data_dir).unwrap_or_default();
     let theme = match config.ui_theme.as_deref() {
-        Some("light") => 0,
-        Some("green") => 2,
-        Some("amber") => 3,
-        _ => 1,
+        Some("light") => 1,
+        Some("dark" | "green" | "amber") => 2,
+        _ => 0,
     };
     let tone = match config.fun_tone.as_deref() {
         Some("plain") => 0,
@@ -626,7 +750,7 @@ pub fn load_ui_prefs_from_config(data_dir: &DataDir) -> (i32, i32) {
     (theme, tone)
 }
 
-/// Persists the chosen UI theme and/or Quiz tone into `<data-dir>/config.json`.
+/// Persists the chosen UI theme (`0`=System, `1`=Light, `2`=Dark) and/or Quiz tone into `config.json`.
 ///
 /// # Errors
 ///
@@ -640,10 +764,9 @@ pub fn save_ui_prefs_to_config(
     if let Some(t) = theme_mode {
         config.ui_theme = Some(
             match t {
-                0 => "light",
-                2 => "green",
-                3 => "amber",
-                _ => "dark",
+                1 => "light",
+                2 => "dark",
+                _ => "system",
             }
             .into(),
         );

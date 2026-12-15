@@ -24,60 +24,33 @@ Saying no doesn't stop people. They'll do the work with AI anyway. homeworky hel
 
 The output is an exceptional draft. What you do with it is your choice and your responsibility: review it, refine it, redo it, or use it. People can decide for themselves. That choice belongs to you, not to a provider that thinks it knows better.
 
+The maker of this project is not in school anymore, and built the tool they would want if they were facing that crunch, then decided to share it. Obviously, if you are in school, using AI to generate responses may not align with your school's or instructor's policy; knowing and following those rules is entirely up to you.
+
 Local-first means a provider cannot refuse you on your own hardware. Hosted routes are optional. That matters, because refusals keep growing.
 
 And it isn't only homework. The same pipeline fits reports, proposals, and research.
 
 The fuller write-up, including a short note on responsibility, is in [docs/why.md](docs/why.md).
 
-### Concerns and responsibility
+### Concerns, responsibility, and disclaimer
 
 - Don't use homeworky for anything illegal.
-- If your school, employer, or a policy restricts AI-assisted work, use homeworky's output as a research draft only: research and study material, not a submission. Follow those rules.
-- You're responsible for how you use the output.
-- This is not legal advice.
+- If your school, instructor, employer, or any policy restricts AI-assisted work, using generated output as a submission may violate those rules. Use homeworky strictly as a research and study draft (or do not use it where prohibited) and follow the rules that apply to you.
+- You are solely responsible for verifying every claim, calculation, citation, and final deliverable, and for how you choose to use the output.
+- No grade, passing score, or accuracy guarantee is made or implied. Rubric checks rank revisions only.
+- Provided "AS IS" under the [Apache-2.0 License](LICENSE) without warranties or liability of any kind. This is not legal advice.
 
-Status: implemented across Waves 1 through 15. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add pure-Rust PDF/DOCX/ODT extraction and `.docx` export (`crates/homeworky-docs`), isolated HTTPS/TLS metered routes with mandatory spend caps (`crates/homeworky-routes`), the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
+Status: implemented across Waves 1 through 22. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add pure-Rust PDF/DOCX/ODT extraction and `.docx` export (`crates/homeworky-docs`), isolated HTTPS/TLS metered routes with mandatory spend caps (`crates/homeworky-routes`), the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint with System, Light, and Dark themes, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
 
 ## Interface
 
-One Rust engine sits behind every surface: CLI, Agent Skills, Agent Plugins 1.0, MCP `2026-07-28`, native TUI, and the pure native cross-platform desktop app (Light, Dark, Phosphor Green CRT, and Amber CRT themes).
+One Rust engine sits behind every surface: CLI, Agent Skills, Agent Plugins 1.0, MCP `2026-07-28`, native TUI, and the pure native cross-platform desktop app (**System**, **Light**, and **Dark** themes).
 
-### Rendered Markdown Deliverable (Dark Theme)
-
-The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids. Documents render as formatted Markdown with Copy Markdown, native pure-Rust `Export .docx`, and Open Folder actions.
-
-![homeworky native desktop app in Dark theme showing a rendered Markdown essay deliverable](docs/screenshots/gui-dark-deliverable.png)
-
-### Drag-and-Drop Assignment and Live Drafting (Dark Theme)
-
-Drop assignment prompts, rubrics, prior examples, `.pdf`, `.docx`, `.odt`, or screenshots right into the window (or click **Browse Files...**), pick your profile and route, and track live stage progress across Stages 1 through 9.
-
-![homeworky native desktop app in Dark theme showing drag-and-drop file staging and live stage progress](docs/screenshots/gui-dark-drop-cook.png)
-
-### Personal Profile and Style Studio (Light Theme)
-
-Manage grade or education level (with explicit confirmation before advancing), language, locale, default style guide, writing preferences, and local "About You" notes directly in the app.
-
-![homeworky native desktop app in Light theme showing the Personal Profile and Style Studio](docs/screenshots/gui-light-profile.png)
-
-### Quick Lessons and Study Guide (Light Theme)
-
-Every job includes an optional, skippable study guide opening with 2-minute and 15-minute Quick lessons, labeled `[judgment]` tutor insights, inline click-to-expand check answers, and local OS read-aloud.
-
-![homeworky native desktop app in Light theme showing 15-minute Quick lessons with an inline revealed check answer](docs/screenshots/gui-light-quick-lessons.png)
-
-### Opt-In Quiz Me with Fun Mode (Phosphor Green CRT)
-
-`Quiz me` runs only when requested, generates 20+ mixed questions grounded in the job's sources and draft, supports a tone dial (`Plain`, `Chill`, `Hype`, `Unhinged`), and never gates answers or tracks streaks.
-
-![homeworky native desktop app in Phosphor Green CRT theme showing opt-in Quiz me with Hype tone](docs/screenshots/gui-phosphor-quiz.png)
-
-### Local-First Routes, Spend Caps, and Explicit Opt-In (Amber CRT)
-
-Read-only loopback discovery with in-app local endpoint and per-run / per-week USD spend caps, explicit policy-confirmation opt-in toggles for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
-
-![homeworky native desktop app in Amber CRT theme showing local-first routes inventory](docs/screenshots/gui-amber-routes.png)
+| Deliverable & Markdown Tables (Dark) | Handoff, Citation Support & Digest Reuse (Dark) | Drag-and-Drop & Level Override (Light) |
+| :---: | :---: | :---: |
+| [![Rendered Markdown lab report deliverable in Dark theme](docs/screenshots/gui-dark-deliverable.png)](docs/screenshots/gui-dark-deliverable.png) | [![Handoff, ALCE citation support, effective level, and adaptive checks in Dark theme](docs/screenshots/gui-dark-handoff-qa.png)](docs/screenshots/gui-dark-handoff-qa.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](docs/screenshots/gui-light-drop-cook.png)](docs/screenshots/gui-light-drop-cook.png) |
+| **Profile & Free-Text Level Studio (Light)** | **Quick Lessons & Read Aloud (Dark)** | **Local-First Routes & Spend Caps (Light)** |
+| [![Personal Profile and free-text Level studio in Light theme](docs/screenshots/gui-light-profile.png)](docs/screenshots/gui-light-profile.png) | [![15-minute Quick lessons with inline revealed check answer in Dark theme](docs/screenshots/gui-dark-quick-lessons.png)](docs/screenshots/gui-dark-quick-lessons.png) | [![Local-first routes inventory, loopback endpoint, and USD spend caps in Light theme](docs/screenshots/gui-light-routes.png)](docs/screenshots/gui-light-routes.png) |
 
 ## Pipeline
 

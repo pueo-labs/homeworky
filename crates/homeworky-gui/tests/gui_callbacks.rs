@@ -155,15 +155,18 @@ fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
     win.invoke_toggle_pin_selected_job();
     assert!(!win.get_active_job_pinned());
 
-    // Theme + tone persist to config.json and reload cleanly.
-    win.invoke_set_theme(3);
+    // Theme (0=System, 1=Light, 2=Dark) + tone persist to config.json and reload cleanly.
+    win.invoke_set_theme(1);
     win.invoke_set_tone(2);
     let cfg = Config::load_or_default(&data).expect("load cfg");
-    assert_eq!(cfg.ui_theme.as_deref(), Some("amber"));
+    assert_eq!(cfg.ui_theme.as_deref(), Some("light"));
     assert_eq!(cfg.fun_tone.as_deref(), Some("hype"));
     let reloaded = GuiState::load(data.clone());
-    assert_eq!(reloaded.theme_mode, 3);
+    assert_eq!(reloaded.theme_mode, 1);
     assert_eq!(reloaded.tone, FunTone::Hype);
+    win.invoke_set_theme(0);
+    let cfg_sys = Config::load_or_default(&data).expect("load system cfg");
+    assert_eq!(cfg_sys.ui_theme.as_deref(), Some("system"));
 
     // Export deliverable .docx + Guide slice + Disclosure toggle.
     win.invoke_export_deliverable_docx();
