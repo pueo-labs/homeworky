@@ -887,7 +887,11 @@ pub fn run_qa_stage(
         }
     }
 
-    let report = build_deterministic_qa_report(
+    let support_audit =
+        crate::passages::verify_draft_citation_support(layout.work_dir(), &draft, &sources);
+    write_citation_support_artifact(layout, &support_audit)?;
+
+    let mut report = build_deterministic_qa_report(
         layout.job_id(),
         &draft,
         reqs,
@@ -895,6 +899,15 @@ pub fn run_qa_stage(
         &valid_ids,
         &critique_reply.text,
     );
+    if !support_audit.unsupported_claims.is_empty() {
+        report.deterministic_ok = false;
+        for bad in &support_audit.unsupported_claims {
+            report.claims_to_verify.push(ClaimCheck {
+                statement: format!("[unsupported-citation] {} ({})", bad.detail, bad.sentence),
+                source_ids: bad.cited_ids.clone(),
+            });
+        }
+    }
     write_atomic(
         &layout.qa_report_path(),
         report.to_json().to_pretty_string().as_bytes(),
@@ -915,6 +928,86 @@ pub fn run_qa_stage(
     )?;
 
     Ok(report)
+}
+
+fn write_citation_support_artifact(
+    layout: &JobLayout,
+    audit: &crate::passages::CitationSupportReport,
+) -> Result<(), DraftError> {
+    let map_audits = |items: &[crate::passages::ClaimAudit]| {
+        JsonValue::Array(
+            items
+                .iter()
+                .map(|c| {
+                    JsonValue::Object(vec![
+                        ("sentence".into(), JsonValue::string(&c.sentence)),
+                        (
+                            "cited_ids".into(),
+                            JsonValue::Array(c.cited_ids.iter().map(JsonValue::string).collect()),
+                        ),
+                        ("status".into(), JsonValue::string(c.status.as_str())),
+                        ("detail".into(), JsonValue::string(&c.detail)),
+                    ])
+                })
+                .collect(),
+        )
+    };
+    let doc = JsonValue::Object(vec![
+        ("schema_version".into(), JsonValue::u64(1)),
+        (
+            "total_claims".into(),
+            JsonValue::u64(audit.total_claims as u64),
+        ),
+        (
+            "syntactically_cited_claims".into(),
+            JsonValue::u64(audit.syntactically_cited_claims as u64),
+        ),
+        (
+            "supported_claims".into(),
+            JsonValue::u64(audit.supported_claims as u64),
+        ),
+        (
+            "all_cited_claims_supported".into(),
+            JsonValue::Bool(audit.all_cited_claims_supported()),
+        ),
+        (
+            "unsupported_claims".into(),
+            map_audits(&audit.unsupported_claims),
+        ),
+        (
+            "unknown_citation_claims".into(),
+            map_audits(&audit.unknown_citation_claims),
+        ),
+        (
+            "model_note_only_claims".into(),
+            map_audits(&audit.model_note_only_claims),
+        ),
+        (
+            "independent_evidence_cited".into(),
+            JsonValue::Array(
+                audit
+                    .independent_evidence_cited
+                    .iter()
+                    .map(JsonValue::string)
+                    .collect(),
+            ),
+        ),
+        (
+            "independent_web_evidence_cited".into(),
+            JsonValue::Array(
+                audit
+                    .independent_web_evidence_cited
+                    .iter()
+                    .map(JsonValue::string)
+                    .collect(),
+            ),
+        ),
+    ]);
+    write_atomic(
+        &layout.notes_dir().join("citation-support.json"),
+        doc.to_pretty_string().as_bytes(),
+    )?;
+    Ok(())
 }
 
 fn build_deterministic_qa_report(

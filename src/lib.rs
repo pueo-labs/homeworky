@@ -14,6 +14,7 @@ pub mod helpers;
 pub mod http;
 pub mod intake;
 pub mod json;
+pub mod passages;
 pub mod paths;
 pub mod planner;
 pub mod profile;

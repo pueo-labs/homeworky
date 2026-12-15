@@ -1,0 +1,1199 @@
+//! Bounded section/passage retrieval, stable artifact digests, and ALCE-motivated
+//! claim-support verification (zero external dependencies).
+//!
+//! Instead of feeding only a 200-character opening excerpt of a course book or web page to
+//! research and drafting prompts, this module splits stored source artifacts by section and
+//! paragraph with stable locators and SHA-256 digests, retrieves the highest-relevance
+//! passages within a strict character budget, and verifies that cited `[S<n>]` claims are
+//! genuinely supported by their cited source passages (separating syntactic citation presence
+//! from actual claim support and independent evidence coverage).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+use crate::json::JsonValue;
+use crate::sources::{SourceKind, SourceRecord, extract_cited_source_ids};
+
+/// Default maximum character window for one indexed passage chunk.
+pub const DEFAULT_PASSAGE_CHARS: usize = 460;
+
+/// Maximum bytes read from a single stored source artifact during passage retrieval.
+const MAX_SOURCE_READ_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Computes a standard lowercase hexadecimal SHA-256 digest in pure, safe Rust.
+const SHA256_K: [u32; 64] = [
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
+];
+
+fn sha256_compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut schedule = [0_u32; 64];
+    for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+        schedule[i] = u32::from_be_bytes(*chunk);
+    }
+    for i in 16..64 {
+        let s0 = schedule[i - 15].rotate_right(7)
+            ^ schedule[i - 15].rotate_right(18)
+            ^ (schedule[i - 15] >> 3);
+        let s1 = schedule[i - 2].rotate_right(17)
+            ^ schedule[i - 2].rotate_right(19)
+            ^ (schedule[i - 2] >> 10);
+        schedule[i] = schedule[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(schedule[i - 7])
+            .wrapping_add(s1);
+    }
+    let [
+        mut va,
+        mut vb,
+        mut vc,
+        mut vd,
+        mut ve,
+        mut vf,
+        mut vg,
+        mut vh,
+    ] = *state;
+    for i in 0..64 {
+        let s1 = ve.rotate_right(6) ^ ve.rotate_right(11) ^ ve.rotate_right(25);
+        let ch = (ve & vf) ^ ((!ve) & vg);
+        let temp1 = vh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(schedule[i]);
+        let s0 = va.rotate_right(2) ^ va.rotate_right(13) ^ va.rotate_right(22);
+        let maj = (va & vb) ^ (va & vc) ^ (vb & vc);
+        let temp2 = s0.wrapping_add(maj);
+
+        vh = vg;
+        vg = vf;
+        vf = ve;
+        ve = vd.wrapping_add(temp1);
+        vd = vc;
+        vc = vb;
+        vb = va;
+        va = temp1.wrapping_add(temp2);
+    }
+    for (slot, delta) in state.iter_mut().zip([va, vb, vc, vd, ve, vf, vg, vh]) {
+        *slot = slot.wrapping_add(delta);
+    }
+}
+
+/// Computes a standard lowercase hexadecimal SHA-256 digest in pure, safe Rust.
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut state: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for block in padded.as_chunks::<64>().0 {
+        sha256_compress_block(&mut state, block);
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        let _ = write!(hex, "{word:08x}");
+    }
+    hex
+}
+
+/// Computes a stable artifact version string (`"v1-<12-hex>"`) and full `"sha256:<hex>"` digest.
+#[must_use]
+pub fn artifact_version_and_digest(bytes: &[u8]) -> (String, String) {
+    let hex = sha256_hex(bytes);
+    let version = format!("v1-{}", &hex[..12]);
+    let digest = format!("sha256:{hex}");
+    (version, digest)
+}
+
+/// One indexed section/paragraph slice within a source document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedPassage {
+    /// Active heading path (`"Chapter 4 > Section 4.3: Winter Exception"`).
+    pub section_path: String,
+    /// 1-based paragraph/chunk index within the document.
+    pub paragraph_index: usize,
+    /// Start byte offset inside the source text.
+    pub byte_start: usize,
+    /// End byte offset inside the source text.
+    pub byte_end: usize,
+    /// Exact passage text.
+    pub text: String,
+    /// Content digest (`"sha256:<hex>"`).
+    pub passage_digest: String,
+}
+
+impl IndexedPassage {
+    /// Stable locator string identifying section path, paragraph index, and byte span.
+    #[must_use]
+    pub fn locator(&self) -> String {
+        format!(
+            "section:{}#p{}@bytes:{}..{}",
+            self.section_path, self.paragraph_index, self.byte_start, self.byte_end
+        )
+    }
+}
+
+/// One retrieved passage with full provenance, stable version, locator, and digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassageRef {
+    /// Stable source ID (`"S1"`, `"S2"`, ...).
+    pub source_id: String,
+    /// Origin category (`ProvidedReading`, `SavedWebEvidence`, `AuthorizedWebFetch`, etc.).
+    pub kind: SourceKind,
+    /// Source title.
+    pub title: String,
+    /// Original URL or citation string.
+    pub url_or_citation: String,
+    /// Stored relative path inside `work/<job-id>/`.
+    pub stored_path: String,
+    /// Stable artifact version (`"v1-<12-hex>"`).
+    pub artifact_version: String,
+    /// Full artifact SHA-256 digest (`"sha256:<hex>"`).
+    pub artifact_digest: String,
+    /// Stable section/paragraph/byte locator inside the artifact.
+    pub locator: String,
+    /// Exact passage SHA-256 digest (`"sha256:<hex>"`).
+    pub passage_digest: String,
+    /// Exact retrieved passage text.
+    pub text: String,
+    /// Deterministic lexical + section relevance score.
+    pub relevance_score: u64,
+}
+
+impl PassageRef {
+    /// Serializes this retrieved passage reference to JSON for provenance logs.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("source_id".into(), JsonValue::string(&self.source_id)),
+            ("kind".into(), JsonValue::string(self.kind.as_str())),
+            ("title".into(), JsonValue::string(&self.title)),
+            (
+                "url_or_citation".into(),
+                JsonValue::string(&self.url_or_citation),
+            ),
+            ("stored_path".into(), JsonValue::string(&self.stored_path)),
+            (
+                "artifact_version".into(),
+                JsonValue::string(&self.artifact_version),
+            ),
+            (
+                "artifact_digest".into(),
+                JsonValue::string(&self.artifact_digest),
+            ),
+            ("locator".into(), JsonValue::string(&self.locator)),
+            (
+                "passage_digest".into(),
+                JsonValue::string(&self.passage_digest),
+            ),
+            (
+                "relevance_score".into(),
+                JsonValue::u64(self.relevance_score),
+            ),
+        ])
+    }
+}
+
+/// Splits a source document into heading-tagged, bounded passages with exact byte offsets
+/// and SHA-256 digests.
+#[must_use]
+pub fn split_document_passages(raw_text: &str, max_passage_chars: usize) -> Vec<IndexedPassage> {
+    let cap = max_passage_chars.max(120);
+    let mut headings: Vec<(usize, String)> = Vec::new();
+    let mut passages = Vec::new();
+    let mut para_buf = String::new();
+    let mut para_start = 0usize;
+    let mut para_end = 0usize;
+    let mut offset = 0usize;
+
+    for raw_line in raw_text.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw_line.len();
+        let trimmed = raw_line.trim();
+
+        if is_wrapper_metadata_line(trimmed, line_start) {
+            continue;
+        }
+        if let Some((level, heading_text)) = parse_section_heading(trimmed) {
+            flush_paragraph(
+                &mut passages,
+                &headings,
+                &mut para_buf,
+                para_start,
+                para_end,
+                cap,
+            );
+            headings.retain(|(lvl, _)| *lvl < level);
+            headings.push((level, heading_text));
+            continue;
+        }
+        if trimmed.is_empty() {
+            flush_paragraph(
+                &mut passages,
+                &headings,
+                &mut para_buf,
+                para_start,
+                para_end,
+                cap,
+            );
+            continue;
+        }
+
+        if para_buf.is_empty() {
+            para_start = line_start;
+        } else {
+            para_buf.push(' ');
+        }
+        para_buf.push_str(trimmed);
+        para_end = offset;
+    }
+
+    flush_paragraph(
+        &mut passages,
+        &headings,
+        &mut para_buf,
+        para_start,
+        para_end,
+        cap,
+    );
+    passages
+}
+
+fn is_wrapper_metadata_line(trimmed: &str, byte_offset: usize) -> bool {
+    if byte_offset > 360 {
+        return false;
+    }
+    trimmed.starts_with("# Reading [S")
+        || trimmed.starts_with("# Saved Web Source [S")
+        || trimmed.starts_with("# Authorized Web Evidence [S")
+        || trimmed.starts_with("# Nemalo Excerpt [S")
+        || trimmed.starts_with("# Authorized Transcript [S")
+        || trimmed.starts_with("# Research Notes [S")
+        || trimmed.starts_with("Source file:")
+        || trimmed.starts_with("Original URL:")
+        || trimmed.starts_with("Asset:")
+        || trimmed.starts_with("Lesson link:")
+        || trimmed.starts_with("Profile pitch:")
+}
+
+fn parse_section_heading(trimmed: &str) -> Option<(usize, String)> {
+    if trimmed.starts_with('#') {
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let title = trimmed[hashes..].trim();
+            if !title.is_empty() {
+                return Some((hashes, title.to_owned()));
+            }
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.len() <= 110
+        && !trimmed.ends_with('.')
+        && (lower.starts_with("chapter ")
+            || lower.starts_with("section ")
+            || lower.starts_with("appendix ")
+            || lower.starts_with("part "))
+    {
+        let level = if lower.starts_with("section ") { 2 } else { 1 };
+        return Some((level, trimmed.to_owned()));
+    }
+    None
+}
+
+fn flush_paragraph(
+    out: &mut Vec<IndexedPassage>,
+    headings: &[(usize, String)],
+    buf: &mut String,
+    byte_start: usize,
+    byte_end: usize,
+    max_chars: usize,
+) {
+    let clean = buf.trim();
+    if clean.is_empty() {
+        buf.clear();
+        return;
+    }
+    let section_path = if headings.is_empty() {
+        "Document".to_owned()
+    } else {
+        headings
+            .iter()
+            .map(|(_, h)| h.as_str())
+            .collect::<Vec<_>>()
+            .join(" > ")
+    };
+
+    for (chunk_idx, chunk) in split_bounded_chunks(clean, max_chars)
+        .into_iter()
+        .enumerate()
+    {
+        let digest = format!("sha256:{}", sha256_hex(chunk.as_bytes()));
+        let rel_start = byte_start.saturating_add(chunk_idx.saturating_mul(max_chars));
+        let rel_end = byte_end.max(rel_start.saturating_add(chunk.len()));
+        out.push(IndexedPassage {
+            section_path: section_path.clone(),
+            paragraph_index: out.len() + 1,
+            byte_start: rel_start,
+            byte_end: rel_end,
+            text: chunk,
+            passage_digest: digest,
+        });
+    }
+    buf.clear();
+}
+
+fn split_bounded_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    if text.chars().count() <= max_chars {
+        return vec![text.to_owned()];
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+    for word in text.split_whitespace() {
+        let wlen = word.chars().count();
+        if current_chars > 0 && current_chars + 1 + wlen > max_chars {
+            chunks.push(std::mem::take(&mut current));
+            current_chars = 0;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+            current_chars += 1;
+        }
+        current.push_str(word);
+        current_chars += wlen;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// Loads full stored text for a [`SourceRecord`] from `work_dir` (falling back to `rec.excerpt`
+/// only when the stored file is absent on disk).
+#[must_use]
+pub fn load_source_full_text(work_dir: &Path, rec: &SourceRecord) -> String {
+    let candidate = work_dir.join(&rec.stored_path);
+    if let Ok(meta) = fs::metadata(&candidate)
+        && meta.is_file()
+        && meta.len() <= MAX_SOURCE_READ_BYTES
+        && let Ok(text) = fs::read_to_string(&candidate)
+        && !text.trim().is_empty()
+    {
+        return text;
+    }
+    rec.excerpt.clone()
+}
+
+/// Retrieves the highest-relevance passages across `sources` strictly within `char_budget`,
+/// using section/lexical scoring over the full stored source artifacts.
+///
+/// When `include_model_research` is `false`, `SourceKind::ModelResearch` notes are excluded so
+/// only independent primary sources (books, transcripts, saved/fetched web evidence) participate.
+#[must_use]
+pub fn retrieve_relevant_passages(
+    work_dir: &Path,
+    sources: &[SourceRecord],
+    query: &str,
+    char_budget: usize,
+    include_model_research: bool,
+) -> Vec<PassageRef> {
+    if sources.is_empty() || char_budget == 0 {
+        return Vec::new();
+    }
+
+    let query_tokens = extract_query_tokens(query);
+    let query_bigrams = extract_bigrams(&query_tokens);
+    let query_numbers = extract_numeric_tokens(query);
+
+    let mut all_candidates: Vec<(PassageRef, HashSet<String>, HashSet<String>)> = Vec::new();
+    let mut doc_freq: HashMap<String, usize> = HashMap::new();
+
+    for rec in sources {
+        if !include_model_research && rec.kind == SourceKind::ModelResearch {
+            continue;
+        }
+        let full_text = load_source_full_text(work_dir, rec);
+        let (artifact_version, artifact_digest) = artifact_version_and_digest(full_text.as_bytes());
+        let chunks = split_document_passages(&full_text, DEFAULT_PASSAGE_CHARS);
+        for chunk in chunks {
+            let body_tokens: HashSet<String> =
+                extract_query_tokens(&chunk.text).into_iter().collect();
+            let heading_tokens: HashSet<String> = extract_query_tokens(&chunk.section_path)
+                .into_iter()
+                .collect();
+            for tok in body_tokens.union(&heading_tokens) {
+                *doc_freq.entry(tok.clone()).or_insert(0) += 1;
+            }
+            let pref = PassageRef {
+                source_id: rec.id.clone(),
+                kind: rec.kind,
+                title: rec.title.clone(),
+                url_or_citation: rec.url_or_citation.clone(),
+                stored_path: rec.stored_path.clone(),
+                artifact_version: artifact_version.clone(),
+                artifact_digest: artifact_digest.clone(),
+                locator: chunk.locator(),
+                passage_digest: chunk.passage_digest,
+                text: chunk.text,
+                relevance_score: 0,
+            };
+            all_candidates.push((pref, body_tokens, heading_tokens));
+        }
+    }
+
+    let total_docs = all_candidates.len().max(1);
+    let mut scored: Vec<PassageRef> = all_candidates
+        .into_iter()
+        .map(|(mut pref, body_tokens, heading_tokens)| {
+            pref.relevance_score = score_passage(
+                &pref,
+                &body_tokens,
+                &heading_tokens,
+                &query_tokens,
+                &query_bigrams,
+                &query_numbers,
+                &doc_freq,
+                total_docs,
+            );
+            pref
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.relevance_score
+            .cmp(&a.relevance_score)
+            .then_with(|| a.source_id.cmp(&b.source_id))
+            .then_with(|| a.locator.cmp(&b.locator))
+    });
+
+    select_within_budget(scored, char_budget)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_passage(
+    pref: &PassageRef,
+    body_tokens: &HashSet<String>,
+    heading_tokens: &HashSet<String>,
+    query_tokens: &[String],
+    query_bigrams: &[(String, String)],
+    query_numbers: &HashSet<String>,
+    doc_freq: &HashMap<String, usize>,
+    total_docs: usize,
+) -> u64 {
+    let mut score = 0_u64;
+    let mut unique_hits = HashSet::new();
+    for tok in query_tokens {
+        let df = doc_freq.get(tok).copied().unwrap_or(1).max(1);
+        // Integer IDF-like rarity boost: rarer terms across the corpus carry higher weight.
+        let rarity = ((total_docs * 10) / df).clamp(2, 40) as u64;
+        if body_tokens.contains(tok) && unique_hits.insert(tok.clone()) {
+            score = score.saturating_add(rarity);
+        }
+        if heading_tokens.contains(tok) {
+            score = score.saturating_add(rarity.saturating_mul(2));
+        }
+    }
+
+    let lower_all = format!("{} {}", pref.locator, pref.text).to_ascii_lowercase();
+    for (a, b) in query_bigrams {
+        let phrase = format!("{a} {b}");
+        if lower_all.contains(&phrase) {
+            score = score.saturating_add(12);
+        }
+    }
+    if !query_numbers.is_empty() {
+        let passage_nums = extract_numeric_tokens(&pref.text);
+        let num_matches = query_numbers.intersection(&passage_nums).count() as u64;
+        score = score.saturating_add(num_matches.saturating_mul(10));
+    }
+
+    // Boost passages containing explicit exception/condition language when query terms matched.
+    if !unique_hits.is_empty() && contains_exception_cue(&lower_all) {
+        score = score.saturating_add(8);
+    }
+
+    // Primary independent evidence slightly outranks generated ModelResearch on ties.
+    if pref.kind.is_independent_evidence() && score > 0 {
+        score = score.saturating_add(3);
+    }
+    score
+}
+
+fn select_within_budget(scored: Vec<PassageRef>, char_budget: usize) -> Vec<PassageRef> {
+    let mut selected = Vec::new();
+    let mut used_chars = 0usize;
+    let mut per_source_count: HashMap<String, usize> = HashMap::new();
+
+    // Pass 1: top passage per source (highest relevance first) while inside budget.
+    let mut deferred = Vec::new();
+    for p in scored {
+        let count = per_source_count.get(&p.source_id).copied().unwrap_or(0);
+        if count == 0 {
+            let cost = formatted_passage_len(&p);
+            if used_chars + cost <= char_budget || selected.is_empty() {
+                let clipped = clip_passage_if_needed(p, char_budget.saturating_sub(used_chars));
+                used_chars += formatted_passage_len(&clipped);
+                *per_source_count
+                    .entry(clipped.source_id.clone())
+                    .or_insert(0) += 1;
+                selected.push(clipped);
+            }
+        } else {
+            deferred.push(p);
+        }
+    }
+
+    // Pass 2: fill remaining budget with next highest-relevance passages across all sources.
+    for p in deferred {
+        if p.relevance_score == 0 && !selected.is_empty() {
+            break;
+        }
+        let cost = formatted_passage_len(&p);
+        if used_chars + cost <= char_budget {
+            used_chars += cost;
+            selected.push(p);
+        }
+    }
+    selected
+}
+
+fn formatted_passage_len(p: &PassageRef) -> usize {
+    p.source_id.len() + p.title.len() + p.locator.len() + p.text.chars().count() + 48
+}
+
+fn clip_passage_if_needed(mut p: PassageRef, remaining_budget: usize) -> PassageRef {
+    let overhead = p.source_id.len() + p.title.len() + p.locator.len() + 48;
+    let allowed_text = remaining_budget.saturating_sub(overhead).max(80);
+    if p.text.chars().count() > allowed_text {
+        let mut clipped: String = p.text.chars().take(allowed_text).collect();
+        clipped.push_str("...");
+        p.passage_digest = format!("sha256:{}", sha256_hex(clipped.as_bytes()));
+        p.text = clipped;
+    }
+    p
+}
+
+/// Renders retrieved passages for inclusion in Stage 2 research or Stage 4 section drafting
+/// prompts, preserving source ID, kind, locator, artifact version, and exact passage text.
+#[must_use]
+pub fn format_passage_context(passages: &[PassageRef]) -> String {
+    use std::fmt::Write as _;
+
+    if passages.is_empty() {
+        return "None.".into();
+    }
+    let mut out = String::new();
+    for p in passages {
+        let _ = writeln!(
+            out,
+            "- [{}] {} ({}, {}, version {}, {}): {}",
+            p.source_id,
+            p.title,
+            p.kind.as_str(),
+            p.url_or_citation,
+            p.artifact_version,
+            p.locator,
+            p.text
+        );
+    }
+    out
+}
+
+/// Renders the legacy first-excerpt baseline context strictly bounded to `char_budget`,
+/// enabling equal-budget evaluation against [`retrieve_relevant_passages`].
+#[must_use]
+pub fn format_first_excerpt_baseline(sources: &[SourceRecord], char_budget: usize) -> String {
+    use std::fmt::Write as _;
+
+    if sources.is_empty() || char_budget == 0 {
+        return "None.".into();
+    }
+    let mut out = String::new();
+    for s in sources {
+        let line = format!("- [{}] {}: {}\n", s.id, s.title, s.excerpt);
+        if out.chars().count() + line.chars().count() > char_budget {
+            break;
+        }
+        let _ = write!(out, "{line}");
+    }
+    if out.is_empty() { "None.".into() } else { out }
+}
+
+/// ALCE-motivated verification status for one claim sentence in a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimSupportStatus {
+    /// Cited `[S<n>]` exists and at least one passage in that source supports the claim.
+    Supported,
+    /// Cited `[S<n>]` exists in `sources.jsonl`, but its passages do NOT support the claim
+    /// (wrong content, mismatched numbers, or contradicted exception/polarity).
+    UnsupportedClaim,
+    /// Cited `[S<n>]` does not exist in `sources.jsonl`.
+    UnknownSourceId,
+    /// Claim cites only generated `ModelResearch` notes, with no independent primary source.
+    ModelNoteOnly,
+    /// Factual claim sentence carries no `[S<n>]` citation at all.
+    UncitedFactualClaim,
+}
+
+impl ClaimSupportStatus {
+    /// Canonical lowercase label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Supported => "supported",
+            Self::UnsupportedClaim => "unsupported_claim",
+            Self::UnknownSourceId => "unknown_source_id",
+            Self::ModelNoteOnly => "model_note_only",
+            Self::UncitedFactualClaim => "uncited_factual_claim",
+        }
+    }
+}
+
+/// Audit record for one claim sentence in a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimAudit {
+    /// Claim sentence text.
+    pub sentence: String,
+    /// Cited source IDs found in the sentence (`["S1"]`, etc.).
+    pub cited_ids: Vec<String>,
+    /// Claim-support verdict.
+    pub status: ClaimSupportStatus,
+    /// Best matching locator inside the cited source, if supported.
+    pub matched_locator: Option<String>,
+    /// Human-readable audit rationale.
+    pub detail: String,
+}
+
+/// Complete ALCE-motivated citation audit separating syntactic citations from true claim support
+/// and independent evidence coverage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CitationSupportReport {
+    /// Total prose sentences audited.
+    pub total_claims: usize,
+    /// Sentences carrying at least one syntactically valid `[S<n>]` ID present in `sources.jsonl`.
+    pub syntactically_cited_claims: usize,
+    /// Cited sentences whose cited source passage actually supports the claim.
+    pub supported_claims: usize,
+    /// Cited sentences where the source ID is valid but attached to an unsupported/wrong claim.
+    pub unsupported_claims: Vec<ClaimAudit>,
+    /// Sentences citing unknown `[S<n>]` IDs absent from `sources.jsonl`.
+    pub unknown_citation_claims: Vec<ClaimAudit>,
+    /// Sentences relying solely on `ModelResearch` (never counted as independent web/book evidence).
+    pub model_note_only_claims: Vec<ClaimAudit>,
+    /// Factual-looking sentences carrying no citation tag.
+    pub uncited_claims: Vec<ClaimAudit>,
+    /// Distinct independent (non-`ModelResearch`) source IDs genuinely supporting claims.
+    pub independent_evidence_cited: Vec<String>,
+    /// Distinct independent web evidence IDs (`SavedWebEvidence` or `AuthorizedWebFetch`) cited.
+    pub independent_web_evidence_cited: Vec<String>,
+}
+
+impl CitationSupportReport {
+    /// Returns `true` when every cited claim is grounded in its cited source passage and there
+    /// are no unknown citation IDs.
+    #[must_use]
+    pub fn all_cited_claims_supported(&self) -> bool {
+        self.unsupported_claims.is_empty() && self.unknown_citation_claims.is_empty()
+    }
+}
+
+/// Audits every claim sentence in `draft` against the actual stored passages of `sources`,
+/// separating syntactic `[S<n>]` citation presence from genuine claim support and independent
+/// evidence coverage.
+#[must_use]
+pub fn verify_draft_citation_support(
+    work_dir: &Path,
+    draft: &str,
+    sources: &[SourceRecord],
+) -> CitationSupportReport {
+    let source_map: HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)> = sources
+        .iter()
+        .map(|rec| {
+            let full = load_source_full_text(work_dir, rec);
+            let chunks = split_document_passages(&full, DEFAULT_PASSAGE_CHARS);
+            (rec.id.as_str(), (rec, chunks))
+        })
+        .collect();
+
+    let mut total_claims = 0usize;
+    let mut syntactically_cited_claims = 0usize;
+    let mut supported_claims = 0usize;
+    let mut unsupported_claims = Vec::new();
+    let mut unknown_citation_claims = Vec::new();
+    let mut model_note_only_claims = Vec::new();
+    let mut uncited_claims = Vec::new();
+    let mut independent_set = HashSet::new();
+    let mut independent_web_set = HashSet::new();
+
+    for sentence in split_draft_sentences(draft) {
+        total_claims += 1;
+        let cited_ids = extract_cited_source_ids(&sentence);
+        if cited_ids.is_empty() {
+            if looks_factual_claim(&sentence) {
+                uncited_claims.push(ClaimAudit {
+                    sentence,
+                    cited_ids,
+                    status: ClaimSupportStatus::UncitedFactualClaim,
+                    matched_locator: None,
+                    detail: "Factual claim has no [S<n>] citation.".into(),
+                });
+            }
+            continue;
+        }
+
+        let unknown: Vec<String> = cited_ids
+            .iter()
+            .filter(|id| !source_map.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        if !unknown.is_empty() {
+            unknown_citation_claims.push(ClaimAudit {
+                sentence,
+                cited_ids: unknown.clone(),
+                status: ClaimSupportStatus::UnknownSourceId,
+                matched_locator: None,
+                detail: format!("Unknown source ID(s): {}", unknown.join(", ")),
+            });
+            continue;
+        }
+
+        syntactically_cited_claims += 1;
+        let only_model_notes = cited_ids
+            .iter()
+            .all(|id| source_map[id.as_str()].0.kind == SourceKind::ModelResearch);
+        if only_model_notes {
+            model_note_only_claims.push(ClaimAudit {
+                sentence: sentence.clone(),
+                cited_ids: cited_ids.clone(),
+                status: ClaimSupportStatus::ModelNoteOnly,
+                matched_locator: None,
+                detail: "Cites only generated model research notes, not independent primary or web evidence.".into(),
+            });
+        }
+
+        let stripped = strip_citation_tags(&sentence);
+        match evaluate_claim_against_sources(&stripped, &cited_ids, &source_map) {
+            Ok((matched_id, _locator)) => {
+                supported_claims += 1;
+                let kind = source_map[matched_id.as_str()].0.kind;
+                if kind.is_independent_evidence() {
+                    independent_set.insert(matched_id.clone());
+                }
+                if kind.is_independent_web_evidence() {
+                    independent_web_set.insert(matched_id);
+                }
+            }
+            Err(reason) => {
+                unsupported_claims.push(ClaimAudit {
+                    sentence,
+                    cited_ids,
+                    status: ClaimSupportStatus::UnsupportedClaim,
+                    matched_locator: None,
+                    detail: reason,
+                });
+            }
+        }
+    }
+
+    let mut independent_evidence_cited: Vec<String> = independent_set.into_iter().collect();
+    independent_evidence_cited.sort();
+    let mut independent_web_evidence_cited: Vec<String> = independent_web_set.into_iter().collect();
+    independent_web_evidence_cited.sort();
+
+    CitationSupportReport {
+        total_claims,
+        syntactically_cited_claims,
+        supported_claims,
+        unsupported_claims,
+        unknown_citation_claims,
+        model_note_only_claims,
+        uncited_claims,
+        independent_evidence_cited,
+        independent_web_evidence_cited,
+    }
+}
+
+fn evaluate_claim_against_sources(
+    claim_text: &str,
+    cited_ids: &[String],
+    source_map: &HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)>,
+) -> Result<(String, String), String> {
+    let claim_tokens = extract_query_tokens(claim_text);
+    let claim_numbers = extract_numeric_tokens(claim_text);
+    let claim_lower = claim_text.to_ascii_lowercase();
+    let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
+        && !contains_exception_or_negation_cue(&claim_lower);
+
+    let mut best_reason = String::from("Cited source passage does not support this claim.");
+    for cid in cited_ids {
+        let Some((_, passages)) = source_map.get(cid.as_str()) else {
+            continue;
+        };
+        let mut best_for_source: Option<(usize, &IndexedPassage)> = None;
+        for p in passages {
+            let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
+                .into_iter()
+                .chain(extract_query_tokens(&p.section_path))
+                .collect();
+            let hits = claim_tokens
+                .iter()
+                .filter(|t| p_tokens.contains(*t))
+                .count();
+            if best_for_source.is_none_or(|(best_h, _)| hits > best_h) {
+                best_for_source = Some((hits, p));
+            }
+        }
+
+        let Some((hits, best_p)) = best_for_source else {
+            continue;
+        };
+        let min_needed = claim_tokens.len().min(2);
+        if hits < min_needed {
+            best_reason = format!(
+                "Cited [{cid}] lacks lexical support for claim (matched {hits}/{} key terms).",
+                claim_tokens.len()
+            );
+            continue;
+        }
+        if !claim_numbers.is_empty() {
+            let p_nums = extract_numeric_tokens(&best_p.text);
+            let all_nums_missing = claim_numbers.intersection(&p_nums).next().is_none();
+            if all_nums_missing {
+                best_reason = format!(
+                    "Cited [{cid}] passage '{}' does not contain numeric figures stated in claim.",
+                    best_p.locator()
+                );
+                continue;
+            }
+        }
+        let passage_lower = best_p.text.to_ascii_lowercase();
+        if claim_is_universal_positive {
+            let contradicted_passage = passages.iter().find(|p| {
+                let p_lower = p.text.to_ascii_lowercase();
+                if !contains_restriction_cue(&p_lower) {
+                    return false;
+                }
+                let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
+                    .into_iter()
+                    .chain(extract_query_tokens(&p.section_path))
+                    .collect();
+                claim_tokens
+                    .iter()
+                    .filter(|t| p_tokens.contains(*t))
+                    .count()
+                    >= claim_tokens.len().min(2)
+            });
+            if let Some(contra) = contradicted_passage {
+                best_reason = format!(
+                    "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
+                    contra.locator()
+                );
+                continue;
+            }
+            if contains_restriction_cue(&passage_lower) {
+                best_reason = format!(
+                    "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
+                    best_p.locator()
+                );
+                continue;
+            }
+        }
+        return Ok((cid.clone(), best_p.locator()));
+    }
+    Err(best_reason)
+}
+
+fn split_draft_sentences(draft: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in draft.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with("---")
+            || trimmed.starts_with('|')
+            || trimmed.starts_with("_Note:")
+            || trimmed.starts_with("Name:")
+            || trimmed.starts_with("Date:")
+            || trimmed.starts_with("Course:")
+        {
+            continue;
+        }
+        let body = trimmed
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim();
+        for sent in split_sentences_clean(body) {
+            if sent.split_whitespace().count() >= 4 {
+                out.push(sent);
+            }
+        }
+    }
+    out
+}
+
+fn split_sentences_clean(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if matches!(bytes[i], b'.' | b'!' | b'?') && bytes.get(i + 1) == Some(&b' ') {
+            let candidate = text[start..=i].trim();
+            if !candidate.is_empty() && !ends_with_common_abbrev(candidate) {
+                out.push(candidate.to_owned());
+                start = i + 2;
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail.to_owned());
+    }
+    out
+}
+
+fn ends_with_common_abbrev(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    [
+        "dr.", "mr.", "ms.", "mrs.", "u.s.", "e.g.", "i.e.", "et al.", "sec.", "ch.",
+    ]
+    .iter()
+    .any(|abbr| lower.ends_with(abbr))
+}
+
+fn looks_factual_claim(sentence: &str) -> bool {
+    sentence.chars().any(|c| c.is_ascii_digit())
+        || sentence.to_ascii_lowercase().contains("percent")
+        || sentence.to_ascii_lowercase().contains("study")
+        || sentence.to_ascii_lowercase().contains("report")
+        || sentence.to_ascii_lowercase().contains("except")
+        || sentence.to_ascii_lowercase().contains("prohibited")
+}
+
+fn strip_citation_tags(sentence: &str) -> String {
+    let mut out = sentence.to_owned();
+    for id in extract_cited_source_ids(sentence) {
+        out = out.replace(&format!("[{id}]"), "");
+    }
+    out
+}
+
+fn extract_query_tokens(text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "your", "have", "about",
+        "are", "was", "were", "been", "being", "will", "would", "could", "should", "their",
+        "there", "these", "those", "which", "when", "where", "while", "what", "write", "using",
+        "essay", "report", "paper", "section", "explain", "describe", "discuss", "include",
+        "based", "also", "such", "than", "then", "they", "them", "only", "more", "most", "some",
+        "each", "other", "over", "under", "does", "must",
+    ];
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() >= 3 && !STOP.contains(&w.as_str()))
+        .collect()
+}
+
+fn extract_bigrams(tokens: &[String]) -> Vec<(String, String)> {
+    tokens
+        .windows(2)
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect()
+}
+
+fn extract_numeric_tokens(text: &str) -> HashSet<String> {
+    let mut nums = HashSet::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || ((ch == '.' || ch == ',') && !current.is_empty()) {
+            current.push(ch);
+        } else if !current.is_empty() {
+            let clean = current
+                .trim_matches(|c| c == '.' || c == ',')
+                .replace(',', "");
+            if !clean.is_empty() && clean.chars().any(|c| c.is_ascii_digit()) {
+                nums.insert(clean);
+            }
+            current.clear();
+        }
+    }
+    if !current.is_empty() {
+        let clean = current
+            .trim_matches(|c| c == '.' || c == ',')
+            .replace(',', "");
+        if !clean.is_empty() && clean.chars().any(|c| c.is_ascii_digit()) {
+            nums.insert(clean);
+        }
+    }
+    nums
+}
+
+fn contains_exception_cue(lower: &str) -> bool {
+    [
+        "exception",
+        "except",
+        "unless",
+        "prohibited",
+        "exempt",
+        "however",
+        "not permitted",
+        "not allowed",
+        "forbidden",
+        "threshold",
+        "waiver",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+}
+
+fn contains_restriction_cue(lower: &str) -> bool {
+    [
+        "prohibited",
+        "forbidden",
+        "banned",
+        "not permitted",
+        "not allowed",
+        "except ",
+        "exception",
+        "unless ",
+        "exempt",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+}
+
+fn contains_exception_or_negation_cue(lower: &str) -> bool {
+    let scrubbed = lower
+        .replace("without exception", " ")
+        .replace("no exceptions", " ")
+        .replace("no exception", " ");
+    contains_restriction_cue(&scrubbed)
+        || scrubbed.contains(" not ")
+        || scrubbed.contains("never ")
+        || scrubbed.contains("cannot")
+        || scrubbed.contains("restricted")
+}
+
+fn contains_universal_positive_cue(lower: &str) -> bool {
+    [
+        "all zones",
+        "all elevations",
+        "every zone",
+        "every case",
+        "always permitted",
+        "always allowed",
+        "without exception",
+        "no exceptions",
+        "permitted everywhere",
+        "allowed everywhere",
+        "universally permitted",
+        "universally allowed",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_standard_fips_180_4_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+}

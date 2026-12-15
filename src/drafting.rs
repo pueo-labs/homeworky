@@ -495,6 +495,9 @@ pub struct SectionProvenance {
     pub verified_source_ids: Vec<String>,
     /// Any fabricated/unknown `[S<n>]` IDs stripped during consolidation.
     pub stripped_unknown_citations: Vec<String>,
+    /// Retrieved source passages (with stable artifact version, locator, and digest) delivered
+    /// to the writer for this section.
+    pub delivered_passages: Vec<crate::passages::PassageRef>,
 }
 
 impl SectionProvenance {
@@ -535,6 +538,15 @@ impl SectionProvenance {
                     self.stripped_unknown_citations
                         .iter()
                         .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "delivered_passages".into(),
+                JsonValue::Array(
+                    self.delivered_passages
+                        .iter()
+                        .map(crate::passages::PassageRef::to_json)
                         .collect(),
                 ),
             ),
@@ -604,7 +616,7 @@ pub fn run_build_stage(
 
     let sources = read_source_records(&layout.sources_path())?;
     let valid_source_ids: HashSet<String> = sources.iter().map(|s| s.id.clone()).collect();
-    let source_ctx = build_brief_source_list(&sources);
+    let fallback_source_ctx = build_brief_source_list(&sources);
     let profile_ctx = profile.bounded_route_context_block(
         reqs.format_rules.citation_style.as_deref(),
         reqs.output_mode.map(OutputMode::as_str),
@@ -617,55 +629,23 @@ pub fn run_build_stage(
 
     let section_count = sections.len().max(1);
     for sec in &sections {
-        let candidates = fan_out_section_candidates(
+        let (sec_file, formatted_sec, prov) = build_single_section(
             layout,
             reqs,
             sec,
             section_count,
-            &source_ctx,
+            &sources,
+            &valid_source_ids,
+            &fallback_source_ctx,
             &profile_ctx,
             &pitch,
             writers,
+            judge,
         )?;
-
-        let (chosen_idx, judge_model_used) = if candidates.len() == 1 {
-            (0, None)
-        } else {
-            choose_best_candidate(
-                layout,
-                reqs,
-                &sec.title,
-                &candidates,
-                &valid_source_ids,
-                judge,
-            )?
-        };
-
-        let (chosen_ver, chosen_model, raw_text) = &candidates[chosen_idx];
-        let (cleaned_text, verified_ids, stripped_ids) =
-            filter_citations_to_known_sources(raw_text, &valid_source_ids);
-        let display_heading = clean_display_heading(&sec.title);
-        let body = strip_duplicate_leading_heading(&cleaned_text, &display_heading);
-
-        let sec_file = layout
-            .draft_dir()
-            .join(format!("section-{:02}.md", sec.index));
-        let formatted_sec = format!("## {display_heading}\n\n{body}\n");
-        fs::write(&sec_file, &formatted_sec)?;
         section_files.push(sec_file);
-
         assembled.push_str(&formatted_sec);
         assembled.push('\n');
-
-        provenance.push(SectionProvenance {
-            section_index: sec.index,
-            section_title: sec.title.clone(),
-            chosen_version: chosen_ver.clone(),
-            writer_model: chosen_model.clone(),
-            judge_model: judge_model_used,
-            verified_source_ids: verified_ids,
-            stripped_unknown_citations: stripped_ids,
-        });
+        provenance.push(prov);
     }
 
     let full_draft_path = layout.draft_dir().join("full-draft.md");
@@ -690,6 +670,82 @@ pub fn run_build_stage(
         provenance,
         word_count: count_words(&assembled),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_single_section(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    sec: &OutlineSection,
+    section_count: usize,
+    sources: &[SourceRecord],
+    valid_source_ids: &HashSet<String>,
+    fallback_source_ctx: &str,
+    profile_ctx: &str,
+    pitch: &str,
+    writers: &[WriterRoute<'_>],
+    judge: Option<(&dyn RouteAdapter, &str)>,
+) -> Result<(PathBuf, String, SectionProvenance), DraftError> {
+    let section_query = build_section_retrieval_query(reqs, sec);
+    let delivered_passages = crate::passages::retrieve_relevant_passages(
+        layout.work_dir(),
+        sources,
+        &section_query,
+        2_800,
+        true,
+    );
+    let source_ctx = if delivered_passages.is_empty() {
+        fallback_source_ctx.to_owned()
+    } else {
+        crate::passages::format_passage_context(&delivered_passages)
+    };
+    let candidates = fan_out_section_candidates(
+        layout,
+        reqs,
+        sec,
+        section_count,
+        &source_ctx,
+        profile_ctx,
+        pitch,
+        writers,
+    )?;
+
+    let (chosen_idx, judge_model_used) = if candidates.len() == 1 {
+        (0, None)
+    } else {
+        choose_best_candidate(
+            layout,
+            reqs,
+            &sec.title,
+            &candidates,
+            valid_source_ids,
+            judge,
+        )?
+    };
+
+    let (chosen_ver, chosen_model, raw_text) = &candidates[chosen_idx];
+    let (cleaned_text, verified_ids, stripped_ids) =
+        filter_citations_to_known_sources(raw_text, valid_source_ids);
+    let display_heading = clean_display_heading(&sec.title);
+    let body = strip_duplicate_leading_heading(&cleaned_text, &display_heading);
+
+    let sec_file = layout
+        .draft_dir()
+        .join(format!("section-{:02}.md", sec.index));
+    let formatted_sec = format!("## {display_heading}\n\n{body}\n");
+    fs::write(&sec_file, &formatted_sec)?;
+
+    let prov = SectionProvenance {
+        section_index: sec.index,
+        section_title: sec.title.clone(),
+        chosen_version: chosen_ver.clone(),
+        writer_model: chosen_model.clone(),
+        judge_model: judge_model_used,
+        verified_source_ids: verified_ids,
+        stripped_unknown_citations: stripped_ids,
+        delivered_passages,
+    };
+    Ok((sec_file, formatted_sec, prov))
 }
 
 /// Returns `true` when an outline heading represents a paper header metadata slot
@@ -1028,6 +1084,19 @@ pub fn profile_pitch_instructions(profile: &ProfileBind, mode: Option<OutputMode
     let static_guide = static_level_register_guidance(profile.effective_level(), mode);
     let data_block = profile.bounded_route_context_block(None, mode.map(OutputMode::as_str));
     format!("{static_guide}\n{data_block}")
+}
+
+fn build_section_retrieval_query(reqs: &Requirements, sec: &OutlineSection) -> String {
+    let mut parts = vec![reqs.title.clone(), sec.title.clone(), sec.notes.clone()];
+    for tid in &sec.mapped_task_ids {
+        if let Some(task) = reqs.tasks.iter().find(|t| t.id == *tid) {
+            parts.push(task.description.clone());
+        }
+    }
+    for r in &reqs.rubric {
+        parts.push(format!("{} {}", r.name, r.description));
+    }
+    parts.join(" ")
 }
 
 fn build_brief_source_list(sources: &[SourceRecord]) -> String {
