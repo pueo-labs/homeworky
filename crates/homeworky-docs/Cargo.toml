@@ -1,0 +1,22 @@
+[package]
+name = "homeworky-docs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Isolated pure-Rust document intake, form fill-in, DOCX export, and optional local OCR support for homeworky."
+publish = false
+
+[dependencies]
+homeworky = { path = "../.." }
+lopdf = { version = "0.48.0", default-features = false }
+quick-xml = "0.42.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
