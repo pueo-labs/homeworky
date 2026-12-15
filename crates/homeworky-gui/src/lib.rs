@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use homeworky::courses::{CourseContext, attach_course_to_job};
 use homeworky::deliver::{
     PipelineRunOptions, VoiceOptions, run_full_pipeline_with_progress, run_retune,
 };
@@ -32,11 +33,11 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, build_intake_sources, classify_dropped_path,
-    copy_text_to_clipboard, export_job_docx, format_cents_usd, ingest_staged_readings, load_jobs,
-    load_profiles, load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
-    probe_routes_snapshot, resolve_theme_mode, route_policy_notice, save_question_answer,
-    save_route_settings_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
-    suggest_job_id, toggle_job_pin,
+    copy_text_to_clipboard, export_job_docx, format_cents_usd, ingest_staged_readings,
+    load_courses, load_jobs, load_profiles, load_ui_prefs_from_config, open_folder_in_os,
+    pick_homework_files_native, probe_routes_snapshot, resolve_theme_mode, route_policy_notice,
+    save_question_answer, save_route_settings_to_config, save_ui_prefs_to_config, set_route_opt_in,
+    slice_study_guide, suggest_job_id, toggle_job_pin,
 };
 
 #[allow(missing_docs)]
@@ -45,7 +46,8 @@ mod slint_ui {
 }
 
 pub use slint_ui::{
-    JobRow, MainWindow, MdBlock, OpenQuestionRow, ProfileRow, RouteRow, StagedFileRow,
+    CourseOptionRow, JobRow, MainWindow, MdBlock, OpenQuestionRow, ProfileRow, RouteRow,
+    StagedFileRow,
 };
 
 /// Mutable controller state backing the Slint `MainWindow`.
@@ -61,6 +63,8 @@ pub struct GuiState {
     pub selected_job: usize,
     /// Loaded personal profiles.
     pub profiles: Vec<Profile>,
+    /// Loaded local per-class context libraries (`<data-dir>/courses/`).
+    pub courses: Vec<CourseContext>,
     /// Selected profile index in the Profile & Style editor.
     pub selected_profile: usize,
     /// Pending level advancement awaiting explicit confirmation.
@@ -105,6 +109,7 @@ impl GuiState {
             .position(|j| j.completed_stages >= 9)
             .unwrap_or(0);
         let profiles = load_profiles(&data_dir);
+        let courses = load_courses(&data_dir);
         let route_snapshot = probe_routes_snapshot(&data_dir);
         let (theme_mode, tone_idx) = load_ui_prefs_from_config(&data_dir);
         let tone = match tone_idx {
@@ -120,6 +125,7 @@ impl GuiState {
             job_filter: String::new(),
             selected_job,
             profiles,
+            courses,
             selected_profile: 0,
             pending_advance: None,
             pending_policy_route: None,
@@ -182,6 +188,7 @@ impl GuiState {
             });
 
         self.profiles = load_profiles(&self.data_dir);
+        self.courses = load_courses(&self.data_dir);
         self.selected_profile = prev_profile_id
             .as_deref()
             .and_then(|id| self.profiles.iter().position(|p| p.id == id))
@@ -237,7 +244,20 @@ impl GuiState {
         self.sync_active_job(win);
         self.sync_staged_files(win);
         self.sync_profiles_to_window(win);
+        self.sync_courses_to_window(win);
         self.sync_routes_to_window(win);
+    }
+
+    fn sync_courses_to_window(&self, win: &MainWindow) {
+        let rows: Vec<CourseOptionRow> = self
+            .courses
+            .iter()
+            .map(|c| CourseOptionRow {
+                id: SharedString::from(&c.id),
+                label: SharedString::from(format!("{} ({} docs)", c.title, c.materials.len())),
+            })
+            .collect();
+        win.set_available_courses(ModelRc::new(VecModel::from(rows)));
     }
 
     fn sync_jobs_sidebar(&self, win: &MainWindow) {
@@ -317,6 +337,7 @@ impl GuiState {
         win.set_guide_blocks(ModelRc::new(VecModel::from(guide_blocks)));
 
         win.set_active_job_level_line(SharedString::from(&job.effective_level_line));
+        win.set_active_job_course_line(SharedString::from(&job.course_bind_line));
         win.set_active_job_route_context(SharedString::from(&job.route_context_summary));
         win.set_qa_summary_line(SharedString::from(&job.qa_summary));
         win.set_qa_sources_line(SharedString::from(&job.qa_sources));
@@ -385,6 +406,7 @@ impl GuiState {
         win.set_handoff_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
         win.set_guide_blocks(ModelRc::new(VecModel::from(Vec::<MdBlock>::new())));
         win.set_active_job_level_line(SharedString::from("Effective level: unspecified"));
+        win.set_active_job_course_line(SharedString::default());
         win.set_active_job_route_context(SharedString::default());
         win.set_qa_summary_line(SharedString::from("No job selected."));
         win.set_qa_sources_line(SharedString::from("0 sources"));
@@ -1469,7 +1491,14 @@ fn run_intake_from_window(
         },
     )
     .map_err(|err| format!("Intake error: {err}"))?;
-    let readings = ingest_staged_readings(&res.layout, &guard.staged_files, guard.use_local_ocr);
+    let mut readings =
+        ingest_staged_readings(&res.layout, &guard.staged_files, guard.use_local_ocr);
+    let course_id = win.get_draft_course_id().trim().to_owned();
+    if !course_id.is_empty() {
+        let att = attach_course_to_job(&guard.data_dir, &course_id, &res.layout)
+            .map_err(|err| format!("Failed to attach class '{course_id}': {err}"))?;
+        readings += att.citable_sources_added;
+    }
     Ok((
         res.layout.job_id().to_owned(),
         res.requirements.tasks.len(),

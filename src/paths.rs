@@ -417,6 +417,12 @@ impl DataDir {
         self.root.join("profiles")
     }
 
+    /// Per-class context library (`<data-dir>/courses/`), never auto-deleted.
+    #[must_use]
+    pub fn courses_dir(&self) -> PathBuf {
+        self.root.join("courses")
+    }
+
     /// Config file path (`<data-dir>/config.json`), never auto-deleted.
     #[must_use]
     pub fn config_path(&self) -> PathBuf {

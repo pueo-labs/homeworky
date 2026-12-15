@@ -612,6 +612,12 @@ pub fn validate_prunable_target(
             reason: "refusing path inside protected profiles/ directory".into(),
         });
     }
+    if is_same_or_nested(candidate, &data_dir.courses_dir()) {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "refusing path inside protected courses/ directory".into(),
+        });
+    }
     if !is_same_or_nested(candidate, &work_root) || is_same_or_nested(&work_root, candidate) {
         return Err(RetentionError::UnsafePath {
             path: candidate.to_path_buf(),
@@ -658,6 +664,14 @@ pub fn validate_prunable_target(
         return Err(RetentionError::UnsafePath {
             path: candidate.to_path_buf(),
             reason: "canonical path overlaps protected profiles/ directory".into(),
+        });
+    }
+    if let Ok(canon_courses) = fs::canonicalize(data_dir.courses_dir())
+        && (canon_cand.starts_with(&canon_courses) || canon_courses.starts_with(&canon_cand))
+    {
+        return Err(RetentionError::UnsafePath {
+            path: candidate.to_path_buf(),
+            reason: "canonical path overlaps protected courses/ directory".into(),
         });
     }
 

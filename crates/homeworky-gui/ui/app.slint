@@ -26,6 +26,11 @@ export struct ProfileRow {
     meta: string,
 }
 
+export struct CourseOptionRow {
+    id: string,
+    label: string,
+}
+
 export struct RouteRow {
     id: string,
     kind: string,
@@ -231,6 +236,7 @@ export component MainWindow inherits Window {
 
     // Handoff & QA sidebar details
     in-out property <string> active-job-level-line: "Effective level: unspecified";
+    in-out property <string> active-job-course-line: "";
     in-out property <string> active-job-route-context: "";
     in-out property <string> qa-summary-line: "QA not run yet.";
     in-out property <string> qa-sources-line: "0 sources";
@@ -261,6 +267,8 @@ export component MainWindow inherits Window {
     in-out property <string> attach-path-input: "";
     in-out property <string> draft-job-id: "assignment-01";
     in-out property <string> draft-profile-id: "me";
+    in-out property <string> draft-course-id: "";
+    in-out property <[CourseOptionRow]> available-courses: [];
     in-out property <string> draft-level-override: "";
     in-out property <string> draft-route-context-preview: "";
     in-out property <string> draft-route-id: "local-openai";
@@ -1096,6 +1104,13 @@ export component MainWindow inherits Window {
                                     font-weight: 600;
                                     wrap: word-wrap;
                                 }
+                                if active-job-course-line != "" : Text {
+                                    text: active-job-course-line;
+                                    color: StudioTheme.accent;
+                                    font-size: 11.5px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
                                 if active-job-route-context != "" : Text {
                                     text: active-job-route-context;
                                     color: StudioTheme.fg-muted;
@@ -1651,6 +1666,63 @@ export component MainWindow inherits Window {
                                             color: StudioTheme.fg-secondary;
                                             font-size: 11px;
                                             wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if available-courses.length > 0 : HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Class context:";
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11.5px;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: draft-course-id == "" ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: draft-course-id == "" ? StudioTheme.accent : StudioTheme.border;
+                                        accessible-role: button;
+                                        accessible-label: "No class context";
+                                        TouchArea {
+                                            clicked => { draft-course-id = ""; }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: "None";
+                                                color: draft-course-id == "" ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    for c in available-courses : Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: draft-course-id == c.id ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: draft-course-id == c.id ? StudioTheme.accent : StudioTheme.border;
+                                        accessible-role: button;
+                                        accessible-label: "Attach class " + c.label;
+                                        TouchArea {
+                                            clicked => { draft-course-id = c.id; }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: c.label;
+                                                color: draft-course-id == c.id ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
                                         }
                                     }
                                 }

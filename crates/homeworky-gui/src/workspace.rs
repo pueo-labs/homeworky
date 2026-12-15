@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use homeworky::courses::{CourseContext, CourseStore, read_course_bind_summary};
 use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
 use homeworky::json;
@@ -39,6 +40,8 @@ pub struct GuiJob {
     pub profile_badge: String,
     /// Full effective level resolution line (including source and any conflict note).
     pub effective_level_line: String,
+    /// Attached per-class context library summary line (`course-bind.json`), if bound.
+    pub course_bind_line: String,
     /// Transparency summary of job-relevant context shared with routes vs kept local.
     pub route_context_summary: String,
     /// Bound education level (`Unspecified` when blank or unbound).
@@ -175,6 +178,12 @@ pub struct RouteSnapshot {
     pub models_hint: String,
 }
 
+/// Loads all local per-class context libraries from `<data-dir>/courses/`.
+#[must_use]
+pub fn load_courses(data_dir: &DataDir) -> Vec<CourseContext> {
+    CourseStore::new(data_dir).list().unwrap_or_default()
+}
+
 /// Loads all local jobs under `data_dir` sorted alphabetically by `job_id`.
 #[must_use]
 pub fn load_jobs(data_dir: &DataDir) -> Vec<GuiJob> {
@@ -280,6 +289,12 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
             },
         );
     let (adaptive_status_line, adaptive_decision_lines) = read_adaptive_summary(&layout);
+    let course_bind_line = read_course_bind_summary(&layout).map_or_else(String::new, |cb| {
+        format!(
+            "Class context: {} ({} doc(s), {} remembered job(s))",
+            cb.course_title, cb.attached_docs, cb.history_entries
+        )
+    });
     let open_questions =
         QuestionsFile::read_from_file(&layout.questions_path()).map_or_default(|qf| qf.questions);
     let quiz = reqs
@@ -293,6 +308,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         course,
         profile_badge,
         effective_level_line,
+        course_bind_line,
         route_context_summary,
         level,
         completed_stages,

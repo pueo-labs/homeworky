@@ -14,6 +14,7 @@ use crate::checks::{
     count_significant_figures, eval_exact_arithmetic, verify_equation_solution,
     verify_quantity_with_units_and_sig_figs,
 };
+use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
 use crate::eval::{default_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
@@ -101,6 +102,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
 
     match rest.first().map(String::as_str) {
         Some("profile") => run_profile(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("course") => run_course_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("routes") => run_routes_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -431,6 +433,7 @@ fn run_profile_advance<R: BufRead, W: Write, E: Write>(
 struct ParsedIntakeArgs {
     job_id: String,
     profile_id: String,
+    course_id: Option<String>,
     explicit_date: Option<String>,
     level_override: Option<EducationLevel>,
     read_stdin: bool,
@@ -440,6 +443,7 @@ struct ParsedIntakeArgs {
 fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     let mut job_id: Option<String> = None;
     let mut profile_id: Option<String> = None;
+    let mut course_id: Option<String> = None;
     let mut explicit_date: Option<String> = None;
     let mut level_override: Option<EducationLevel> = None;
     let mut read_stdin = false;
@@ -452,14 +456,15 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                 read_stdin = true;
                 idx += 1;
             }
-            flag @ ("--job" | "--profile" | "--file" | "--example" | "--attach" | "--link"
-            | "--date" | "--level") => {
+            flag @ ("--job" | "--profile" | "--course" | "--file" | "--example" | "--attach"
+            | "--link" | "--date" | "--level") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
                 match flag {
                     "--job" => job_id = Some(val.clone()),
                     "--profile" => profile_id = Some(val.clone()),
+                    "--course" => course_id = Some(val.clone()),
                     "--file" => sources.push(IntakeSource::TextFile(PathBuf::from(val))),
                     "--example" => sources.push(IntakeSource::PriorExampleFile(PathBuf::from(val))),
                     "--attach" => {
@@ -482,18 +487,63 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky intake --job <id> --profile <id> (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>]".to_owned()
+        "usage: homeworky intake --job <id> --profile <id> [--course <course-id>] (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>]".to_owned()
     })?;
     let profile_id = profile_id.ok_or_else(|| "--profile <id> is required".to_owned())?;
 
     Ok(ParsedIntakeArgs {
         job_id,
         profile_id,
+        course_id,
         explicit_date,
         level_override,
         read_stdin,
         sources,
     })
+}
+
+fn attach_optional_intake_course<W: Write, E: Write>(
+    data_dir: &DataDir,
+    course_id: Option<&str>,
+    layout: &crate::paths::JobLayout,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> bool {
+    let Some(cid) = course_id else {
+        return true;
+    };
+    match attach_course_to_job(data_dir, cid, layout) {
+        Ok(att) => {
+            let _ = writeln!(
+                stdout,
+                "class_context: {} ({}, {} citable docs, {} prior assignments)",
+                att.course_title,
+                att.course_id,
+                att.citable_sources_added,
+                att.history_entries_referenced
+            );
+            true
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error attaching class '{cid}': {err}");
+            false
+        }
+    }
+}
+
+fn read_bounded_stdin<R: BufRead>(stdin: &mut R) -> Result<String, String> {
+    let mut raw_bytes = Vec::new();
+    let cap = MAX_TEXT_FILE_BYTES.saturating_add(1);
+    stdin
+        .take(cap)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| format!("error reading stdin: {err}"))?;
+    if raw_bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        return Err(format!(
+            "stdin input exceeds maximum size of {MAX_TEXT_FILE_BYTES} bytes"
+        ));
+    }
+    String::from_utf8(raw_bytes).map_err(|err| format!("error reading stdin as UTF-8: {err}"))
 }
 
 fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
@@ -512,30 +562,16 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
     };
 
     if parsed.read_stdin {
-        let mut raw_bytes = Vec::new();
-        let cap = MAX_TEXT_FILE_BYTES.saturating_add(1);
-        if let Err(err) = stdin.take(cap).read_to_end(&mut raw_bytes) {
-            let _ = writeln!(stderr, "error reading stdin: {err}");
-            return 1;
-        }
-        if raw_bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
-            let _ = writeln!(
-                stderr,
-                "error: stdin input exceeds maximum size of {MAX_TEXT_FILE_BYTES} bytes"
-            );
-            return 1;
-        }
-        let buf = match String::from_utf8(raw_bytes) {
-            Ok(s) => s,
-            Err(err) => {
-                let _ = writeln!(stderr, "error reading stdin as UTF-8: {err}");
+        match read_bounded_stdin(stdin) {
+            Ok(buf) => parsed.sources.push(IntakeSource::PastedText {
+                label: "stdin".into(),
+                content: buf,
+            }),
+            Err(msg) => {
+                let _ = writeln!(stderr, "error: {msg}");
                 return 1;
             }
-        };
-        parsed.sources.push(IntakeSource::PastedText {
-            label: "stdin".into(),
-            content: buf,
-        });
+        }
     }
 
     let store = ProfileStore::new(data_dir);
@@ -566,6 +602,15 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
                 .profile_bind
                 .route_context_disclosure(res.requirements.format_rules.citation_style.as_deref());
             let _ = writeln!(stdout, "Intake complete for job '{}'", res.layout.job_id());
+            if !attach_optional_intake_course(
+                data_dir,
+                parsed.course_id.as_deref(),
+                &res.layout,
+                stdout,
+                stderr,
+            ) {
+                return 1;
+            }
             let _ = writeln!(stdout, "work_dir: {}", res.layout.work_dir().display());
             let _ = writeln!(stdout, "output_dir: {}", res.layout.output_dir().display());
             let _ = writeln!(stdout, "output_mode: {mode_str}");
@@ -1932,6 +1977,9 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "profile" => Some(
             "usage: homeworky profile list | show <id> | set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] | advance <id> [--yes]",
         ),
+        "course" => Some(
+            "usage: homeworky course list | create <id> --title <title> [--instructor <name>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>] | show <id> [--json] | add-doc <id> --file <path> [--role syllabus|textbook|notes|formula-sheet|prior-work] [--title <title>] | attach <id> --job <job-id> | remember <id> --job <job-id>",
+        ),
         "routes" => Some(
             "usage: homeworky routes [--local-url <url>] [--json] | enable <id> [--accept-policy] | disable <id>",
         ),
@@ -2645,10 +2693,335 @@ fn run_workflow_cmd<W: Write, E: Write>(
     0
 }
 
+fn run_course_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let store = CourseStore::new(data_dir);
+    match args.first().map(String::as_str) {
+        Some("list") => run_course_list(&store, stdout, stderr),
+        Some("create") => run_course_create(&store, &args[1..], stdout, stderr),
+        Some("show") => run_course_show(&store, &args[1..], stdout, stderr),
+        Some("add-doc") => run_course_add_doc(&store, &args[1..], stdout, stderr),
+        Some("attach") => run_course_attach(data_dir, &args[1..], stdout, stderr),
+        Some("remember") => run_course_remember(data_dir, &store, &args[1..], stdout, stderr),
+        _ => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                subcommand_help("course").unwrap_or("usage: homeworky course list")
+            );
+            2
+        }
+    }
+}
+
+fn run_course_list<W: Write, E: Write>(
+    store: &CourseStore<'_>,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    match store.list() {
+        Ok(list) if list.is_empty() => {
+            let _ = writeln!(stdout, "No classes saved yet.");
+            0
+        }
+        Ok(list) => {
+            for c in list {
+                let _ = writeln!(
+                    stdout,
+                    "{}\t{}\t{} doc(s)\t{} remembered job(s)",
+                    c.id,
+                    sanitize_terminal_text(&c.title),
+                    c.materials.len(),
+                    c.history.len()
+                );
+            }
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_course_create<W: Write, E: Write>(
+    store: &CourseStore<'_>,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(id) = args.first() else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky course create <id> --title <title> [--instructor <name>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>]"
+        );
+        return 2;
+    };
+    let mut course = store
+        .load(id)
+        .unwrap_or_else(|_| CourseContext::new(id.clone(), id.clone()));
+    let mut title_set = false;
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            flag @ ("--title" | "--instructor" | "--term" | "--level" | "--style-guide"
+            | "--notes") => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for {flag}");
+                    return 2;
+                };
+                match flag {
+                    "--title" => {
+                        course.title.clone_from(val);
+                        title_set = true;
+                    }
+                    "--instructor" => course.instructor = Some(val.clone()),
+                    "--term" => course.term = Some(val.clone()),
+                    "--level" => match EducationLevel::parse(val) {
+                        Ok(l) => course.default_level = Some(l),
+                        Err(e) => {
+                            let _ = writeln!(stderr, "error: {e}");
+                            return 2;
+                        }
+                    },
+                    "--style-guide" => course.default_style_guide = Some(val.clone()),
+                    _ => course.syllabus_notes = Some(val.clone()),
+                }
+                idx += 2;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+    if !title_set && course.title == course.id {
+        let _ = writeln!(stderr, "error: --title <title> is required");
+        return 2;
+    }
+    match store.save(&course) {
+        Ok(path) => {
+            let _ = writeln!(stdout, "Saved class '{}' to {}", course.id, path.display());
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_course_show<W: Write, E: Write>(
+    store: &CourseStore<'_>,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(id) = args.first() else {
+        let _ = writeln!(stderr, "usage: homeworky course show <id> [--json]");
+        return 2;
+    };
+    let as_json = args[1..].iter().any(|a| a == "--json");
+    match store.load(id) {
+        Ok(c) => {
+            if as_json {
+                let _ = write!(stdout, "{}", c.to_json().to_pretty_string());
+            } else {
+                let _ = writeln!(stdout, "id: {}", c.id);
+                let _ = writeln!(stdout, "title: {}", sanitize_terminal_text(&c.title));
+                if let Some(ref inst) = c.instructor {
+                    let _ = writeln!(stdout, "instructor: {}", sanitize_terminal_text(inst));
+                }
+                if let Some(ref term) = c.term {
+                    let _ = writeln!(stdout, "term: {}", sanitize_terminal_text(term));
+                }
+                let _ = writeln!(stdout, "materials: {}", c.materials.len());
+                for m in &c.materials {
+                    let _ = writeln!(stdout, "  - [{}] {} ({})", m.id, m.title, m.role.as_str());
+                }
+                let _ = writeln!(stdout, "remembered_jobs: {}", c.history.len());
+                for h in &c.history {
+                    let _ = writeln!(stdout, "  - {} ({})", h.title, h.job_id);
+                }
+            }
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_course_add_doc<W: Write, E: Write>(
+    store: &CourseStore<'_>,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(id) = args.first() else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky course add-doc <id> --file <path> [--role syllabus|textbook|notes|formula-sheet|prior-work] [--title <title>]"
+        );
+        return 2;
+    };
+    let mut file_path: Option<PathBuf> = None;
+    let mut role = CourseMaterialRole::Textbook;
+    let mut title: Option<String> = None;
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            flag @ ("--file" | "--role" | "--title") => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for {flag}");
+                    return 2;
+                };
+                match flag {
+                    "--file" => file_path = Some(PathBuf::from(val)),
+                    "--role" => {
+                        let Some(parsed) = CourseMaterialRole::parse(val) else {
+                            let _ = writeln!(stderr, "error: unknown --role '{val}'");
+                            return 2;
+                        };
+                        role = parsed;
+                    }
+                    _ => title = Some(val.clone()),
+                }
+                idx += 2;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+    let Some(path) = file_path else {
+        let _ = writeln!(stderr, "error: --file <path> is required");
+        return 2;
+    };
+    match store.add_material_file(id, &path, title.as_deref(), role) {
+        Ok(mat) => {
+            let _ = writeln!(
+                stdout,
+                "Added [{}] '{}' ({}) to class '{id}'.",
+                mat.id,
+                mat.title,
+                mat.role.as_str()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_course_attach<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(course_id) = args.first() else {
+        let _ = writeln!(stderr, "usage: homeworky course attach <id> --job <job-id>");
+        return 2;
+    };
+    let Some(job_id) = args
+        .get(1)
+        .filter(|f| f.as_str() == "--job")
+        .and_then(|_| args.get(2))
+    else {
+        let _ = writeln!(stderr, "usage: homeworky course attach <id> --job <job-id>");
+        return 2;
+    };
+    let layout = match data_dir.job(job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    match attach_course_to_job(data_dir, course_id, &layout) {
+        Ok(att) => {
+            let _ = writeln!(
+                stdout,
+                "Attached class '{}' to job '{}': {} citable docs, {} prior work refs, {} history entries.",
+                att.course_title,
+                job_id,
+                att.citable_sources_added,
+                att.prior_work_referenced,
+                att.history_entries_referenced
+            );
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_course_remember<W: Write, E: Write>(
+    data_dir: &DataDir,
+    store: &CourseStore<'_>,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(course_id) = args.first() else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky course remember <id> --job <job-id>"
+        );
+        return 2;
+    };
+    let Some(job_id) = args
+        .get(1)
+        .filter(|f| f.as_str() == "--job")
+        .and_then(|_| args.get(2))
+    else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky course remember <id> --job <job-id>"
+        );
+        return 2;
+    };
+    let layout = match data_dir.job(job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    match store.record_job_history(course_id, &layout) {
+        Ok(entry) => {
+            let _ = writeln!(
+                stdout,
+                "Remembered '{}' ({}) in class '{course_id}' ({} concepts, {} sources).",
+                entry.title,
+                entry.job_id,
+                entry.key_concepts.len(),
+                entry.source_titles.len()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -2663,6 +3036,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  profile                Manage local profiles (list, show, set, advance)"
+    );
+    let _ = writeln!(
+        out,
+        "  course                 Manage per-class context libraries (list, create, show, add-doc, attach, remember)"
     );
     let _ = writeln!(
         out,
