@@ -15,7 +15,7 @@ use crate::checks::{
     verify_quantity_with_units_and_sig_figs,
 };
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
-use crate::eval::{default_eval_fixtures, run_eval_suite};
+use crate::eval::{default_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::json::JsonValue;
@@ -40,6 +40,7 @@ use crate::sources::{
     AuthorizedTranscript, NemaloCli, ProvidedReading, ResearchRequest, SavedWebSource,
     ingest_saved_web_source, read_source_records, refuse_video_scrape, run_research_stage,
 };
+use crate::student_workflow::{build_concept_notes_from_sources, build_student_workflow_plan};
 
 /// Executes the `homeworky` CLI with the given arguments and I/O streams.
 ///
@@ -104,6 +105,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("plan") => run_plan_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("check") => run_check_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("workflow") => run_workflow_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("run") => run_pipeline_cmd(&data_dir, &rest[1..], false, stdout, stderr),
@@ -1829,6 +1831,7 @@ fn run_eval_cmd<W: Write, E: Write>(
     let mut local_url: Option<String> = None;
     let mut writer_model: Option<String> = None;
     let mut judge_model: Option<String> = None;
+    let mut suite = "quick".to_owned();
     let mut as_json = false;
     let mut report_out: Option<PathBuf> = None;
     let mut idx = 0;
@@ -1839,7 +1842,7 @@ fn run_eval_cmd<W: Write, E: Write>(
                 as_json = true;
                 idx += 1;
             }
-            flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out") => {
+            flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out" | "--suite") => {
                 let Some(val) = args.get(idx + 1) else {
                     let _ = writeln!(stderr, "error: missing value for {flag}");
                     return 2;
@@ -1849,7 +1852,7 @@ fn run_eval_cmd<W: Write, E: Write>(
                     "--writer-model" => writer_model = Some(val.clone()),
                     "--judge-model" => judge_model = Some(val.clone()),
                     "--out" => report_out = Some(PathBuf::from(val)),
-                    _ => {}
+                    _ => suite.clone_from(val),
                 }
                 idx += 2;
             }
@@ -1863,9 +1866,20 @@ fn run_eval_cmd<W: Write, E: Write>(
     let Some(writer_model) = writer_model else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--local-url <url>] [--json] [--out <report.md>]"
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd] [--local-url <url>] [--json] [--out <report.md>]"
         );
         return 2;
+    };
+    let fixtures = match suite.as_str() {
+        "quick" | "default" => default_eval_fixtures(),
+        "k-to-phd" | "full" => k_to_phd_eval_fixtures(),
+        other => {
+            let _ = writeln!(
+                stderr,
+                "error: unknown --suite '{other}' (expected 'quick' or 'k-to-phd')"
+            );
+            return 2;
+        }
     };
     let judge_model = judge_model.unwrap_or_else(|| writer_model.clone());
     let config = match Config::load_or_default(data_dir) {
@@ -1884,7 +1898,6 @@ fn run_eval_cmd<W: Write, E: Write>(
         }
     };
 
-    let fixtures = default_eval_fixtures();
     let eval_dir = data_dir.root().join("eval-run");
     match run_eval_suite(
         &eval_dir,
@@ -1927,6 +1940,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "check" => Some(
             "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--sig-figs <n>]) [--json]",
         ),
+        "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
             "usage: homeworky intake --job <id> --profile <id> (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
         ),
@@ -1944,7 +1958,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "read" => Some("usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"),
         "eval" => Some(
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--local-url <url>] [--json] [--out <report.md>]",
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd] [--local-url <url>] [--json] [--out <report.md>]",
         ),
         "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
         "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),
@@ -2544,10 +2558,97 @@ fn run_check_job<W: Write, E: Write>(
     u8::from(!summary.all_cited_claims_supported)
 }
 
+fn run_workflow_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut job_id: Option<String> = None;
+    let mut write_notes = false;
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--write-notes" => write_notes = true,
+            "--json" => as_json = true,
+            other if !other.starts_with('-') && job_id.is_none() => job_id = Some(other.to_owned()),
+            other => {
+                let _ = writeln!(stderr, "error: unknown flag '{other}'");
+                return 2;
+            }
+        }
+    }
+    let Some(job_id) = job_id else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky workflow <job-id> [--write-notes] [--json]"
+        );
+        return 2;
+    };
+    let layout = match data_dir.job(&job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let reqs = match Requirements::read_from_file(&layout.requirements_path()) {
+        Ok(r) => r,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let bind = match ProfileBind::read_from_job(&layout) {
+        Ok(b) => b,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let raw_prompt = std::fs::read_to_string(layout.framing_brief_path()).unwrap_or_default();
+    let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let plan = build_student_workflow_plan(&reqs, &bind, &raw_prompt, &sources);
+    let notes_path = if write_notes {
+        match build_concept_notes_from_sources(&layout, &reqs, &sources) {
+            Ok(_) => Some(
+                layout
+                    .research_dir()
+                    .join("concept-notes.md")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
+    if as_json {
+        let mut fields = vec![
+            ("job_id".into(), JsonValue::string(&job_id)),
+            ("workflow".into(), plan.to_json()),
+        ];
+        if let Some(p) = notes_path {
+            fields.push(("concept_notes_path".into(), JsonValue::string(p)));
+        }
+        let _ = write!(stdout, "{}", JsonValue::Object(fields).to_pretty_string());
+    } else {
+        let _ = write!(stdout, "{}", plan.format_text());
+        if let Some(p) = notes_path {
+            let _ = writeln!(stdout, "Wrote concept notes: {p}");
+        }
+    }
+    0
+}
+
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | check | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -2578,6 +2679,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  check                  Verify job citations or deterministic math, equations, units, and sig figs"
+    );
+    let _ = writeln!(
+        out,
+        "  workflow               Inspect a job's A+ student workflow plan and distill concept-notes.md"
     );
     let _ = writeln!(
         out,

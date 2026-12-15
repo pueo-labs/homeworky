@@ -79,6 +79,106 @@ pub fn default_eval_fixtures() -> Vec<EvalFixture> {
     ]
 }
 
+/// Returns the comprehensive 2026 Kindergarten-through-`PhD` evaluation suite spanning 10 diverse
+/// assignments across 4 languages (`en-US`, `fr-FR`, `es-ES`, `ja-JP`) and 7 assignment types
+/// (worksheets, multiple choice, math/algebra, science labs, formal proofs, coding/algorithms,
+/// and graduate literature review critique).
+#[must_use]
+pub fn k_to_phd_eval_fixtures() -> Vec<EvalFixture> {
+    vec![
+        EvalFixture {
+            id: "eval-k-en-worksheet",
+            label: "Kindergarten (en-US) - Counting, Letter Mm, and Living/Non-Living Worksheet",
+            level: EducationLevel::Custom("Kindergarten".into()),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/01-kindergarten-counting-and-sorting-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g3-en-mcq-math",
+            label: "Grade 3 (en-US) - Garden Perimeter Word Problem & Honeybee Multiple Choice",
+            level: EducationLevel::Grade(3),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/02-grade3-garden-perimeter-and-honeybees-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g5-en-water-fractions",
+            label: "Grade 5 (en-US) - Water Cycle Fill-in & Fraction Recipe Scaling",
+            level: EducationLevel::Grade(5),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/03-grade5-water-cycle-and-fractions-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g8-en-algebra-punnett",
+            label: "Grade 8 (en-US) - Linear Equations, Punnett Square, and Textual Evidence",
+            level: EducationLevel::Grade(8),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/04-grade8-linear-equations-and-punnett-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g10-en-density-lab",
+            label: "Grade 10 (en-US) - Chemistry Density Lab Report, 2 Sig Figs & MCQ",
+            level: EducationLevel::Custom("10th grade honors".into()),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/05-grade10-density-lab-and-mcq-en.md"),
+        },
+        EvalFixture {
+            id: "eval-term-fr-maths-nsi",
+            label: "Lycee Terminale (fr-FR) - QCM Derivee, Recurrence Proof & Python NSI",
+            level: EducationLevel::Custom("lycee terminale".into()),
+            language: "fr",
+            locale: "fr-FR",
+            culture: "FR",
+            prompt: include_str!("../examples/06-lycee-terminale-maths-nsi-fr.md"),
+        },
+        EvalFixture {
+            id: "eval-bach-es-bolzano-code",
+            label: "2o de Bachillerato (es-ES) - Limit MCQ, Bolzano Proof & Python Palindrome",
+            level: EducationLevel::Custom("2o de Bachillerato".into()),
+            language: "es",
+            locale: "es-ES",
+            culture: "ES",
+            prompt: include_str!("../examples/07-bachillerato-analisis-y-codigo-es.md"),
+        },
+        EvalFixture {
+            id: "eval-koukou2-ja-math-joho",
+            label: "High School Year 2 (ja-JP) - Convexity MCQ, Induction Proof & Joho I Big-O",
+            level: EducationLevel::Custom("\u{9ad8}\u{6821}2\u{5e74}\u{751f}".into()),
+            language: "ja",
+            locale: "ja-JP",
+            culture: "JP",
+            prompt: include_str!("../examples/08-koukou2-suugaku-jouhou-ja.md"),
+        },
+        EvalFixture {
+            id: "eval-ug-en-stem-problemset",
+            label: "Undergraduate (en-US) - Damped Harmonic Oscillator & Merge-Sort Proof/Code",
+            level: EducationLevel::Undergraduate,
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/09-undergrad-stem-oscillator-and-algorithms-en.md"),
+        },
+        EvalFixture {
+            id: "eval-phd-en-lit-review",
+            label: "PhD (en-US) - Carbon-Capture Nanomaterials Critical Literature Review",
+            level: EducationLevel::Phd,
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/10-phd-nanomaterials-lit-review-critique-en.md"),
+        },
+    ]
+}
+
 /// Pairwise verdict after position-debiased AB + BA judging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlindVerdict {

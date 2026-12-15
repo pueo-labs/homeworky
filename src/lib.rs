@@ -29,6 +29,7 @@ pub mod retonr;
 pub mod routes;
 pub mod schema;
 pub mod sources;
+pub mod student_workflow;
 pub mod study_guide;
 
 /// One step of the pipeline, in execution order.
