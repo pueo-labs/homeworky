@@ -25,8 +25,8 @@ use homeworky::planner::read_workspace_ledger;
 use homeworky::profile::ProfileBind;
 use homeworky::retention::{Config, SECS_PER_DAY, now_epoch_secs};
 use homeworky::routes::{
-    BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind, is_safe_model_id,
-    resolve_route_adapter,
+    BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind,
+    extract_openai_message_text, is_safe_model_id, resolve_route_adapter, strip_reasoning_blocks,
 };
 use homeworky::schema::Requirements;
 use homeworky::study_guide::lint_quick_lessons;
@@ -535,10 +535,8 @@ impl MeteredRouteAdapter {
             });
         }
 
-        let text = msg
-            .get_str("content")
-            .ok_or_else(|| RouteError::Protocol("response missing message.content".into()))?
-            .to_owned();
+        let text = extract_openai_message_text(msg)
+            .ok_or_else(|| RouteError::Protocol("response missing message.content".into()))?;
         let prompt_tokens = val.get("usage").and_then(|u| u.get_u64("prompt_tokens"));
         let completion_tokens = val
             .get("usage")
@@ -591,7 +589,7 @@ impl MeteredRouteAdapter {
         let prompt_tokens = val.get("usage").and_then(|u| u.get_u64("input_tokens"));
         let completion_tokens = val.get("usage").and_then(|u| u.get_u64("output_tokens"));
         Ok(ModelReply {
-            text: parts.join("\n"),
+            text: strip_reasoning_blocks(&parts.join("\n")),
             host: self.host.clone(),
             model,
             prompt_tokens,

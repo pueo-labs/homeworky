@@ -307,7 +307,7 @@ pub fn detect_stock_phrasing(text: &str) -> Vec<String> {
 }
 
 /// Deterministically extracts factual sentences containing numbers, years, or direct quotes
-/// alongside any `[S<n>]` citation IDs they reference.
+/// alongside any `[S<n>]` citation IDs they reference, without splitting mid-abbreviation.
 #[must_use]
 pub fn extract_claims_to_verify(text: &str) -> Vec<ClaimCheck> {
     let mut claims = Vec::new();
@@ -316,7 +316,7 @@ pub fn extract_claims_to_verify(text: &str) -> Vec<ClaimCheck> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        for sentence in trimmed.split(". ") {
+        for sentence in split_sentences_preserving_abbrevs(trimmed) {
             let s = sentence.trim();
             if s.len() < 12 {
                 continue;
@@ -332,6 +332,42 @@ pub fn extract_claims_to_verify(text: &str) -> Vec<ClaimCheck> {
         }
     }
     claims
+}
+
+fn split_sentences_preserving_abbrevs(line: &str) -> Vec<&str> {
+    const ABBREVS: &[&str] = &[
+        "u.s.", "u.k.", "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "inc.", "ltd.",
+        "corp.", "st.", "no.", "fig.", "vs.", "e.g.", "i.e.", "al.", "p.", "pp.", "vol.", "ch.",
+    ];
+    let bytes = line.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'.' && bytes[i + 1] == b' ' {
+            let before = &line[start..=i];
+            let last_token = before
+                .split_whitespace()
+                .last()
+                .unwrap_or("")
+                .trim_start_matches(['(', '[', '"', '\''])
+                .to_ascii_lowercase();
+            let is_single_initial = last_token.len() == 2
+                && last_token.ends_with('.')
+                && last_token.as_bytes()[0].is_ascii_alphabetic();
+            if !is_single_initial && !ABBREVS.contains(&last_token.as_str()) {
+                out.push(&line[start..=i]);
+                start = i + 2;
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        out.push(&line[start..]);
+    }
+    out
 }
 
 /// Deterministic polish diff guard: rejects any polished candidate that is empty or
@@ -661,7 +697,13 @@ pub fn run_refine_stage(
     let refined = if reply.text.trim().is_empty() {
         draft
     } else {
-        let candidate = reply.text.trim().to_owned() + "\n";
+        let raw = reply.text.trim();
+        let cleaned = if valid_ids.is_empty() {
+            raw.to_owned()
+        } else {
+            filter_citations_to_known_sources(raw, &valid_ids).0
+        };
+        let candidate = cleaned.trim().to_owned() + "\n";
         write_atomic(&draft_path, candidate.as_bytes())?;
         candidate
     };
@@ -730,7 +772,13 @@ pub fn run_loop_stage(
         let updated = if reply.text.trim().is_empty() {
             draft
         } else {
-            let candidate = reply.text.trim().to_owned() + "\n";
+            let raw = reply.text.trim();
+            let cleaned = if valid_ids.is_empty() {
+                raw.to_owned()
+            } else {
+                filter_citations_to_known_sources(raw, &valid_ids).0
+            };
+            let candidate = cleaned.trim().to_owned() + "\n";
             write_atomic(&draft_path, candidate.as_bytes())?;
             candidate
         };
@@ -782,8 +830,9 @@ pub fn run_qa_stage(
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let length_note = format_qa_length_budget(reqs, count_words(&draft) as u64);
     let qa_sys = format!(
-        "You are a QA reviewer evaluating a draft pitched at {} ({}, {}). Rate plausibility at this level and list concrete critique fixes. Never assign a school grade.",
+        "You are a QA reviewer evaluating a draft pitched at {} ({}, {}). Rate plausibility at this level and list concrete critique fixes. IMPORTANT: [S1], [S2], ... tags are grounded workspace citations stored in sources.jsonl; NEVER ask to replace [S<n>] tags with invented author-year citations or fabricated studies. {length_note}Never assign a school grade.",
         profile.effective_level().as_canonical(),
         profile.language,
         profile.locale
@@ -806,14 +855,16 @@ pub fn run_qa_stage(
 
     // Optional single bounded fix pass if critique highlights concrete issues.
     if apply_fix && critique_reply.text.to_ascii_lowercase().contains("fix:") {
-        let fix_sys = "Apply the listed QA critique fixes to the draft while preserving all valid [S<n>] citations, numbers, and quotes. Return ONLY the revised draft with no preamble or explanation.";
+        let fix_sys = format!(
+            "Apply the listed QA critique fixes to the draft. CRITICAL: preserve all valid [S<n>] citations from the draft; NEVER delete [S<n>] tags or invent new author-year citations or studies not in the draft. {length_note}Return ONLY the revised draft with no preamble or explanation."
+        );
         let fix_user = format!("Critique:\n{}\n\nDraft:\n{draft}", critique_reply.text);
         let fixed = invoke_stage(
             layout,
             "qa",
             judge,
             judge_model,
-            fix_sys,
+            &fix_sys,
             &fix_user,
             0.2,
             1600,
@@ -822,7 +873,7 @@ pub fn run_qa_stage(
         if !candidate_raw.is_empty() {
             let (filtered, _, _) = filter_citations_to_known_sources(candidate_raw, &valid_ids);
             let candidate = filtered.trim().to_owned() + "\n";
-            if !candidate.trim().is_empty() {
+            if should_accept_qa_fix(&draft, &candidate, reqs, &valid_ids) {
                 draft = candidate;
                 write_atomic(&draft_path, draft.as_bytes())?;
             }
@@ -913,10 +964,21 @@ fn build_deterministic_qa_report(
 
     let stock_phrasing_hits = detect_stock_phrasing(draft);
     let claims_to_verify = extract_claims_to_verify(draft);
-    let rubric_assessments = evaluate_rubric_criteria(draft, reqs, &unresolved_citations);
-
     let header_fields_ok = !reqs.format_rules.header_required
         || (!profile.display_name.is_empty() && !profile.resolved_date.is_empty());
+    let valid_cited_count = valid_ids
+        .iter()
+        .filter(|id| cited_set.contains(*id))
+        .count();
+    let rubric_assessments = evaluate_rubric_criteria(
+        draft,
+        reqs,
+        valid_cited_count,
+        &unresolved_citations,
+        &missing_headings,
+        &stock_phrasing_hits,
+        header_fields_ok,
+    );
 
     let has_unsourced_markers =
         draft.contains("[unsourced]") || draft.contains("[citation-unverified]");
@@ -945,18 +1007,185 @@ fn build_deterministic_qa_report(
     }
 }
 
+/// Deterministic QA fixer acceptance gate: rejects any QA fix candidate that is empty,
+/// strips all grounded `[S<n>]` citations present in the pre-fix draft, or worsens
+/// compliance with the assignment's maximum word budget.
+#[must_use]
+pub fn should_accept_qa_fix<S: std::hash::BuildHasher>(
+    before: &str,
+    after: &str,
+    reqs: &Requirements,
+    valid_ids: &HashSet<String, S>,
+) -> bool {
+    if after.trim().is_empty() {
+        return false;
+    }
+    let before_valid: usize = extract_cited_source_ids(before)
+        .into_iter()
+        .filter(|id| valid_ids.contains(id))
+        .count();
+    let after_valid: usize = extract_cited_source_ids(after)
+        .into_iter()
+        .filter(|id| valid_ids.contains(id))
+        .count();
+    if before_valid > 0 && after_valid == 0 {
+        return false;
+    }
+    let (min_w, max_w) = crate::drafting::target_word_budget(reqs);
+    let before_w = count_words(before) as u64;
+    let after_w = count_words(after) as u64;
+    if let Some(max_words) = max_w {
+        if before_w <= max_words && after_w > max_words + (max_words / 10).max(20) {
+            return false;
+        }
+        if before_w > max_words && after_w > before_w {
+            return false;
+        }
+    }
+    if let Some(min_words) = min_w {
+        let floor = min_words.saturating_sub((min_words / 10).max(20));
+        if before_w >= min_words && after_w < floor {
+            return false;
+        }
+        if before_w < min_words && after_w < before_w {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_structural_rubric_criterion(lower_combined: &str) -> bool {
+    const STRUCTURAL_TERMS: &[&str] = &[
+        "organization",
+        "clarity",
+        "structure",
+        "coherence",
+        "flow",
+        "format",
+        "formatting",
+        "grammar",
+        "mechanics",
+        "presentation",
+    ];
+    STRUCTURAL_TERMS
+        .iter()
+        .any(|term| lower_combined.contains(term))
+}
+
+fn is_evidence_rubric_criterion(lower_combined: &str) -> bool {
+    const EVIDENCE_TERMS: &[&str] = &[
+        "evidence",
+        "citation",
+        "citations",
+        "source",
+        "sources",
+        "research",
+        "accuracy",
+    ];
+    EVIDENCE_TERMS
+        .iter()
+        .any(|term| lower_combined.contains(term))
+}
+
+fn evaluate_structural_criterion(
+    criterion: &crate::schema::RubricCriterion,
+    heading_count: usize,
+    paragraph_count: usize,
+    missing_headings: &[String],
+    stock_phrasing_hits: &[String],
+    header_fields_ok: bool,
+) -> RubricAssessment {
+    let structured = heading_count >= 2 || paragraph_count >= 3;
+    let rating = if structured
+        && missing_headings.is_empty()
+        && stock_phrasing_hits.is_empty()
+        && header_fields_ok
+    {
+        RubricRating::Met
+    } else if structured {
+        RubricRating::Partly
+    } else {
+        RubricRating::NotMet
+    };
+    let evidence = format!(
+        "{heading_count} heading(s) across {paragraph_count} paragraph(s); {} stock phrase(s); header_fields_ok={header_fields_ok}",
+        stock_phrasing_hits.len()
+    );
+    RubricAssessment {
+        criterion_id: criterion.id.clone(),
+        criterion_name: criterion.name.clone(),
+        rating,
+        evidence,
+        critique: if rating == RubricRating::Met {
+            None
+        } else {
+            Some(format!(
+                "Strengthen structure and clarity for rubric criterion '{}'.",
+                criterion.name
+            ))
+        },
+    }
+}
+
+fn evaluate_evidence_criterion(
+    criterion: &crate::schema::RubricCriterion,
+    paragraphs: &[&str],
+    first_excerpt: &str,
+    valid_cited_count: usize,
+    unresolved_citations: &[String],
+) -> RubricAssessment {
+    let best_cited = paragraphs
+        .iter()
+        .max_by_key(|p| extract_cited_source_ids(p).len())
+        .copied()
+        .unwrap_or(first_excerpt)
+        .to_owned();
+    let rating = if valid_cited_count > 0 && unresolved_citations.is_empty() {
+        RubricRating::Met
+    } else if valid_cited_count > 0 {
+        RubricRating::Partly
+    } else {
+        RubricRating::NotMet
+    };
+    let evidence = if valid_cited_count > 0 {
+        format!("{valid_cited_count} grounded source(s) cited; excerpt: {best_cited}")
+    } else {
+        best_cited
+    };
+    RubricAssessment {
+        criterion_id: criterion.id.clone(),
+        criterion_name: criterion.name.clone(),
+        rating,
+        evidence,
+        critique: if rating == RubricRating::Met {
+            None
+        } else {
+            Some(format!(
+                "Cite grounded `[S<n>]` workspace sources for rubric criterion '{}'.",
+                criterion.name
+            ))
+        },
+    }
+}
+
 fn evaluate_rubric_criteria(
     draft: &str,
     reqs: &Requirements,
+    valid_cited_count: usize,
     unresolved_citations: &[String],
+    missing_headings: &[String],
+    stock_phrasing_hits: &[String],
+    header_fields_ok: bool,
 ) -> Vec<RubricAssessment> {
-    let lower_draft = draft.to_ascii_lowercase();
-    let first_excerpt = draft
+    let paragraphs: Vec<&str> = draft
         .lines()
-        .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---"))
+        .collect();
+    let heading_count = extract_headings(draft).len();
+    let first_excerpt = paragraphs.first().copied().unwrap_or("").to_owned();
+    let lower_draft = draft.to_ascii_lowercase();
+
     reqs.rubric
         .iter()
         .map(|criterion| {
@@ -965,12 +1194,43 @@ fn evaluate_rubric_criteria(
                 "by", "at",
             ];
             let combined = format!("{} {}", criterion.name, criterion.description);
+            let lower_combined = combined.to_ascii_lowercase();
+
+            if is_structural_rubric_criterion(&lower_combined) {
+                return evaluate_structural_criterion(
+                    criterion,
+                    heading_count,
+                    paragraphs.len(),
+                    missing_headings,
+                    stock_phrasing_hits,
+                    header_fields_ok,
+                );
+            }
+            if is_evidence_rubric_criterion(&lower_combined) {
+                return evaluate_evidence_criterion(
+                    criterion,
+                    &paragraphs,
+                    &first_excerpt,
+                    valid_cited_count,
+                    unresolved_citations,
+                );
+            }
+
             let kw: Vec<String> = combined
                 .split(|c: char| !c.is_alphanumeric())
                 .map(str::to_ascii_lowercase)
                 .filter(|w| w.len() >= 2 && !RUBRIC_STOP.contains(&w.as_str()))
                 .collect();
             let hit = kw.iter().any(|w| lower_draft.contains(w.as_str()));
+            let best_para = paragraphs
+                .iter()
+                .max_by_key(|p| {
+                    let lp = p.to_ascii_lowercase();
+                    kw.iter().filter(|w| lp.contains(w.as_str())).count()
+                })
+                .copied()
+                .unwrap_or(&first_excerpt)
+                .to_owned();
             let rating = if hit && unresolved_citations.is_empty() {
                 RubricRating::Met
             } else if hit {
@@ -982,7 +1242,7 @@ fn evaluate_rubric_criteria(
                 criterion_id: criterion.id.clone(),
                 criterion_name: criterion.name.clone(),
                 rating,
-                evidence: first_excerpt.clone(),
+                evidence: best_para,
                 critique: if rating == RubricRating::Met {
                     None
                 } else {

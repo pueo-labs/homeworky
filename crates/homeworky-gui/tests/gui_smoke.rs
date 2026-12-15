@@ -362,3 +362,36 @@ fn gui_route_settings_and_opt_in_roundtrip() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn desktop_packaging_manifest_and_cross_platform_assets_are_valid_and_in_sync() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let packager = fs::read_to_string(manifest_dir.join("Packager.toml")).expect("Packager.toml");
+    let expected_ver = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(
+        packager.contains(&expected_ver),
+        "Packager.toml version must stay in sync with Cargo.toml ({expected_ver})"
+    );
+    assert!(packager.contains("assets/icon.ico"));
+    assert!(packager.contains("assets/icon.png"));
+    assert!(packager.contains("assets/homeworky.desktop"));
+
+    let ico = fs::read(manifest_dir.join("assets/icon.ico")).expect("icon.ico");
+    assert!(ico.len() > 100 && &ico[..4] == b"\x00\x00\x01\x00");
+    let frame_count = u16::from_le_bytes([ico[4], ico[5]]);
+    assert!(
+        frame_count >= 4,
+        "icon.ico must contain multi-resolution frames, found {frame_count}"
+    );
+
+    let png = fs::read(manifest_dir.join("assets/icon.png")).expect("icon.png");
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let svg = fs::read_to_string(manifest_dir.join("assets/icon.svg")).expect("icon.svg");
+    assert!(svg.contains("<svg"));
+
+    let desktop =
+        fs::read_to_string(manifest_dir.join("assets/homeworky.desktop")).expect("desktop");
+    assert!(desktop.contains("[Desktop Entry]"));
+    assert!(desktop.contains("Exec=homeworky-gui"));
+}

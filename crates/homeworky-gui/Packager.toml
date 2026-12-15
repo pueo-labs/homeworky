@@ -23,7 +23,7 @@ Local-first, zero telemetry, pure native Rust and Slint with no Electron or webv
 authors = ["pueo-labs"]
 license = "Apache-2.0"
 out-dir = "../../target/packages"
-icons = ["assets/icon.png"]
+icons = ["assets/icon.ico", "assets/icon.png"]
 category = "Education"
 
 [[binaries]]

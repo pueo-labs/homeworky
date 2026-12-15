@@ -65,7 +65,7 @@ The MCP server (`crates/homeworky-mcp`) intentionally refuses or omits authority
 Pure native desktop packaging assets live under `crates/homeworky-gui/`:
 
 - [`crates/homeworky-gui/Packager.toml`](../crates/homeworky-gui/Packager.toml): `cargo-packager` manifest for Windows (`.msi` / NSIS `.exe`), macOS (`.app` / `.dmg`), and Linux (`.AppImage` / `.deb`).
-- [`crates/homeworky-gui/assets/icon.svg`](../crates/homeworky-gui/assets/icon.svg) and [`crates/homeworky-gui/assets/icon.png`](../crates/homeworky-gui/assets/icon.png): native vector and 256x256 raster application icon.
+- [`crates/homeworky-gui/assets/icon.svg`](../crates/homeworky-gui/assets/icon.svg), [`crates/homeworky-gui/assets/icon.png`](../crates/homeworky-gui/assets/icon.png), and [`crates/homeworky-gui/assets/icon.ico`](../crates/homeworky-gui/assets/icon.ico): native vector, 256x256 raster, and 5-frame multi-resolution Windows `.ico` icons (verified in `gui_smoke.rs`).
 - [`crates/homeworky-gui/assets/homeworky.desktop`](../crates/homeworky-gui/assets/homeworky.desktop): FreeDesktop launcher entry for Linux distributions.
 
 Installer artifact generation, code signing/notarization, and cross-OS interactive assistive-technology passes are tracked in Wave 15 ([ROADMAP.md](../ROADMAP.md)).

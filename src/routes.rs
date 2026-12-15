@@ -808,6 +808,53 @@ impl RouteAdapter for LocalOpenAiAdapter {
     }
 }
 
+/// Strips closed reasoning blocks (`<think>...</think>` or `<thought>...</thought>`,
+/// case-insensitively) emitted by thinking-capable local or hosted models while leaving
+/// normal prose untouched.
+#[must_use]
+pub fn strip_reasoning_blocks(raw: &str) -> String {
+    let mut current = raw.to_owned();
+    for (open, close) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
+        loop {
+            let lower = current.to_ascii_lowercase();
+            let Some(start) = lower.find(open) else {
+                break;
+            };
+            let search_from = start + open.len();
+            let Some(rel_end) = lower[search_from..].find(close) else {
+                break;
+            };
+            let end = search_from + rel_end + close.len();
+            current.replace_range(start..end, "");
+        }
+    }
+    current.trim().to_owned()
+}
+
+/// Extracts assistant text from an `OpenAI` `message` object, supporting both plain string
+/// `content` and array-of-text-parts (`[{"type":"text","text":"..."}]`) while stripping
+/// closed reasoning blocks.
+#[must_use]
+pub fn extract_openai_message_text(message: &JsonValue) -> Option<String> {
+    if let Some(s) = message.get_str("content") {
+        return Some(strip_reasoning_blocks(s));
+    }
+    let arr = message.get_array("content")?;
+    let mut parts = Vec::new();
+    for item in arr {
+        if item.get_str("type").is_none_or(|t| t == "text")
+            && let Some(t) = item.get_str("text")
+        {
+            parts.push(t);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(strip_reasoning_blocks(&parts.join("\n")))
+    }
+}
+
 /// Parses an OpenAI-compatible `/v1/chat/completions` JSON response, surfacing refusal fields
 /// or content-filter blocks as [`RouteError::Refusal`].
 ///
@@ -848,10 +895,8 @@ pub fn parse_openai_chat_completion(
         });
     }
 
-    let text = message
-        .get_str("content")
-        .ok_or_else(|| RouteError::Protocol("missing choices[0].message.content".into()))?
-        .to_owned();
+    let text = extract_openai_message_text(message)
+        .ok_or_else(|| RouteError::Protocol("missing choices[0].message.content".into()))?;
 
     let usage = val.get("usage");
     let prompt_tokens = usage.and_then(|u| u.get_u64("prompt_tokens"));

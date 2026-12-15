@@ -269,12 +269,24 @@ fn write_compose_deliverable(
         crate::profile::sanitize_header_field(&profile.resolved_date)
     );
     let _ = writeln!(out);
-    let trimmed_body = body.trim();
+    let cleaned_lines: Vec<&str> = body
+        .trim()
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix('#') {
+                let heading = rest.trim_start_matches('#').trim();
+                return !crate::drafting::is_header_slot_section(heading);
+            }
+            true
+        })
+        .collect();
+    let trimmed_body = cleaned_lines.join("\n").trim().to_owned();
     if !trimmed_body.starts_with("# ") {
         let _ = writeln!(out, "# {}", reqs.title);
         let _ = writeln!(out);
     }
-    out.push_str(trimmed_body);
+    out.push_str(&trimmed_body);
     let _ = writeln!(out);
     let _ = writeln!(out);
     let _ = writeln!(out, "---");
@@ -505,7 +517,7 @@ fn build_handoff_md(
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Open questions and review work");
-    write_handoff_review_items(&mut out, layout, reqs, qa_report);
+    write_handoff_review_items(&mut out, layout, reqs, qa_report, sources.len());
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Voice pass");
@@ -518,6 +530,7 @@ fn write_handoff_review_items(
     layout: &JobLayout,
     reqs: &Requirements,
     qa_report: Option<&QaReport>,
+    total_sources: usize,
 ) {
     use std::fmt::Write as _;
 
@@ -535,7 +548,7 @@ fn write_handoff_review_items(
         );
     }
     if let Some(qa) = qa_report {
-        review_items += write_handoff_qa_review_items(out, layout, qa);
+        review_items += write_handoff_qa_review_items(out, layout, qa, total_sources);
     } else {
         review_items += 1;
         let _ = writeln!(
@@ -552,7 +565,12 @@ fn write_handoff_review_items(
     }
 }
 
-fn write_handoff_qa_review_items(out: &mut String, layout: &JobLayout, qa: &QaReport) -> usize {
+fn write_handoff_qa_review_items(
+    out: &mut String,
+    layout: &JobLayout,
+    qa: &QaReport,
+    total_sources: usize,
+) -> usize {
     use std::fmt::Write as _;
 
     let mut count = 0usize;
@@ -594,6 +612,16 @@ fn write_handoff_qa_review_items(out: &mut String, layout: &JobLayout, qa: &QaRe
             out,
             "- Editorial wording check flagged stock phrasing to tighten: {}.",
             qa.stock_phrasing_hits.join(", ")
+        );
+    }
+    if !qa.unused_sources.is_empty()
+        && qa.unused_sources.len() >= total_sources
+        && total_sources > 0
+    {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- None of the {total_sources} stored source record(s) in `sources.jsonl` are cited in the draft yet; add `[S<n>]` citations where evidence applies."
         );
     }
     if !qa.claims_to_verify.is_empty() {
@@ -683,9 +711,10 @@ fn write_handoff_coverage(
                     layout.job_id()
                 );
             } else {
+                let cited_count = sources.len().saturating_sub(qa.unused_sources.len());
                 let _ = writeln!(
                     out,
-                    "- Source support: {} stored source record(s) in `sources.jsonl` with 0 unresolved citation tags in QA (still verify every cited claim for accuracy).",
+                    "- Source support: {cited_count} of {} stored source record(s) cited in draft with 0 unresolved citation tags in QA (still verify every cited claim for accuracy).",
                     sources.len()
                 );
             }

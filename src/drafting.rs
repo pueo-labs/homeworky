@@ -585,12 +585,22 @@ pub fn run_build_stage(
         ));
     }
     let outline_md = fs::read_to_string(layout.outline_path())?;
-    let sections = parse_outline_sections(&outline_md);
-    if sections.is_empty() {
+    let all_sections = parse_outline_sections(&outline_md);
+    if all_sections.is_empty() {
         return Err(DraftError::InvalidInput(
             "outline.md contains no `## ` sections",
         ));
     }
+    let filtered_sections: Vec<OutlineSection> = all_sections
+        .iter()
+        .filter(|s| !is_header_slot_section(&s.title))
+        .cloned()
+        .collect();
+    let sections = if filtered_sections.is_empty() {
+        all_sections
+    } else {
+        filtered_sections
+    };
 
     let sources = read_source_records(&layout.sources_path())?;
     let valid_source_ids: HashSet<String> = sources.iter().map(|s| s.id.clone()).collect();
@@ -676,6 +686,25 @@ pub fn run_build_stage(
         provenance,
         word_count: count_words(&assembled),
     })
+}
+
+/// Returns `true` when an outline heading represents a paper header metadata slot
+/// (for example `Name: [Your Name]`, `Date: [Date]`, `Student Header`) that Stage 9
+/// populates deterministically from the bound profile rather than drafting as essay prose.
+#[must_use]
+pub fn is_header_slot_section(title: &str) -> bool {
+    let clean = clean_display_heading(title).to_ascii_lowercase();
+    let trimmed = clean.trim();
+    matches!(
+        trimmed,
+        "header" | "student header" | "paper header" | "title header" | "header block"
+    ) || trimmed.starts_with("name:")
+        || trimmed.starts_with("date:")
+        || trimmed.starts_with("course:")
+        || trimmed.starts_with("instructor:")
+        || trimmed.starts_with("student name")
+        || trimmed.contains("[your name]")
+        || trimmed.contains("[date]")
 }
 
 /// Strips internal outline task tags like `[T1]` from a rendered section heading.
