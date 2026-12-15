@@ -2,6 +2,26 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [Unreleased]
+
+Waves 11 through 16: correctness hardening, rich personal profiles, modern native Desktop Studio, cross-surface qualification pilot, pure-Rust document engine, isolated HTTPS/TLS metered routes, and daily-driver polish.
+
+### Added
+
+- **Pure-Rust document engine (`crates/homeworky-docs`, `unsafe_code = "forbid"`)**: bounded ZIP/XML/PDF safety guards, `.docx` text + rubric-table extraction, `<w:sdt>`/legacy form-field fill-in, pure-Rust Markdown-to-`.docx` export (zero `pandoc` needed), `.odt` extraction and ODF-compliant fill-in (preserving uncompressed `mimetype` at entry 0), `.pdf` text/`AcroForm` extraction with honest `ScannedOrImageOnly` classification, and an opt-in local `tesseract` CLI OCR bridge.
+- **Isolated HTTPS/TLS metered route crate (`crates/homeworky-routes`, `unsafe_code = "forbid"`)**: direct `ureq 3.6` + `rustls` execution for explicitly opted-in metered routes (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`) enforcing positive per-run and per-week USD spend caps, known integer-cent pricing, `max_redirects(0)`, scrubbed env-only keys, zero silent fallback, and `lint_quick_lessons`-guarded study-guide tutor enrichment.
+- **Modern native Desktop Studio (`crates/homeworky-gui`, Slint 1.19.1)**: restrained neutral Light/Dark defaults alongside Phosphor Green and Amber CRT themes, structured Markdown rendering (`StyledText`, paper headers, tables, inline `<details>` disclosures), OS-wide drag-and-drop plus native OS `Browse Files...` dialog (`rfd` with pure-Rust `xdg-portal` on Linux), live 9-stage background drafting progress, Personal Profile & Style Studio, one-click pure-Rust `Export .docx`, in-app local endpoint and USD spend-cap settings with policy-gated opt-in route toggles, embedded native window icon, and cross-platform packaging assets (`Packager.toml`, icons, `.desktop`).
+- **Rich personal profiles and live CLI routes (`src/profile.rs`, `src/routes.rs`, `src/deliver.rs`)**: optional `about_me`, `style_guide` (explicit assignment rules always win), and `writing_preferences`; opt-in CLI harness resolution (`codex`, `claude`, `gemini`, `grok`); `--nemalo-root`/`--nemalo-query`; `run_full_pipeline_with_progress`; and optional persisted `ui_theme` and `fun_tone` preferences in `config.json`.
+- **Cross-surface qualification pilot and support matrix (`docs/support-matrix.md`, `tests/wave14_qualification_pilot.rs`)**: verified start -> clearly labeled draft -> QA/source inspection -> terminal refusal (`auto_rerouted: false`) -> resume recovery across CLI, Desktop, TUI, and MCP `2026-07-28`.
+
+### Fixed and Hardened
+
+- **Retention identity and locking (`src/retention.rs`, issue #10)**: `prune_apply` verifies `meta.json` identity against directory names, coordinates `pin`/`refresh`/`prune` under per-job locks, and rechecks eligibility inside the lock before deletion.
+- **Intake rubric precedence and conflict detection (`src/intake.rs`, issue #11)**: separated `--example` prior samples from governing assignment instructions and surfaced order-independent contradictions as explicit open gaps.
+- **Evidence-grounded handoff (`src/deliver.rs`, issue #12)**: `handoff.md` reports observed QA status, unresolved citations, checked rubric criteria without grade claims, and worksheet vs essay mode honestly.
+- **Exact rational numeric quiz grading (`src/quiz.rs`, issue #14)**: typed `NumericAnswerContract` + checked `i128` `ExactRational` oracle rejecting multi-value contradictions and abstaining cleanly (`AnswerGrade::NeedsReview`) on ambiguity or mixed locale separators.
+- **Dependabot & repository ruleset hygiene (issue #7)**: removed invalid `cooldown` on `rust-toolchain`, aligned dependency auto-merge workflow with security updates, and activated required `fmt, clippy, test` checks on `main`.
+
 ## [0.1.2] - 2026-12-08
 
 Round 4 security hardening, crash-resume savings, and CLI/TUI quality-of-life release.

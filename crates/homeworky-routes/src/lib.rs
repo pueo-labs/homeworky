@@ -599,22 +599,23 @@ impl MeteredRouteAdapter {
             finish_reason: stop_reason,
         })
     }
-}
-
-impl RouteAdapter for MeteredRouteAdapter {
-    fn id(&self) -> &str {
-        self.provider.route_id()
-    }
-
-    fn kind(&self) -> RouteKind {
-        self.provider.route_kind()
-    }
-
-    fn billing(&self) -> BillingPool {
-        BillingPool::Metered
-    }
-
-    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+    /// Executes a metered call using `env_lookup` to read the provider's API key variable.
+    ///
+    /// Keeping key retrieval injectable allows deterministic offline loopback tests without
+    /// mutating process-wide environment variables or storing secrets on the adapter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RouteError`] on invalid model ID, exceeded spend caps, missing API key,
+    /// transport/protocol failures, rate limits (`429`), or terminal vendor policy refusals.
+    pub fn call_with_env_lookup<F>(
+        &self,
+        req: &ModelRequest,
+        env_lookup: F,
+    ) -> Result<ModelReply, RouteError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         if !is_safe_model_id(&req.model) {
             return Err(RouteError::Protocol(format!(
                 "invalid model identifier '{}'",
@@ -624,8 +625,7 @@ impl RouteAdapter for MeteredRouteAdapter {
         let est_cents = self.check_spend_caps(req)?;
 
         let env_var = self.provider.env_var();
-        let secret = env::var(env_var)
-            .ok()
+        let secret = env_lookup(env_var)
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
@@ -687,6 +687,24 @@ impl RouteAdapter for MeteredRouteAdapter {
             .fetch_add(actual_cents, Ordering::AcqRel);
 
         Ok(reply)
+    }
+}
+
+impl RouteAdapter for MeteredRouteAdapter {
+    fn id(&self) -> &str {
+        self.provider.route_id()
+    }
+
+    fn kind(&self) -> RouteKind {
+        self.provider.route_kind()
+    }
+
+    fn billing(&self) -> BillingPool {
+        BillingPool::Metered
+    }
+
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        self.call_with_env_lookup(req, |k| env::var(k).ok())
     }
 }
 

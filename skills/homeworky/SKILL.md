@@ -11,16 +11,17 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
 
 ## Workflow
 
-1. Check or create a local profile (`name`, `level`, `language`, `locale`, `culture`, optional `course`):
+1. Check or create a local profile (`name`, `level`, `language`, `locale`, `culture`, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):
    - `homeworky profile list`
-   - `homeworky profile set <id> --name "<Name>" --level <grade-10|undergraduate|...> --locale <en-US>`
+   - `homeworky profile set <id> --name "<Name>" --level <grade-10|undergraduate|...> --locale <en-US> [--style-guide APA] [--writing-prefs "<prefs>"] [--about "<bio>"]`
 2. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`
-3. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only):
-   - `homeworky intake --job <job-id> --profile <id> --file <prompt.txt>`
+3. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`):
+   - `homeworky intake --job <job-id> --profile <id> --file <prompt.txt> [--example <prior.txt>]`
    - Answer open questions via `homeworky answer <job-id> --id Q1 --value "<answer>"`
-4. Preview the quota plan (dry-run, zero calls):
+4. Preview the quota plan (dry-run, zero calls) or check job status:
    - `homeworky plan --job <job-id> --write`
+   - `homeworky status [<job-id>] [--json]`
 5. Run or resume Stages 2 through 9 (writes finished deliverable to `output/<job-id>/` first, then `study-guide.md` with Quick lessons and `handoff.md`):
    - `homeworky run <job-id> --model <model> [--local-url http://127.0.0.1:11434] [--judge-model <other-family-model>]`
    - `homeworky resume <job-id> --model <model>`

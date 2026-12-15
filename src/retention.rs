@@ -49,6 +49,10 @@ pub struct Config {
     pub paid_cap_per_run_cents: Option<u64>,
     /// User-set spend cap per week for metered routes, in US cents.
     pub paid_cap_per_week_cents: Option<u64>,
+    /// Optional saved UI theme (`light`, `dark`, `green`, `amber`).
+    pub ui_theme: Option<String>,
+    /// Optional saved Quiz Me fun tone (`plain`, `chill`, `hype`, `unhinged`).
+    pub fun_tone: Option<String>,
 }
 
 impl Default for Config {
@@ -61,6 +65,8 @@ impl Default for Config {
             enabled_routes: Vec::new(),
             paid_cap_per_run_cents: None,
             paid_cap_per_week_cents: None,
+            ui_theme: None,
+            fun_tone: None,
         }
     }
 }
@@ -84,6 +90,14 @@ impl Config {
         let week_cap = self
             .paid_cap_per_week_cents
             .map_or(JsonValue::Null, JsonValue::u64);
+        let ui_theme = self
+            .ui_theme
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
+        let fun_tone = self
+            .fun_tone
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("retention_days".into(), JsonValue::u64(self.retention_days)),
@@ -95,6 +109,8 @@ impl Config {
             ),
             ("paid_cap_per_run_cents".into(), run_cap),
             ("paid_cap_per_week_cents".into(), week_cap),
+            ("ui_theme".into(), ui_theme),
+            ("fun_tone".into(), fun_tone),
             (
                 "never_auto_delete".into(),
                 JsonValue::Array(
@@ -158,6 +174,16 @@ impl Config {
                 RetentionError::InvalidMetadata("invalid paid_cap_per_week_cents"),
             )?),
         };
+        let ui_theme = match val.get("ui_theme") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid ui_theme")),
+        };
+        let fun_tone = match val.get("fun_tone") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid fun_tone")),
+        };
         Ok(Self {
             schema_version: version,
             retention_days,
@@ -166,6 +192,8 @@ impl Config {
             enabled_routes,
             paid_cap_per_run_cents,
             paid_cap_per_week_cents,
+            ui_theme,
+            fun_tone,
         })
     }
 
@@ -1035,5 +1063,21 @@ mod tests {
         assert!(text.contains("never_auto_delete"));
         let decoded = Config::from_json_str(&text).expect("decode config");
         assert_eq!(decoded, cfg);
+
+        let custom = Config {
+            ui_theme: Some("amber".into()),
+            fun_tone: Some("hype".into()),
+            ..Config::default()
+        };
+        let encoded = custom.to_json().to_pretty_string();
+        let back = Config::from_json_str(&encoded).expect("decode custom");
+        assert_eq!(back.ui_theme.as_deref(), Some("amber"));
+        assert_eq!(back.fun_tone.as_deref(), Some("hype"));
+
+        // Older config.json files without ui_theme/fun_tone decode cleanly.
+        let legacy = r#"{"schema_version":1,"retention_days":180,"enabled_routes":[]}"#;
+        let dec_legacy = Config::from_json_str(legacy).expect("decode legacy");
+        assert_eq!(dec_legacy.ui_theme, None);
+        assert_eq!(dec_legacy.fun_tone, None);
     }
 }
