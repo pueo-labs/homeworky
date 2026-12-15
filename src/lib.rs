@@ -5,7 +5,9 @@
 
 use std::fmt;
 
+pub mod adaptive;
 pub mod authority;
+pub mod checks;
 pub mod cli;
 pub mod deliver;
 pub mod drafting;

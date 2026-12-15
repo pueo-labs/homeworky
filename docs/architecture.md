@@ -245,6 +245,15 @@ Deterministic checks first, model judgment second.
 
 Failures create gap items for stages 4 or 6 and are capped by the plan.
 
+## Adaptive next-step checks and digest-verified resume
+
+Durable job folders and stage artifacts remain the source of truth, without forcing every short question or targeted revision through every stage by rote (`src/adaptive.rs`, `src/checks.rs`):
+
+- **Input-digest-verified reuse:** Each run records `stage-digests.json` (SHA-256 digests of the normalized brief, allowed sources, bound profile, format/task rules, and rubric). On resume, updating only the rubric invalidates QA and delivery while reusing research, outline, and unaffected draft sections with zero duplicate early-stage route calls.
+- **Next-step selection:** `choose_next_adaptive_action` picks direct answers for short worksheets, targeted allowed-source passage reads when evidence is missing, single-section repair preserving sound sections verbatim, one focused clarification only when an ambiguity materially changes the answer, subject-appropriate checks, or a clean stop, logging the decision rationale and input digest in `adaptive-decisions.jsonl` (never private reasoning).
+- **Subject checks:** Independent pure-Rust checks cover exact rational arithmetic, equation substitution with domain restrictions, units and significant figures, missing table rows, proof assumption/step inspection (flagging missing hypotheses or example-only claims as `[unverified: ...]`), and ALCE passage-level citation support.
+- **Stop statuses and partial progress:** Provider refusals, unstructured or mid-stream declines, missing material, material ambiguities, unavailable routes, and partial answers are tracked separately. Mid-stream declines are never treated as verified answers, and independently answerable parts continue inside existing permissions with no silent rerouting.
+
 ## Voice, formatted output, and the retonr handoff (stage 9)
 
 Two wording paths, chosen by the user, then a write to `output/`.

@@ -896,6 +896,7 @@ fn run_early_stages<F>(
     reqs: &Requirements,
     profile: &ProfileBind,
     options: &PipelineRunOptions<'_>,
+    reuse_plan: Option<&crate::adaptive::StageReusePlan>,
     progress: &mut F,
 ) -> Result<Vec<&'static str>, DraftError>
 where
@@ -904,13 +905,17 @@ where
     let mut skipped = Vec::new();
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
+    let allow_research = reuse_plan.is_none_or(crate::adaptive::StageReusePlan::reuse_research);
+    let allow_outline = reuse_plan.is_none_or(crate::adaptive::StageReusePlan::reuse_outline);
+    let allow_build =
+        reuse_plan.is_none_or(crate::adaptive::StageReusePlan::reuse_unaffected_sections);
 
     progress(StageProgress {
         stage_number: 2,
         stage_name: "research",
         detail: "Gathering sources and research notes".into(),
     });
-    if options.resume && file_non_empty(&layout.sources_path()) {
+    if options.resume && allow_research && file_non_empty(&layout.sources_path()) {
         skipped.push("research");
     } else if let Err(err) = run_research_stage(
         layout,
@@ -934,6 +939,7 @@ where
         detail: "Planning structure from multiple perspectives".into(),
     });
     if options.resume
+        && allow_outline
         && file_non_empty(&layout.outline_path())
         && file_non_empty(&layout.outline_check_path())
     {
@@ -950,7 +956,7 @@ where
         detail: "Drafting sections pitched to profile".into(),
     });
     let full_draft_path = layout.draft_dir().join("full-draft.md");
-    if options.resume && file_non_empty(&full_draft_path) {
+    if options.resume && allow_build && file_non_empty(&full_draft_path) {
         skipped.push("build");
     } else {
         let writers: Vec<WriterRoute<'_>> = (1..=options.versions.max(1))
@@ -989,20 +995,18 @@ pub fn run_full_pipeline(
     run_full_pipeline_with_progress(data_dir, layout, options, |_| {})
 }
 
-/// Runs Stages 2..=9 end-to-end while emitting [`StageProgress`] updates before each stage.
-///
-/// # Errors
-///
-/// Returns [`DraftError`] on refusal, route error, or I/O error.
-pub fn run_full_pipeline_with_progress<F>(
+fn prepare_pipeline_run(
     data_dir: &DataDir,
     layout: &JobLayout,
     options: &PipelineRunOptions<'_>,
-    mut progress: F,
-) -> Result<PipelineRunResult, DraftError>
-where
-    F: FnMut(StageProgress),
-{
+) -> Result<
+    (
+        Requirements,
+        ProfileBind,
+        Option<crate::adaptive::StageReusePlan>,
+    ),
+    DraftError,
+> {
     let reqs = Requirements::read_from_file(&layout.requirements_path())
         .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
     let profile = ProfileBind::read_from_job(layout)
@@ -1022,31 +1026,66 @@ where
     }
     ensure_plan_written(data_dir, layout, &reqs)?;
 
-    let mut skipped = run_early_stages(layout, &reqs, &profile, options, &mut progress)?;
+    let prev_digests = crate::adaptive::StageDigestManifest::read_from_job(layout);
+    let curr_digests = crate::adaptive::StageDigestManifest::compute(layout, &reqs);
+    let reuse_plan = prev_digests
+        .as_ref()
+        .map(|prev| crate::adaptive::plan_digest_verified_reuse(Some(prev), &curr_digests));
+    Ok((reqs, profile, reuse_plan))
+}
+
+/// Runs Stages 2..=9 end-to-end while emitting [`StageProgress`] updates before each stage.
+///
+/// # Errors
+///
+/// Returns [`DraftError`] on refusal, route error, or I/O error.
+pub fn run_full_pipeline_with_progress<F>(
+    data_dir: &DataDir,
+    layout: &JobLayout,
+    options: &PipelineRunOptions<'_>,
+    mut progress: F,
+) -> Result<PipelineRunResult, DraftError>
+where
+    F: FnMut(StageProgress),
+{
+    let (reqs, profile, reuse_plan) = prepare_pipeline_run(data_dir, layout, options)?;
+    let mut skipped = run_early_stages(
+        layout,
+        &reqs,
+        &profile,
+        options,
+        reuse_plan.as_ref(),
+        &mut progress,
+    )?;
     let (writer_adapter, ref writer_model) = options.writer;
     let (judge_adapter, ref judge_model) = options.judge;
+    let allow_refine = reuse_plan
+        .as_ref()
+        .is_none_or(crate::adaptive::StageReusePlan::reuse_unaffected_sections);
 
     progress(StageProgress {
         stage_number: 5,
         stage_name: "refine",
         detail: "Reading full draft for flow and gaps".into(),
     });
-    // Stage 5: Refine (skip LLM call on resume when notes/readthrough.md already exists)
-    let refine_gaps =
-        if options.resume && file_non_empty(&layout.notes_dir().join("readthrough.md")) {
-            skipped.push("refine");
-            let draft =
-                fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
-            let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
-            let valid_ids: std::collections::HashSet<String> =
-                sources.into_iter().map(|s| s.id).collect();
-            crate::qa::detect_draft_gaps(&draft, &reqs, &valid_ids)
-        } else {
-            match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
-                Ok(r) => r.gaps,
-                Err(err) => return Err(handle_stage_error(layout, err)),
-            }
-        };
+    // Stage 5: Refine (skip LLM call on resume when digest-consistent and notes/readthrough.md exists)
+    let refine_gaps = if options.resume
+        && allow_refine
+        && file_non_empty(&layout.notes_dir().join("readthrough.md"))
+    {
+        skipped.push("refine");
+        let draft =
+            fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
+        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+        let valid_ids: std::collections::HashSet<String> =
+            sources.into_iter().map(|s| s.id).collect();
+        crate::qa::detect_draft_gaps(&draft, &reqs, &valid_ids)
+    } else {
+        match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
+            Ok(r) => r.gaps,
+            Err(err) => return Err(handle_stage_error(layout, err)),
+        }
+    };
 
     progress(StageProgress {
         stage_number: 6,
@@ -1103,6 +1142,7 @@ where
         &loop_res.remaining_gaps,
         &options.voice,
     )?;
+    let _ = crate::adaptive::record_stage_digests(layout, &reqs);
 
     Ok(PipelineRunResult {
         loops_executed: loop_res.loops_executed,
