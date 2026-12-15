@@ -1,0 +1,795 @@
+//! Isolated HTTPS/TLS metered route adapters for `homeworky` (`openrouter`, `openai-api`,
+//! `anthropic-api`, `gemini-api`, `xai-api`) built on `ureq` + `rustls` (`ring`).
+//!
+//! Enforces every repository privacy, spend, and policy invariant:
+//! - Hosted and metered routes stay disabled until explicitly present in `config.enabled_routes`.
+//! - No metered call runs without explicit user-set `paid_cap_per_run_cents` and
+//!   `paid_cap_per_week_cents` caps AND known positive pricing (`ModelPricing`).
+//! - API keys are read strictly from the provider's environment variable at call time, never
+//!   stored on disk, never forwarded across HTTP redirects (`max_redirects(0)`), and scrubbed
+//!   from all error strings.
+//! - Remote hosts must use HTTPS (`https://`); plaintext `http://` is rejected for non-loopback
+//!   endpoints.
+//! - Vendor policy refusals return [`RouteError::Refusal`] as a terminal end state (no silent
+//!   reroute or paid fallback).
+
+use std::env;
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use homeworky::json::{self, JsonNumber, JsonValue};
+use homeworky::paths::DataDir;
+use homeworky::planner::read_workspace_ledger;
+use homeworky::profile::ProfileBind;
+use homeworky::retention::{Config, SECS_PER_DAY, now_epoch_secs};
+use homeworky::routes::{
+    BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind, is_safe_model_id,
+    resolve_route_adapter,
+};
+use homeworky::schema::Requirements;
+use homeworky::study_guide::lint_quick_lessons;
+
+/// Maximum response body accepted from a metered HTTPS route (4 MiB).
+const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Supported metered HTTPS API providers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeteredProvider {
+    /// `OpenRouter` `OpenAI`-compatible router.
+    OpenRouter,
+    /// Direct `OpenAI` Chat Completions API.
+    OpenAi,
+    /// Direct Anthropic Messages API.
+    Anthropic,
+    /// Direct Google Gemini OpenAI-compatible endpoint.
+    Gemini,
+    /// Direct xAI Grok OpenAI-compatible endpoint.
+    Xai,
+}
+
+impl MeteredProvider {
+    /// Parses a canonical route identifier into a [`MeteredProvider`].
+    #[must_use]
+    pub fn from_route_id(id: &str) -> Option<Self> {
+        match id.trim() {
+            "openrouter" => Some(Self::OpenRouter),
+            "openai-api" => Some(Self::OpenAi),
+            "anthropic-api" => Some(Self::Anthropic),
+            "gemini-api" => Some(Self::Gemini),
+            "xai-api" => Some(Self::Xai),
+            _ => None,
+        }
+    }
+
+    /// Canonical route ID matching `config.enabled_routes`.
+    #[must_use]
+    pub const fn route_id(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::OpenAi => "openai-api",
+            Self::Anthropic => "anthropic-api",
+            Self::Gemini => "gemini-api",
+            Self::Xai => "xai-api",
+        }
+    }
+
+    /// Environment variable carrying this provider's API key.
+    #[must_use]
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OPENROUTER_API_KEY",
+            Self::OpenAi => "OPENAI_API_KEY",
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+            Self::Xai => "XAI_API_KEY",
+        }
+    }
+
+    /// Default HTTPS chat/messages endpoint for this provider.
+    #[must_use]
+    pub const fn default_endpoint(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "https://openrouter.ai/api/v1/chat/completions",
+            Self::OpenAi => "https://api.openai.com/v1/chat/completions",
+            Self::Anthropic => "https://api.anthropic.com/v1/messages",
+            Self::Gemini => {
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            }
+            Self::Xai => "https://api.x.ai/v1/chat/completions",
+        }
+    }
+
+    /// Canonical [`RouteKind`].
+    #[must_use]
+    pub const fn route_kind(self) -> RouteKind {
+        match self {
+            Self::OpenRouter => RouteKind::OpenRouter,
+            Self::OpenAi | Self::Anthropic | Self::Gemini | Self::Xai => RouteKind::ApiKey,
+        }
+    }
+}
+
+/// Known per-million-token pricing in US cents (`> 0` required; unknown pricing blocks calls).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelPricing {
+    /// Input cost in US cents per 1,000,000 prompt tokens.
+    pub input_cents_per_1m: u64,
+    /// Output cost in US cents per 1,000,000 completion tokens.
+    pub output_cents_per_1m: u64,
+}
+
+impl ModelPricing {
+    /// Validates that both input and output rates are explicitly known and non-zero.
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.input_cents_per_1m > 0 && self.output_cents_per_1m > 0
+    }
+
+    /// Computes ceiling cost in US cents for `(prompt_tokens, completion_tokens)`.
+    #[must_use]
+    pub fn cost_cents_ceil(self, prompt_tokens: u64, completion_tokens: u64) -> u64 {
+        let in_num = u128::from(prompt_tokens).saturating_mul(u128::from(self.input_cents_per_1m));
+        let out_num =
+            u128::from(completion_tokens).saturating_mul(u128::from(self.output_cents_per_1m));
+        let total = in_num.saturating_add(out_num);
+        if total == 0 {
+            return 0;
+        }
+        let cents = total.div_ceil(1_000_000);
+        u64::try_from(cents).unwrap_or(u64::MAX)
+    }
+}
+
+/// Returns conservative reference pricing for well-known metered models, or `None` when unknown
+/// (unknown pricing blocks the metered route until explicit [`ModelPricing`] is supplied).
+#[must_use]
+pub fn known_reference_pricing(model: &str) -> Option<ModelPricing> {
+    let lower = model.trim().to_ascii_lowercase();
+    let short = lower.rsplit('/').next().unwrap_or(&lower);
+    if short.starts_with("gpt-4o-mini")
+        || short.starts_with("gpt-4.1-mini")
+        || short.starts_with("gpt-5-mini")
+    {
+        Some(ModelPricing {
+            input_cents_per_1m: 25,
+            output_cents_per_1m: 100,
+        })
+    } else if short.starts_with("gpt-4o")
+        || short.starts_with("gpt-4.1")
+        || short.starts_with("gpt-5")
+    {
+        Some(ModelPricing {
+            input_cents_per_1m: 250,
+            output_cents_per_1m: 1_000,
+        })
+    } else if short.starts_with("claude-haiku") || short.starts_with("claude-3-5-haiku") {
+        Some(ModelPricing {
+            input_cents_per_1m: 100,
+            output_cents_per_1m: 500,
+        })
+    } else if short.starts_with("claude-sonnet") || short.starts_with("claude-3-7-sonnet") {
+        Some(ModelPricing {
+            input_cents_per_1m: 300,
+            output_cents_per_1m: 1_500,
+        })
+    } else if short.starts_with("gemini-2.5-flash") || short.starts_with("gemini-2.0-flash") {
+        Some(ModelPricing {
+            input_cents_per_1m: 30,
+            output_cents_per_1m: 120,
+        })
+    } else if short.starts_with("gemini-2.5-pro") {
+        Some(ModelPricing {
+            input_cents_per_1m: 150,
+            output_cents_per_1m: 1_000,
+        })
+    } else if short.starts_with("grok-3-mini") || short.starts_with("grok-4-fast") {
+        Some(ModelPricing {
+            input_cents_per_1m: 30,
+            output_cents_per_1m: 100,
+        })
+    } else if short.starts_with("grok-3") || short.starts_with("grok-4") {
+        Some(ModelPricing {
+            input_cents_per_1m: 300,
+            output_cents_per_1m: 1_500,
+        })
+    } else {
+        None
+    }
+}
+
+/// Validates that `endpoint` uses `https://` for remote hosts (allowing plaintext `http://`
+/// strictly for loopback `127.0.0.1`, `[::1]`, or `localhost` in local tests) and returns
+/// the sanitized host label for receipts.
+///
+/// # Errors
+///
+/// Returns an error string if the scheme is disallowed, userinfo is present, or host is empty.
+pub fn validate_metered_endpoint(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim();
+    if trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err("endpoint contains disallowed control characters".into());
+    }
+    let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("metered endpoint must start with https://".into());
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("invalid metered endpoint authority".into());
+    }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("metered endpoint host is empty".into());
+    }
+    let is_loopback =
+        host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
+    if !is_https && !is_loopback {
+        return Err(format!(
+            "plaintext http:// is forbidden for remote host '{host}'; use https://"
+        ));
+    }
+    Ok(host.to_owned())
+}
+
+/// Scrubs `secret` and common API key prefixes from diagnostic or error text.
+#[must_use]
+pub fn scrub_secret(text: &str, secret: &str) -> String {
+    let mut out = if secret.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(secret, "[REDACTED]")
+    };
+    for prefix in ["sk-ant-", "sk-or-v1-", "sk-proj-", "xai-", "AIza"] {
+        while let Some(pos) = out.find(prefix) {
+            let end = out[pos..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ']'))
+                .map_or(out.len(), |rel| pos + rel);
+            out.replace_range(pos..end, "[REDACTED]");
+        }
+    }
+    out
+}
+
+/// Direct HTTPS/TLS adapter for an opted-in metered provider with live spend-cap enforcement.
+pub struct MeteredRouteAdapter {
+    provider: MeteredProvider,
+    endpoint: String,
+    host: String,
+    timeout: Duration,
+    pricing: ModelPricing,
+    max_run_cents: u64,
+    max_week_cents: u64,
+    prior_week_spent_cents: u64,
+    run_spent_cents: AtomicU64,
+}
+
+impl MeteredRouteAdapter {
+    /// Builds a validated metered adapter after checking opt-in, spend caps, pricing, and URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error string when the route is not enabled, caps are missing/zero,
+    /// pricing is unknown, or the endpoint violates HTTPS-only rules.
+    pub fn new(
+        provider: MeteredProvider,
+        config: &Config,
+        pricing: ModelPricing,
+        prior_week_spent_cents: u64,
+        endpoint_override: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let id = provider.route_id();
+        if !config.enabled_routes.iter().any(|r| r == id) {
+            return Err(format!(
+                "metered route '{id}' is disabled by default; opt in explicitly first (no silent paid fallback)"
+            ));
+        }
+        let max_run_cents = config
+            .paid_cap_per_run_cents
+            .filter(|&c| c > 0)
+            .ok_or_else(|| {
+                format!(
+                    "metered route '{id}' blocked: set a positive per-run spend cap (paid_cap_per_run_cents) first"
+                )
+            })?;
+        let max_week_cents = config
+            .paid_cap_per_week_cents
+            .filter(|&c| c > 0)
+            .ok_or_else(|| {
+                format!(
+                    "metered route '{id}' blocked: set a positive per-week spend cap (paid_cap_per_week_cents) first"
+                )
+            })?;
+        if !pricing.is_known() {
+            return Err(format!(
+                "metered route '{id}' blocked: unknown or zero model pricing"
+            ));
+        }
+        let endpoint = endpoint_override
+            .unwrap_or_else(|| provider.default_endpoint())
+            .trim()
+            .to_owned();
+        let host = validate_metered_endpoint(&endpoint)?;
+        Ok(Self {
+            provider,
+            endpoint,
+            host,
+            timeout,
+            pricing,
+            max_run_cents,
+            max_week_cents,
+            prior_week_spent_cents,
+            run_spent_cents: AtomicU64::new(0),
+        })
+    }
+
+    /// Returns cumulative cents accrued by this adapter during the current run.
+    #[must_use]
+    pub fn run_spent_cents(&self) -> u64 {
+        self.run_spent_cents.load(Ordering::Acquire)
+    }
+
+    fn check_spend_caps(&self, req: &ModelRequest) -> Result<u64, RouteError> {
+        let est_prompt_tokens = ((req.system.len() + req.user.len()) as u64 / 4).max(64);
+        let est_completion_tokens = req.max_tokens.unwrap_or(1_200);
+        let est_cents = self
+            .pricing
+            .cost_cents_ceil(est_prompt_tokens, est_completion_tokens);
+
+        let cur_run = self.run_spent_cents.load(Ordering::Acquire);
+        let next_run = cur_run.saturating_add(est_cents);
+        if next_run > self.max_run_cents {
+            return Err(RouteError::QuotaExhausted {
+                route: self.provider.route_id().into(),
+                resets_at: None,
+                detail: format!(
+                    "per-run spend cap exceeded (projected {next_run}c > cap {}c); no silent fallback",
+                    self.max_run_cents
+                ),
+            });
+        }
+        let next_week = self.prior_week_spent_cents.saturating_add(next_run);
+        if next_week > self.max_week_cents {
+            return Err(RouteError::QuotaExhausted {
+                route: self.provider.route_id().into(),
+                resets_at: None,
+                detail: format!(
+                    "per-week spend cap exceeded (projected {next_week}c > cap {}c); no silent fallback",
+                    self.max_week_cents
+                ),
+            });
+        }
+        Ok(est_cents)
+    }
+
+    fn build_agent(&self) -> ureq::Agent {
+        // Use rustls `ring` provider so Windows/macOS/Linux builds never require CMake/NASM.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(self.timeout))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build()
+            .into()
+    }
+
+    fn build_payload(&self, req: &ModelRequest) -> String {
+        match self.provider {
+            MeteredProvider::Anthropic => {
+                let mut fields = vec![
+                    ("model".into(), JsonValue::string(&req.model)),
+                    (
+                        "max_tokens".into(),
+                        JsonValue::u64(req.max_tokens.unwrap_or(1_200)),
+                    ),
+                    ("system".into(), JsonValue::string(&req.system)),
+                    (
+                        "messages".into(),
+                        JsonValue::Array(vec![JsonValue::Object(vec![
+                            ("role".into(), JsonValue::string("user")),
+                            ("content".into(), JsonValue::string(&req.user)),
+                        ])]),
+                    ),
+                ];
+                if req.temperature.is_finite() {
+                    fields.push((
+                        "temperature".into(),
+                        JsonValue::Number(JsonNumber::Float(req.temperature)),
+                    ));
+                }
+                JsonValue::Object(fields).to_compact_string()
+            }
+            MeteredProvider::OpenRouter
+            | MeteredProvider::OpenAi
+            | MeteredProvider::Gemini
+            | MeteredProvider::Xai => {
+                let mut fields = vec![
+                    ("model".into(), JsonValue::string(&req.model)),
+                    (
+                        "messages".into(),
+                        JsonValue::Array(vec![
+                            JsonValue::Object(vec![
+                                ("role".into(), JsonValue::string("system")),
+                                ("content".into(), JsonValue::string(&req.system)),
+                            ]),
+                            JsonValue::Object(vec![
+                                ("role".into(), JsonValue::string("user")),
+                                ("content".into(), JsonValue::string(&req.user)),
+                            ]),
+                        ]),
+                    ),
+                ];
+                if let Some(max_tok) = req.max_tokens {
+                    fields.push(("max_tokens".into(), JsonValue::u64(max_tok)));
+                }
+                if req.temperature.is_finite() {
+                    fields.push((
+                        "temperature".into(),
+                        JsonValue::Number(JsonNumber::Float(req.temperature)),
+                    ));
+                }
+                JsonValue::Object(fields).to_compact_string()
+            }
+        }
+    }
+
+    /// Parses a provider HTTP status and JSON body into a [`ModelReply`] or terminal [`RouteError`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RouteError::Refusal`] on provider policy refusals, [`RouteError::QuotaExhausted`]
+    /// on HTTP 429 rate limits, or [`RouteError::Protocol`] on malformed/error payloads.
+    pub fn parse_reply(
+        &self,
+        status: u16,
+        body: &str,
+        req: &ModelRequest,
+        secret: &str,
+    ) -> Result<ModelReply, RouteError> {
+        let safe_body = scrub_secret(body, secret);
+        if status == 429 {
+            return Err(RouteError::QuotaExhausted {
+                route: self.provider.route_id().into(),
+                resets_at: None,
+                detail: format!("{} returned HTTP 429 rate limit", self.provider.route_id()),
+            });
+        }
+        if status >= 400 {
+            if looks_like_policy_refusal(&safe_body) {
+                return Err(RouteError::Refusal {
+                    host: self.host.clone(),
+                    model: req.model.clone(),
+                    reason: truncate_preview(&safe_body, 220),
+                });
+            }
+            return Err(RouteError::Protocol(format!(
+                "{} HTTP {status}: {}",
+                self.provider.route_id(),
+                truncate_preview(&safe_body, 220)
+            )));
+        }
+
+        let val = json::parse(body)
+            .map_err(|e| RouteError::Protocol(format!("invalid JSON from {}: {e}", self.host)))?;
+
+        match self.provider {
+            MeteredProvider::Anthropic => self.parse_anthropic_reply(&val, req),
+            MeteredProvider::OpenRouter
+            | MeteredProvider::OpenAi
+            | MeteredProvider::Gemini
+            | MeteredProvider::Xai => self.parse_openai_reply(&val, req),
+        }
+    }
+
+    fn parse_openai_reply(
+        &self,
+        val: &JsonValue,
+        req: &ModelRequest,
+    ) -> Result<ModelReply, RouteError> {
+        let model = val
+            .get_str("model")
+            .map_or_else(|| req.model.clone(), str::to_owned);
+        let choice = val
+            .get("choices")
+            .and_then(JsonValue::as_array)
+            .and_then(|arr| arr.first())
+            .ok_or_else(|| RouteError::Protocol("response missing choices[0]".into()))?;
+        let finish_reason = choice.get_str("finish_reason").map(str::to_owned);
+        let msg = choice
+            .get("message")
+            .ok_or_else(|| RouteError::Protocol("response missing choices[0].message".into()))?;
+
+        if let Some(refusal) = msg.get_str("refusal")
+            && !refusal.trim().is_empty()
+        {
+            return Err(RouteError::Refusal {
+                host: self.host.clone(),
+                model,
+                reason: truncate_preview(refusal, 220),
+            });
+        }
+        if finish_reason.as_deref().is_some_and(|r| {
+            r.eq_ignore_ascii_case("content_filter") || r.eq_ignore_ascii_case("refusal")
+        }) {
+            let detail = msg.get_str("content").unwrap_or("content_filter refusal");
+            return Err(RouteError::Refusal {
+                host: self.host.clone(),
+                model,
+                reason: truncate_preview(detail, 220),
+            });
+        }
+
+        let text = msg
+            .get_str("content")
+            .ok_or_else(|| RouteError::Protocol("response missing message.content".into()))?
+            .to_owned();
+        let prompt_tokens = val.get("usage").and_then(|u| u.get_u64("prompt_tokens"));
+        let completion_tokens = val
+            .get("usage")
+            .and_then(|u| u.get_u64("completion_tokens"));
+
+        Ok(ModelReply {
+            text,
+            host: self.host.clone(),
+            model,
+            prompt_tokens,
+            completion_tokens,
+            finish_reason,
+        })
+    }
+
+    fn parse_anthropic_reply(
+        &self,
+        val: &JsonValue,
+        req: &ModelRequest,
+    ) -> Result<ModelReply, RouteError> {
+        let model = val
+            .get_str("model")
+            .map_or_else(|| req.model.clone(), str::to_owned);
+        let stop_reason = val.get_str("stop_reason").map(str::to_owned);
+        if stop_reason
+            .as_deref()
+            .is_some_and(|r| r.eq_ignore_ascii_case("refusal"))
+        {
+            return Err(RouteError::Refusal {
+                host: self.host.clone(),
+                model,
+                reason: "Anthropic API returned stop_reason=refusal".into(),
+            });
+        }
+        let mut parts = Vec::new();
+        if let Some(blocks) = val.get("content").and_then(JsonValue::as_array) {
+            for b in blocks {
+                if b.get_str("type") == Some("text")
+                    && let Some(t) = b.get_str("text")
+                {
+                    parts.push(t);
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Err(RouteError::Protocol(
+                "Anthropic response missing text content block".into(),
+            ));
+        }
+        let prompt_tokens = val.get("usage").and_then(|u| u.get_u64("input_tokens"));
+        let completion_tokens = val.get("usage").and_then(|u| u.get_u64("output_tokens"));
+        Ok(ModelReply {
+            text: parts.join("\n"),
+            host: self.host.clone(),
+            model,
+            prompt_tokens,
+            completion_tokens,
+            finish_reason: stop_reason,
+        })
+    }
+}
+
+impl RouteAdapter for MeteredRouteAdapter {
+    fn id(&self) -> &str {
+        self.provider.route_id()
+    }
+
+    fn kind(&self) -> RouteKind {
+        self.provider.route_kind()
+    }
+
+    fn billing(&self) -> BillingPool {
+        BillingPool::Metered
+    }
+
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        if !is_safe_model_id(&req.model) {
+            return Err(RouteError::Protocol(format!(
+                "invalid model identifier '{}'",
+                req.model
+            )));
+        }
+        let est_cents = self.check_spend_caps(req)?;
+
+        let env_var = self.provider.env_var();
+        let secret = env::var(env_var)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                RouteError::Protocol(format!(
+                    "missing API key environment variable {env_var} for route '{}'",
+                    self.provider.route_id()
+                ))
+            })?;
+
+        let agent = self.build_agent();
+        let payload = self.build_payload(req);
+
+        let mut request = agent
+            .post(&self.endpoint)
+            .header("Content-Type", "application/json")
+            .header(
+                "User-Agent",
+                concat!("homeworky/", env!("CARGO_PKG_VERSION")),
+            );
+
+        request = match self.provider {
+            MeteredProvider::Anthropic => request
+                .header("x-api-key", &secret)
+                .header("anthropic-version", "2023-06-01"),
+            MeteredProvider::OpenRouter => request
+                .header("Authorization", &format!("Bearer {secret}"))
+                .header("X-Title", "homeworky"),
+            MeteredProvider::OpenAi | MeteredProvider::Gemini | MeteredProvider::Xai => {
+                request.header("Authorization", &format!("Bearer {secret}"))
+            }
+        };
+
+        let response = request
+            .send(payload.as_str())
+            .map_err(|err| RouteError::Protocol(scrub_secret(&err.to_string(), &secret)))?;
+
+        let status = response.status().as_u16();
+        let mut raw = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(MAX_RESPONSE_BYTES.saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|err| RouteError::Protocol(scrub_secret(&err.to_string(), &secret)))?;
+        if raw.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(RouteError::Protocol(format!(
+                "{} response exceeded {MAX_RESPONSE_BYTES} byte limit",
+                self.provider.route_id()
+            )));
+        }
+        let body = String::from_utf8_lossy(&raw).into_owned();
+        let reply = self.parse_reply(status, &body, req, &secret)?;
+
+        let actual_cents = match (reply.prompt_tokens, reply.completion_tokens) {
+            (Some(pt), Some(ct)) => self.pricing.cost_cents_ceil(pt, ct),
+            _ => est_cents,
+        };
+        self.run_spent_cents
+            .fetch_add(actual_cents, Ordering::AcqRel);
+
+        Ok(reply)
+    }
+}
+
+/// Computes prior 7-day metered spend across all jobs in `data_dir` from `ledger.jsonl`.
+#[must_use]
+pub fn weekly_metered_spend_cents(data_dir: &DataDir, now_secs: u64) -> u64 {
+    let cutoff = now_secs.saturating_sub(7 * SECS_PER_DAY);
+    read_workspace_ledger(data_dir)
+        .into_iter()
+        .filter(|e| e.timestamp_epoch_secs >= cutoff)
+        .map(|e| e.observed_cost_cents)
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Resolves ANY route (`local-openai`, opted-in CLI harnesses, OR opted-in metered HTTPS routes)
+/// with strict opt-in, spend-cap, and known-pricing enforcement and zero silent fallback.
+///
+/// # Errors
+///
+/// Returns a descriptive error string if the route is disabled, missing spend caps, missing
+/// known pricing, missing binary, or unknown.
+pub fn resolve_full_route_adapter(
+    route_id: &str,
+    data_dir: &DataDir,
+    config: &Config,
+    local_url: Option<&str>,
+    model: &str,
+    custom_pricing: Option<ModelPricing>,
+    timeout: Duration,
+) -> Result<Box<dyn RouteAdapter>, String> {
+    if let Some(provider) = MeteredProvider::from_route_id(route_id) {
+        let pricing = custom_pricing
+            .or_else(|| known_reference_pricing(model))
+            .ok_or_else(|| {
+                format!(
+                    "metered route '{}' blocked: unknown pricing for model '{model}' (provide explicit pricing or use local-openai)",
+                    provider.route_id()
+                )
+            })?;
+        let week_spent = weekly_metered_spend_cents(data_dir, now_epoch_secs());
+        let adapter =
+            MeteredRouteAdapter::new(provider, config, pricing, week_spent, None, timeout)?;
+        return Ok(Box::new(adapter));
+    }
+    resolve_route_adapter(route_id, config, local_url, timeout)
+}
+
+/// Optionally enriches a deterministic `study-guide.md` with a tailored worked-example note from
+/// `adapter`, returning the enriched guide ONLY if it passes [`lint_quick_lessons`] with zero
+/// defects; otherwise falls back cleanly to `baseline_guide`.
+#[must_use]
+pub fn enrich_study_guide_if_valid(
+    baseline_guide: &str,
+    profile: &ProfileBind,
+    reqs: &Requirements,
+    adapter: &dyn RouteAdapter,
+    model: &str,
+) -> String {
+    let level_label = profile.effective_level().as_canonical();
+    let req = ModelRequest {
+        model: model.to_owned(),
+        system: format!(
+            "You are a concise tutor pitching to {level_label}. Write one 2-sentence study tip labeled `[judgment]` that reinforces the main concept without adding new unsourced facts or jargon."
+        ),
+        user: format!(
+            "Assignment title: {}\nProvide one short `[judgment]` takeaway.",
+            reqs.title
+        ),
+        max_tokens: Some(120),
+        temperature: 0.2,
+        json_schema: None,
+    };
+    let Ok(reply) = adapter.call(&req) else {
+        return baseline_guide.to_owned();
+    };
+    let clean = reply.text.trim();
+    if clean.is_empty() || clean.len() > 600 || !clean.contains("[judgment]") {
+        return baseline_guide.to_owned();
+    }
+    let candidate = format!("{baseline_guide}\n\n## Tutor Note\n\n- {clean}\n");
+    if lint_quick_lessons(&candidate, profile, reqs).is_empty() {
+        candidate
+    } else {
+        baseline_guide.to_owned()
+    }
+}
+
+fn looks_like_policy_refusal(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("content_policy")
+        || lower.contains("policy_refusal")
+        || lower.contains("safety_block")
+        || lower.contains("content_filter")
+        || lower.contains("usage policy")
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push_str("...");
+        s
+    }
+}

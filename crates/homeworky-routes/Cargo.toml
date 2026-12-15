@@ -1,0 +1,21 @@
+[package]
+name = "homeworky-routes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Isolated HTTPS/TLS metered route adapters (OpenRouter, OpenAI, Anthropic, Gemini, xAI) with strict opt-in, spend-cap, and secret-scrubbing guards."
+publish = false
+
+[dependencies]
+homeworky = { path = "../.." }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

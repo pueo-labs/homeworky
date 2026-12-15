@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/homeworky-docs",
+    "crates/homeworky-routes",
     "crates/homeworky-mcp",
     "crates/homeworky-tui",
     "crates/homeworky-gui",
