@@ -14,9 +14,13 @@ use homeworky::planner::{CallOutcome, read_ledger};
 use homeworky::profile::{EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
 use homeworky::retention::{Config, resolve_local_url};
-use homeworky::routes::{RouteStatus, SystemProbeEnv, detect_routes};
+use homeworky::routes::{
+    RouteStatus, SystemProbeEnv, detect_routes, is_valid_opt_in_route, policy_notice_for,
+};
 use homeworky::schema::{OpenGap, QuestionsFile, Requirements};
 use homeworky::sources::read_source_records;
+use homeworky_docs::docx::export_markdown_to_docx;
+use homeworky_docs::{ExtractOptions, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
 #[derive(Clone, Debug)]
@@ -83,6 +87,10 @@ pub struct GuiRoute {
     pub status: String,
     /// Whether the route is currently ready to run.
     pub ready: bool,
+    /// Whether this route is currently opted in via `config.enabled_routes`.
+    pub enabled: bool,
+    /// Whether the user can toggle opt-in status (`false` for `local-openai`).
+    pub can_toggle: bool,
     /// Detail line (endpoint, PATH status, env var status).
     pub detail: String,
     /// Comma-separated detected model preview.
@@ -94,10 +102,14 @@ pub struct GuiRoute {
 pub struct RouteSnapshot {
     /// All detected routes in display order.
     pub routes: Vec<GuiRoute>,
-    /// Runnable route IDs (`local-openai` plus any opted-in CLI route).
+    /// Runnable route IDs (`local-openai` plus any opted-in CLI or metered route).
     pub runnable_routes: Vec<String>,
     /// Resolved local loopback endpoint URL.
     pub local_endpoint: String,
+    /// Configured per-run paid spend cap in US cents, if set.
+    pub paid_cap_per_run_cents: Option<u64>,
+    /// Configured per-week paid spend cap in US cents, if set.
+    pub paid_cap_per_week_cents: Option<u64>,
     /// First detected local model, if any.
     pub suggested_model: Option<String>,
     /// Short hint listing detected local models.
@@ -324,7 +336,9 @@ pub fn probe_routes_snapshot(data_dir: &DataDir) -> RouteSnapshot {
                 format!("Detected local models: {}", preview.join(", "))
             };
         }
-        if matches!(r.id.as_str(), "codex" | "claude" | "gemini" | "grok") && ready {
+        let opted_in = config.enabled_routes.iter().any(|en| en == &r.id);
+        let can_toggle = is_valid_opt_in_route(&r.id);
+        if can_toggle && (ready || opted_in) {
             runnable_routes.push(r.id.clone());
         }
         let models = if r.models.is_empty() {
@@ -344,6 +358,8 @@ pub fn probe_routes_snapshot(data_dir: &DataDir) -> RouteSnapshot {
             billing: r.billing.as_str().into(),
             status: format_route_status(r.status),
             ready,
+            enabled: opted_in,
+            can_toggle,
             detail: r.detail,
             models,
         });
@@ -359,9 +375,157 @@ pub fn probe_routes_snapshot(data_dir: &DataDir) -> RouteSnapshot {
         routes,
         runnable_routes,
         local_endpoint,
+        paid_cap_per_run_cents: config.paid_cap_per_run_cents,
+        paid_cap_per_week_cents: config.paid_cap_per_week_cents,
         suggested_model,
         models_hint,
     }
+}
+
+/// Formats US cents cleanly as a decimal USD string (for example `50` -> `"0.50"`).
+#[must_use]
+pub fn format_cents_usd(cents: Option<u64>) -> String {
+    match cents {
+        Some(c) => format!("{}.{:02}", c / 100, c % 100),
+        None => String::new(),
+    }
+}
+
+/// Parses a decimal USD string (for example `"0.50"`, `"$5"`, `"2.5"`) into exact US cents.
+///
+/// # Errors
+///
+/// Returns a human-readable error on negative or malformed dollar amounts.
+pub fn parse_usd_to_cents(raw: &str) -> Result<Option<u64>, String> {
+    let trimmed = raw.trim().trim_start_matches('$').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('-') {
+        return Err("Spend cap cannot be negative.".into());
+    }
+    let mut parts = trimmed.split('.');
+    let whole_str = parts.next().unwrap_or("");
+    let frac_str = parts.next();
+    if parts.next().is_some() {
+        return Err(format!("Invalid USD amount '{raw}'."));
+    }
+    let whole: u64 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str
+            .parse()
+            .map_err(|_| format!("Invalid USD amount '{raw}'."))?
+    };
+    let frac_cents: u64 = match frac_str {
+        None | Some("") => 0,
+        Some(f) if f.len() == 1 => {
+            f.parse::<u64>()
+                .map_err(|_| format!("Invalid USD amount '{raw}'."))?
+                * 10
+        }
+        Some(f) if f.len() == 2 => f
+            .parse::<u64>()
+            .map_err(|_| format!("Invalid USD amount '{raw}'."))?,
+        Some(_) => {
+            return Err(format!(
+                "Use up to 2 decimal places for USD amount '{raw}'."
+            ));
+        }
+    };
+    let total = whole
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(frac_cents))
+        .ok_or_else(|| "USD spend cap overflow.".to_owned())?;
+    Ok(Some(total))
+}
+
+/// Persists updated local endpoint and optional paid spend caps into `<data-dir>/config.json`.
+///
+/// # Errors
+///
+/// Returns a descriptive error string on invalid input or disk failure.
+pub fn save_route_settings_to_config(
+    data_dir: &DataDir,
+    local_url: &str,
+    run_cap_usd: &str,
+    week_cap_usd: &str,
+) -> Result<String, String> {
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    let clean_url = local_url.trim();
+    config.local_endpoint = if clean_url.is_empty() {
+        None
+    } else {
+        Some(clean_url.to_owned())
+    };
+    config.paid_cap_per_run_cents = parse_usd_to_cents(run_cap_usd)?;
+    config.paid_cap_per_week_cents = parse_usd_to_cents(week_cap_usd)?;
+    config.save(data_dir).map_err(|e| e.to_string())?;
+    Ok("Saved local endpoint and spend cap settings.".into())
+}
+
+/// Returns the vendor policy notice for an opt-in route, or a general notice if none is registered.
+#[must_use]
+pub fn route_policy_notice(route_id: &str) -> String {
+    policy_notice_for(route_id)
+        .unwrap_or("Enable this external route only for permitted workflows.")
+        .to_owned()
+}
+
+/// Adds or removes `route_id` in `config.enabled_routes` and persists `config.json`.
+///
+/// # Errors
+///
+/// Returns an error string if the route ID is not a recognized opt-in route or saving fails.
+pub fn set_route_opt_in(
+    data_dir: &DataDir,
+    route_id: &str,
+    enable: bool,
+) -> Result<String, String> {
+    if !is_valid_opt_in_route(route_id) {
+        return Err(format!("'{route_id}' is not an opt-in route."));
+    }
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    if enable {
+        if !config.enabled_routes.iter().any(|r| r == route_id) {
+            config.enabled_routes.push(route_id.to_owned());
+            config.enabled_routes.sort();
+        }
+        config.save(data_dir).map_err(|e| e.to_string())?;
+        Ok(format!("Enabled route '{route_id}'."))
+    } else {
+        config.enabled_routes.retain(|r| r != route_id);
+        config.save(data_dir).map_err(|e| e.to_string())?;
+        Ok(format!("Disabled route '{route_id}'."))
+    }
+}
+
+/// Exports the selected job's deliverable Markdown directly to a native `.docx` Word file
+/// inside `output/<job-id>/<job-id>.docx` in pure Rust (zero pandoc required).
+///
+/// # Errors
+///
+/// Returns an error string if exporting fails.
+pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
+    let dst = job.output_dir.join(format!("{}.docx", job.job_id));
+    export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
+    Ok(dst)
+}
+
+/// Opens the native OS multi-file picker dialog (`rfd`: Windows Explorer / macOS Finder / Linux Portal).
+#[must_use]
+pub fn pick_homework_files_native() -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Attach Homework Files")
+        .add_filter(
+            "Homework Documents",
+            &[
+                "md", "txt", "pdf", "docx", "odt", "png", "jpg", "jpeg", "webp",
+            ],
+        )
+        .add_filter("All Files", &["*"])
+        .pick_files()
+        .unwrap_or_default()
 }
 
 fn format_route_status(status: RouteStatus) -> String {
@@ -396,7 +560,9 @@ pub fn classify_dropped_path(path: &Path) -> Result<StagedFile, String> {
     let (kind_label, is_text) = match ext.as_deref() {
         Some("md" | "markdown") => ("Markdown", true),
         Some("txt" | "text" | "csv" | "tsv" | "json" | "yaml" | "yml" | "rst") => ("Text", true),
-        Some("pdf") => ("PDF", false),
+        Some("pdf") => ("PDF", true),
+        Some("docx") => ("DOCX", true),
+        Some("odt") => ("ODT", true),
         Some("png" | "jpg" | "jpeg" | "webp" | "heic" | "bmp" | "gif") => ("Image", false),
         _ => ("File", false),
     };
@@ -414,22 +580,20 @@ pub fn classify_dropped_path(path: &Path) -> Result<StagedFile, String> {
     })
 }
 
-/// Converts staged files plus optional pasted prompt text into [`IntakeSource`] entries.
+/// Converts staged files plus optional pasted prompt text into [`IntakeSource`] entries,
+/// extracting text from readable `.pdf`, `.docx`, and `.odt` documents locally via
+/// `homeworky-docs` while preserving scanned PDFs and screenshots as [`IntakeSource::UnreadFile`].
 #[must_use]
 pub fn build_intake_sources(staged: &[StagedFile], prompt: &str) -> Vec<IntakeSource> {
     let mut sources = Vec::new();
+    let opts = ExtractOptions::default();
     for file in staged {
-        if file.is_text {
-            if file.is_prior_example {
-                sources.push(IntakeSource::PriorExampleFile(file.path.clone()));
-            } else {
-                sources.push(IntakeSource::TextFile(file.path.clone()));
-            }
-        } else {
-            sources.push(IntakeSource::UnreadFile {
+        match intake_sources_from_document(&file.path, file.is_prior_example, &opts) {
+            Ok(extracted) => sources.extend(extracted),
+            Err(_) => sources.push(IntakeSource::UnreadFile {
                 path: file.path.clone(),
                 kind: UnreadSourceKind::from_path(&file.path),
-            });
+            }),
         }
     }
     if !prompt.trim().is_empty() {
@@ -594,7 +758,7 @@ mod tests {
         let f3 = classify_dropped_path(&pdf).expect("pdf");
         assert!(f1.is_text && !f1.is_prior_example);
         assert!(f2.is_text && f2.is_prior_example);
-        assert!(!f3.is_text && f3.kind_label == "PDF");
+        assert_eq!(f3.kind_label, "PDF");
 
         let sources = build_intake_sources(&[f1.clone(), f2, f3], "Extra note");
         assert_eq!(sources.len(), 4);
@@ -605,5 +769,17 @@ mod tests {
         assert_eq!(suggest_job_id(&[f1], ""), "urban-green-roofs");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_usd_spend_caps_accurately() {
+        assert_eq!(parse_usd_to_cents("").expect("empty"), None);
+        assert_eq!(parse_usd_to_cents("0.50").expect("50c"), Some(50));
+        assert_eq!(parse_usd_to_cents("$5").expect("500c"), Some(500));
+        assert_eq!(parse_usd_to_cents("2.5").expect("250c"), Some(250));
+        assert!(parse_usd_to_cents("-1.00").is_err());
+        assert!(parse_usd_to_cents("1.234").is_err());
+        assert_eq!(format_cents_usd(Some(50)), "0.50");
+        assert_eq!(format_cents_usd(None), "");
     }
 }

@@ -10,7 +10,10 @@ publish = false
 [dependencies]
 arboard = { version = "3.7.0", default-features = false }
 homeworky = { path = "../.." }
+homeworky-docs = { path = "../homeworky-docs" }
+homeworky-routes = { path = "../homeworky-routes" }
 png = "0.18.1"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility", "compat-1-2", "unstable-winit-030"] }
 
 # Load libfontconfig at runtime via dlopen on Linux/FreeBSD so headless and minimal

@@ -31,6 +31,8 @@ export struct RouteRow {
     billing: string,
     status: string,
     ready: bool,
+    enabled: bool,
+    can-toggle: bool,
     detail: string,
     models: string,
 }
@@ -266,9 +268,14 @@ export component MainWindow inherits Window {
     in-out property <bool> prof-advance-pending: false;
     in-out property <string> prof-advance-proposal: "";
 
-    // Routes view
+    // Routes view & spend caps
     in-out property <[RouteRow]> routes: [];
     in-out property <string> local-endpoint-label: "http://127.0.0.1:11434";
+    in-out property <string> config-local-url: "http://127.0.0.1:11434";
+    in-out property <string> config-run-cap-usd: "";
+    in-out property <string> config-week-cap-usd: "";
+    in-out property <string> pending-policy-route: "";
+    in-out property <string> pending-policy-notice: "";
 
     // Quiet status message
     in-out property <string> status-message: "Ready";
@@ -279,6 +286,7 @@ export component MainWindow inherits Window {
     callback set-workspace-mode(int);
     callback set-job-tab(int);
     callback copy-deliverable();
+    callback export-deliverable-docx();
     callback open-output-folder();
     callback resume-selected-job();
     callback set-guide-slice(int);
@@ -290,6 +298,7 @@ export component MainWindow inherits Window {
     callback next-quiz-question();
     callback submit-retune(string);
     callback submit-question-answer(string, string);
+    callback browse-files();
     callback add-file-path(string);
     callback remove-staged-file(int);
     callback toggle-staged-file-role(int);
@@ -304,6 +313,10 @@ export component MainWindow inherits Window {
     callback confirm-advance-level();
     callback cancel-advance-level();
     callback refresh-routes();
+    callback save-route-settings();
+    callback toggle-route(string);
+    callback confirm-enable-route();
+    callback cancel-enable-route();
 
     background: StudioTheme.bg-root;
 
@@ -767,6 +780,14 @@ export component MainWindow inherits Window {
                                         label: "Copy Markdown";
                                         btn-height: 28px;
                                         clicked => { root.copy-deliverable(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    StudioButton {
+                                        label: "Export .docx";
+                                        btn-height: 28px;
+                                        clicked => { root.export-deliverable-docx(); }
                                     }
                                 }
                                 VerticalLayout {
@@ -1314,7 +1335,7 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                         }
                                         Text {
-                                            text: "Supports .txt and .md directly; PDFs and screenshots are saved untouched in brief/.";
+                                            text: "Reads .pdf, .docx, .odt, .md, and .txt locally; scanned PDFs and screenshots stay untouched in brief/.";
                                             color: StudioTheme.fg-muted;
                                             font-size: 11.5px;
                                             horizontal-alignment: center;
@@ -1323,9 +1344,14 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // Quick Path Attach Row (keyboard accessible)
+                                // Browse Files + Quick Path Attach Row (keyboard accessible)
                                 HorizontalLayout {
                                     spacing: 8px;
+                                    StudioButton {
+                                        label: "Browse Files...";
+                                        btn-height: 32px;
+                                        clicked => { root.browse-files(); }
+                                    }
                                     StudioInput {
                                         horizontal-stretch: 1;
                                         box-height: 32px;
@@ -1335,7 +1361,7 @@ export component MainWindow inherits Window {
                                         accepted(val) => { root.add-file-path(val); }
                                     }
                                     StudioButton {
-                                        label: "Attach File";
+                                        label: "Attach";
                                         btn-height: 32px;
                                         clicked => { root.add-file-path(attach-path-input); }
                                     }
@@ -1948,7 +1974,8 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        for r in routes : Rectangle {
+                        // Local Endpoint & Paid Spend-Cap Settings Card
+                        Rectangle {
                             border-radius: 9px;
                             background: StudioTheme.bg-surface;
                             border-width: 1px;
@@ -1956,6 +1983,104 @@ export component MainWindow inherits Window {
 
                             VerticalLayout {
                                 padding: 14px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        spacing: 3px;
+                                        Text { text: "Local Loopback Endpoint"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> config-local-url;
+                                            placeholder: "http://127.0.0.1:11434";
+                                            a11y-label: "Local loopback endpoint URL";
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Run Cap (USD)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> config-run-cap-usd;
+                                            placeholder: "0.50";
+                                            a11y-label: "Per-run spend cap in USD";
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Week Cap (USD)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> config-week-cap-usd;
+                                            placeholder: "5.00";
+                                            a11y-label: "Per-week spend cap in USD";
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: end;
+                                        StudioButton {
+                                            label: "Save";
+                                            primary: true;
+                                            btn-height: 32px;
+                                            clicked => { root.save-route-settings(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Explicit Route Opt-In Policy Confirmation Banner
+                        if pending-policy-route != "" : Rectangle {
+                            border-radius: 9px;
+                            background: StudioTheme.accent-soft;
+                            border-width: 1px;
+                            border-color: StudioTheme.accent;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Text {
+                                    text: "Enable route '" + pending-policy-route + "'?";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: pending-policy-notice;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    StudioButton {
+                                        label: "Cancel";
+                                        btn-height: 30px;
+                                        clicked => { root.cancel-enable-route(); }
+                                    }
+                                    StudioButton {
+                                        label: "Accept Policy & Enable";
+                                        primary: true;
+                                        btn-height: 30px;
+                                        clicked => { root.confirm-enable-route(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        for r in routes : Rectangle {
+                            border-radius: 9px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 13px;
                                 spacing: 5px;
 
                                 HorizontalLayout {
@@ -1985,12 +2110,23 @@ export component MainWindow inherits Window {
                                             vertical-alignment: center;
                                         }
                                     }
-                                    Text {
-                                        text: r.status;
-                                        color: r.ready ? StudioTheme.status-ok : StudioTheme.fg-muted;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            text: r.status;
+                                            color: r.ready ? StudioTheme.status-ok : StudioTheme.fg-muted;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        if r.can-toggle : VerticalLayout {
+                                            alignment: center;
+                                            StudioButton {
+                                                label: r.enabled ? "Disable" : "Enable";
+                                                btn-height: 26px;
+                                                clicked => { root.toggle-route(r.id); }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -2076,7 +2212,7 @@ export component MainWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "Prompts, rubrics, notes, PDFs, or screenshots";
+                            text: "Prompts, rubrics, PDFs, Word (.docx), ODT, or screenshots";
                             color: StudioTheme.fg-secondary;
                             font-size: 12.5px;
                             horizontal-alignment: center;

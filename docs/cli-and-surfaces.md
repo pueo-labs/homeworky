@@ -103,7 +103,7 @@ homeworky-tui [--data-dir <dir>]
 
 ## 5. Pure Native Desktop App (`homeworky-gui`)
 
-Built in `crates/homeworky-gui` on `Slint 1.19.1` (`backend-winit`, `renderer-femtovg`, `renderer-software`, `accessibility` via `AccessKit`, Linux `fontconfig-dlopen`, zero Electron or webview). See [GUI spike](research/gui-spike.md).
+Built in `crates/homeworky-gui` on `Slint 1.19.1` (`backend-winit`, `renderer-femtovg`, `renderer-software`, `accessibility` via `AccessKit`, Linux `fontconfig-dlopen`, native OS file dialog via `rfd`, embedded native window icon, zero Electron or webview). Links companion crates `homeworky-docs` (local `.pdf`/`.docx`/`.odt` extraction and pure-Rust `.docx` export) and `homeworky-routes` (optional spend-capped HTTPS metered routes). See [GUI spike](research/gui-spike.md).
 
 ```console
 homeworky-gui [--data-dir <dir>]
@@ -112,8 +112,13 @@ homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
 
 ### Views and themes
 
-- **Assignment workspace**: `Document` (rendered Markdown with Copy Markdown, Open Folder, and Resume actions), `Handoff & QA` (rendered handoff note, one-line Retune, QA/sources summary, and inline `questions.json` answering), `Study Guide` (2-min, 15-min, full guide with inline clickable disclosures and non-blocking local OS read-aloud), and `Quiz Me` (opt-in tone dial, Enter-to-check, never-gated reveal).
-- **New Assignment (drag-and-drop and live drafting)**: native OS file drop anywhere in the window (plus keyboard file-path attach), per-file `Assignment` vs `Prior Example` role toggle, profile/route/model selection, and live 9-stage background progress.
+- **Assignment workspace**: `Document` (rendered Markdown with Copy Markdown, pure-Rust `Export .docx`, Open Folder, and Resume actions), `Handoff & QA` (rendered handoff note, one-line Retune, QA/sources summary, and inline `questions.json` answering), `Study Guide` (2-min, 15-min, full guide with inline clickable disclosures and non-blocking local OS read-aloud), and `Quiz Me` (opt-in tone dial, Enter-to-check, never-gated reveal).
+- **New Assignment (drag-and-drop and live drafting)**: native OS file drop anywhere in the window, native `Browse Files...` OS dialog, and keyboard file-path attach; local extraction of `.pdf`, `.docx`, `.odt`, `.md`, and `.txt` (scanned PDFs and screenshots preserved untouched in `brief/`); per-file `Assignment` vs `Prior Example` role toggle; profile/route/model selection; and live 9-stage background progress.
 - **Profile & Style**: create/edit local profiles including grade/level (with two-step confirmation for `Advance Level`), language/locale/culture, default style guide, writing preferences, and local "About You" notes.
-- **Routes & About**: read-only local route inventory with refresh button, plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
+- **Routes & About**: read-only local route inventory with refresh button, in-app Local Loopback Endpoint and per-run / per-week USD spend-cap controls, per-route `Enable`/`Disable` toggles backed by an explicit vendor policy confirmation banner, plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
 - **4 themes**: `Light`, `Dark`, `Green` (Phosphor CRT), and `Amber` (Amber CRT).
+
+## 6. Companion Engine Crates (`homeworky-docs` and `homeworky-routes`)
+
+- **`crates/homeworky-docs`** (`unsafe_code = "forbid"`): pure-Rust `.pdf`, `.docx`, and `.odt` extraction (including rubric tables), package-preserving DOCX/ODT form fill-in, pure-Rust Markdown-to-`.docx` export, strict ZIP/XML/PDF size and entry caps, and a strictly local opt-in `tesseract` CLI OCR helper.
+- **`crates/homeworky-routes`** (`unsafe_code = "forbid"`): isolated `ureq 3.6` + `rustls` HTTPS client for explicitly opted-in metered routes (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`), enforcing positive per-run and per-week USD spend caps, known integer-cent pricing, zero redirects, scrubbed environment-only keys, and zero silent fallback.

@@ -24,14 +24,16 @@ use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
 use homeworky::quiz::{AnswerGrade, grade_response};
 use homeworky::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use homeworky::retention::Config;
-use homeworky::routes::resolve_route_adapter;
+use homeworky_routes::resolve_full_route_adapter;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, build_intake_sources, classify_dropped_path,
-    copy_text_to_clipboard, load_jobs, load_profiles, open_folder_in_os, probe_routes_snapshot,
-    save_question_answer, slice_study_guide, suggest_job_id,
+    copy_text_to_clipboard, export_job_docx, format_cents_usd, load_jobs, load_profiles,
+    open_folder_in_os, pick_homework_files_native, probe_routes_snapshot, route_policy_notice,
+    save_question_answer, save_route_settings_to_config, set_route_opt_in, slice_study_guide,
+    suggest_job_id,
 };
 
 #[allow(missing_docs)]
@@ -58,6 +60,8 @@ pub struct GuiState {
     pub selected_profile: usize,
     /// Pending level advancement awaiting explicit confirmation.
     pub pending_advance: Option<(String, EducationLevel)>,
+    /// Pending opt-in route awaiting explicit vendor policy acceptance.
+    pub pending_policy_route: Option<String>,
     /// Local route discovery snapshot.
     pub route_snapshot: RouteSnapshot,
     /// Files dropped or attached for a new assignment.
@@ -98,6 +102,7 @@ impl GuiState {
             profiles,
             selected_profile: 0,
             pending_advance: None,
+            pending_policy_route: None,
             route_snapshot,
             staged_files: Vec::new(),
             guide_slice: 1,
@@ -277,7 +282,7 @@ impl GuiState {
             win.set_active_job_complete(false);
             win.set_active_job_refused(false);
 
-            let empty_md = "# Welcome to homeworky\n\nDrop an assignment file (`.md`, `.txt`, `.pdf`, or a screenshot) anywhere on this window, or click **+ New Assignment** to paste a prompt.\n\n## Personalize your workspace\n\nOpen **Profile & Style** in the sidebar to set your grade level, language, preferred style guide, writing preferences, and a brief note about yourself.\n\n_Deliverables are always drafts to review and edit in your own words._";
+            let empty_md = "# Welcome to homeworky\n\nDrop an assignment file (`.pdf`, `.docx`, `.odt`, `.md`, `.txt`, or a screenshot) anywhere on this window, or click **+ New Assignment** to browse or paste a prompt.\n\n## Personalize your workspace\n\nOpen **Profile & Style** in the sidebar to set your grade level, language, preferred style guide, writing preferences, and a brief note about yourself.\n\n_Deliverables are always drafts to review and edit in your own words._";
             win.set_deliverable_blocks(ModelRc::new(VecModel::from(parse_markdown_blocks(
                 empty_md,
                 &empty_disclosures,
@@ -413,12 +418,28 @@ impl GuiState {
                 billing: SharedString::from(&r.billing),
                 status: SharedString::from(&r.status),
                 ready: r.ready,
+                enabled: r.enabled,
+                can_toggle: r.can_toggle,
                 detail: SharedString::from(&r.detail),
                 models: SharedString::from(&r.models),
             })
             .collect();
         win.set_routes(ModelRc::new(VecModel::from(rows)));
         win.set_local_endpoint_label(SharedString::from(&self.route_snapshot.local_endpoint));
+        win.set_config_local_url(SharedString::from(&self.route_snapshot.local_endpoint));
+        win.set_config_run_cap_usd(SharedString::from(format_cents_usd(
+            self.route_snapshot.paid_cap_per_run_cents,
+        )));
+        win.set_config_week_cap_usd(SharedString::from(format_cents_usd(
+            self.route_snapshot.paid_cap_per_week_cents,
+        )));
+        if let Some(route_id) = &self.pending_policy_route {
+            win.set_pending_policy_route(SharedString::from(route_id));
+            win.set_pending_policy_notice(SharedString::from(route_policy_notice(route_id)));
+        } else {
+            win.set_pending_policy_route(SharedString::default());
+            win.set_pending_policy_notice(SharedString::default());
+        }
 
         let runnable: Vec<SharedString> = self
             .route_snapshot
@@ -464,6 +485,7 @@ fn lock_state(state: &Arc<Mutex<GuiState>>) -> MutexGuard<'_, GuiState> {
 /// Wires all Slint UI callbacks on `win` to `state`.
 pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_navigation_callbacks(win, state);
+    wire_route_callbacks(win, state);
     wire_document_and_guide_callbacks(win, state);
     wire_quiz_callbacks(win, state);
     wire_intake_and_cook_callbacks(win, state);
@@ -471,31 +493,31 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
-    {
-        let st = Arc::clone(state);
-        let weak = win.as_weak();
-        win.on_select_job(move |idx| {
-            let mut guard = lock_state(&st);
-            if let Ok(i) = usize::try_from(idx)
-                && i < guard.jobs.len()
-            {
-                guard.selected_job = i;
-                guard.quiz_index = 0;
-                guard.combo = 0;
-                guard.scored_questions.clear();
-                guard.expanded_disclosures.clear();
-                if let Some(w) = weak.upgrade() {
-                    w.set_quiz_user_input(SharedString::default());
-                    w.set_quiz_feedback(SharedString::default());
-                    w.set_quiz_revealed(false);
-                    w.set_question_answer_id(SharedString::default());
-                    w.set_question_answer_text(SharedString::default());
-                    guard.sync_to_window(&w);
-                }
+    let st = Arc::clone(state);
+    let weak = win.as_weak();
+    win.on_select_job(move |idx| {
+        let mut guard = lock_state(&st);
+        if let Ok(i) = usize::try_from(idx)
+            && i < guard.jobs.len()
+        {
+            guard.selected_job = i;
+            guard.quiz_index = 0;
+            guard.combo = 0;
+            guard.scored_questions.clear();
+            guard.expanded_disclosures.clear();
+            if let Some(w) = weak.upgrade() {
+                w.set_quiz_user_input(SharedString::default());
+                w.set_quiz_feedback(SharedString::default());
+                w.set_quiz_revealed(false);
+                w.set_question_answer_id(SharedString::default());
+                w.set_question_answer_text(SharedString::default());
+                guard.sync_to_window(&w);
             }
-        });
-    }
+        }
+    });
+}
 
+fn wire_route_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
@@ -505,6 +527,98 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             if let Some(w) = weak.upgrade() {
                 guard.sync_routes_to_window(&w);
                 w.set_status_message(SharedString::from("Refreshed local route inventory."));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_save_route_settings(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let mut guard = lock_state(&st);
+            let msg = match save_route_settings_to_config(
+                &guard.data_dir,
+                w.get_config_local_url().as_str(),
+                w.get_config_run_cap_usd().as_str(),
+                w.get_config_week_cap_usd().as_str(),
+            ) {
+                Ok(ok) => {
+                    guard.route_snapshot = probe_routes_snapshot(&guard.data_dir);
+                    ok
+                }
+                Err(err) => err,
+            };
+            guard.sync_routes_to_window(&w);
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_toggle_route(move |route_id| {
+            let mut guard = lock_state(&st);
+            let id = route_id.to_string();
+            let already_enabled = guard
+                .route_snapshot
+                .routes
+                .iter()
+                .any(|r| r.id == id && r.enabled);
+            if already_enabled {
+                let msg = match set_route_opt_in(&guard.data_dir, &id, false) {
+                    Ok(ok) => {
+                        guard.route_snapshot = probe_routes_snapshot(&guard.data_dir);
+                        ok
+                    }
+                    Err(err) => err,
+                };
+                guard.pending_policy_route = None;
+                if let Some(w) = weak.upgrade() {
+                    guard.sync_routes_to_window(&w);
+                    w.set_status_message(SharedString::from(msg));
+                }
+            } else {
+                guard.pending_policy_route = Some(id);
+                if let Some(w) = weak.upgrade() {
+                    guard.sync_routes_to_window(&w);
+                }
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_confirm_enable_route(move || {
+            let mut guard = lock_state(&st);
+            let Some(route_id) = guard.pending_policy_route.take() else {
+                return;
+            };
+            let msg = match set_route_opt_in(&guard.data_dir, &route_id, true) {
+                Ok(ok) => {
+                    guard.route_snapshot = probe_routes_snapshot(&guard.data_dir);
+                    ok
+                }
+                Err(err) => err,
+            };
+            if let Some(w) = weak.upgrade() {
+                guard.sync_routes_to_window(&w);
+                w.set_status_message(SharedString::from(msg));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_cancel_enable_route(move || {
+            let mut guard = lock_state(&st);
+            guard.pending_policy_route = None;
+            if let Some(w) = weak.upgrade() {
+                guard.sync_routes_to_window(&w);
             }
         });
     }
@@ -533,6 +647,31 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
+        win.on_export_deliverable_docx(move || {
+            let guard = lock_state(&st);
+            let msg = if let Some(job) = guard.jobs.get(guard.selected_job) {
+                match export_job_docx(job) {
+                    Ok(dst) => format!(
+                        "Exported output/{}/{}.",
+                        job.job_id,
+                        dst.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("deliverable.docx")
+                    ),
+                    Err(err) => format!("DOCX export failed: {err}"),
+                }
+            } else {
+                "No assignment selected to export.".into()
+            };
+            if let Some(w) = weak.upgrade() {
+                w.set_status_message(SharedString::from(msg));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
         win.on_open_output_folder(move || {
             let guard = lock_state(&st);
             let msg = if let Some(job) = guard.jobs.get(guard.selected_job) {
@@ -549,6 +688,12 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
         });
     }
 
+    wire_guide_and_question_callbacks(win, state);
+    wire_read_aloud_callback(win, state);
+    wire_retune_callback(win, state);
+}
+
+fn wire_guide_and_question_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
@@ -598,9 +743,6 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
             }
         });
     }
-
-    wire_read_aloud_callback(win, state);
-    wire_retune_callback(win, state);
 }
 
 fn wire_read_aloud_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -740,12 +882,21 @@ fn run_retune_job(
 ) -> Result<String, String> {
     let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
     let config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
-    let adapter = resolve_route_adapter(route_id, &config, None, Duration::from_secs(60)).ok();
     let model = if model_id.trim().is_empty() {
         "local-model"
     } else {
         model_id.trim()
     };
+    let adapter = resolve_full_route_adapter(
+        route_id,
+        data_dir,
+        &config,
+        None,
+        model,
+        None,
+        Duration::from_secs(60),
+    )
+    .ok();
     let writer = adapter.as_deref().map(|a| (a, model));
     let res = run_retune(
         &layout,
@@ -872,7 +1023,34 @@ fn wire_intake_and_cook_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>
     wire_run_and_resume_callbacks(win, state);
 }
 
+fn stage_paths_into_window(state: &Arc<Mutex<GuiState>>, win: &MainWindow, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut guard = lock_state(state);
+    let msg = guard.handle_dropped_paths(paths);
+    if win.get_draft_job_id().as_str() == "assignment-01"
+        || win.get_draft_job_id().trim().is_empty()
+    {
+        let suggested = suggest_job_id(&guard.staged_files, win.get_draft_prompt().as_str());
+        win.set_draft_job_id(SharedString::from(suggested));
+    }
+    guard.sync_staged_files(win);
+    win.set_status_message(SharedString::from(msg));
+}
+
 fn wire_staged_file_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_browse_files(move || {
+            let paths = pick_homework_files_native();
+            if let Some(w) = weak.upgrade() {
+                stage_paths_into_window(&st, &w, &paths);
+            }
+        });
+    }
+
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
@@ -881,19 +1059,9 @@ fn wire_staged_file_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             if trimmed.is_empty() {
                 return;
             }
-            let mut guard = lock_state(&st);
-            let msg = guard.handle_dropped_paths(&[PathBuf::from(trimmed)]);
             if let Some(w) = weak.upgrade() {
                 w.set_attach_path_input(SharedString::default());
-                if w.get_draft_job_id().as_str() == "assignment-01"
-                    || w.get_draft_job_id().trim().is_empty()
-                {
-                    let suggested =
-                        suggest_job_id(&guard.staged_files, w.get_draft_prompt().as_str());
-                    w.set_draft_job_id(SharedString::from(suggested));
-                }
-                guard.sync_staged_files(&w);
-                w.set_status_message(SharedString::from(msg));
+                stage_paths_into_window(&st, &w, &[PathBuf::from(trimmed)]);
             }
         });
     }
@@ -1113,12 +1281,20 @@ fn execute_pipeline_background(
 ) -> Result<String, String> {
     let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
     let config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
-    let adapter = resolve_route_adapter(route_id, &config, None, Duration::from_secs(120))?;
     let model = if model_id.trim().is_empty() {
         "local-model".to_owned()
     } else {
         model_id.trim().to_owned()
     };
+    let adapter = resolve_full_route_adapter(
+        route_id,
+        data_dir,
+        &config,
+        None,
+        &model,
+        None,
+        Duration::from_secs(120),
+    )?;
     let opts = PipelineRunOptions {
         writer: (adapter.as_ref(), model.clone()),
         judge: (adapter.as_ref(), model),
@@ -1339,9 +1515,18 @@ pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> Strin
     }
 }
 
-/// Launches the live native desktop window (Windows, macOS, Linux) with OS drag-and-drop.
+/// Launches the live native desktop window (Windows, macOS, Linux) with native icon
+/// and OS drag-and-drop.
 pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    if let Some(icon) = load_embedded_window_icon() {
+        let _ = slint::BackendSelector::new()
+            .with_winit_window_attributes_hook(move |attrs| {
+                attrs.with_window_icon(Some(icon.clone()))
+            })
+            .select();
+    }
 
     let win = MainWindow::new()?;
     let state = Arc::new(Mutex::new(GuiState::load(data_dir)));
@@ -1363,20 +1548,10 @@ pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                let mut guard = lock_state(&st_dnd);
-                let msg = guard.handle_dropped_paths(std::slice::from_ref(path));
                 if let Some(w) = weak_dnd.upgrade() {
                     w.set_drag_active(false);
                     w.set_workspace_mode(1);
-                    if w.get_draft_job_id().as_str() == "assignment-01"
-                        || w.get_draft_job_id().trim().is_empty()
-                    {
-                        let suggested =
-                            suggest_job_id(&guard.staged_files, w.get_draft_prompt().as_str());
-                        w.set_draft_job_id(SharedString::from(suggested));
-                    }
-                    guard.sync_staged_files(&w);
-                    w.set_status_message(SharedString::from(msg));
+                    stage_paths_into_window(&st_dnd, &w, std::slice::from_ref(path));
                 }
             }
             _ => {}
@@ -1385,6 +1560,29 @@ pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
     });
 
     win.run()
+}
+
+fn load_embedded_window_icon() -> Option<slint::winit_030::winit::window::Icon> {
+    static ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let buf_len = reader.output_buffer_size()?;
+    let mut buf = vec![0u8; buf_len];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let pixels = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => pixels.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &[r, g, b] in pixels.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    slint::winit_030::winit::window::Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
 /// Renders real pixel-perfect 1280x800 PNG screenshots directly from the compiled Slint
@@ -1473,9 +1671,13 @@ pub fn render_screenshots_to_dir(
     win.set_quiz_revealed(true);
     capture("gui-phosphor-quiz.png")?;
 
-    // 4. Amber CRT - Clean Routes Inventory
+    // 4. Amber CRT - Clean Routes Inventory & Spend-Cap Controls
     win.set_theme_mode(3);
     win.set_workspace_mode(3);
+    win.set_config_local_url(SharedString::from("http://127.0.0.1:11434"));
+    win.set_config_run_cap_usd(SharedString::from("0.50"));
+    win.set_config_week_cap_usd(SharedString::from("5.00"));
+    win.set_pending_policy_route(SharedString::default());
     win.set_routes(ModelRc::new(VecModel::from(demo_route_rows())));
     capture("gui-amber-routes.png")?;
 
@@ -1536,6 +1738,8 @@ fn demo_route_rows() -> Vec<RouteRow> {
             billing: SharedString::from("local"),
             status: SharedString::from("Ready"),
             ready: true,
+            enabled: true,
+            can_toggle: false,
             detail: SharedString::from("http://127.0.0.1:11434 (loopback)"),
             models: SharedString::from("qwen2.5:14b, llama3.3:8b"),
         },
@@ -1545,6 +1749,8 @@ fn demo_route_rows() -> Vec<RouteRow> {
             billing: SharedString::from("subscription"),
             status: SharedString::from("Opt-in required"),
             ready: false,
+            enabled: false,
+            can_toggle: true,
             detail: SharedString::from("codex on PATH (--ephemeral --sandbox read-only)"),
             models: SharedString::default(),
         },
@@ -1554,6 +1760,8 @@ fn demo_route_rows() -> Vec<RouteRow> {
             billing: SharedString::from("subscription"),
             status: SharedString::from("Opt-in required"),
             ready: false,
+            enabled: false,
+            can_toggle: true,
             detail: SharedString::from("claude on PATH (DISABLE_TELEMETRY=1)"),
             models: SharedString::default(),
         },
@@ -1563,6 +1771,8 @@ fn demo_route_rows() -> Vec<RouteRow> {
             billing: SharedString::from("metered"),
             status: SharedString::from("Not found"),
             ready: false,
+            enabled: false,
+            can_toggle: true,
             detail: SharedString::from("env:OPENROUTER_API_KEY (unset; spend caps required)"),
             models: SharedString::default(),
         },

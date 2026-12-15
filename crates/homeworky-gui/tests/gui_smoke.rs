@@ -14,7 +14,10 @@ use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::schema::QuestionsFile;
-use homeworky_gui::workspace::save_question_answer;
+use homeworky_gui::workspace::{
+    build_intake_sources, export_job_docx, probe_routes_snapshot, save_question_answer,
+    save_route_settings_to_config, set_route_opt_in,
+};
 use homeworky_gui::{GuiState, render_screenshots_to_dir};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -233,6 +236,128 @@ fn gui_state_handles_dropped_files_and_open_question_answers() {
     assert_eq!(
         qf.questions[0].answer.as_deref(),
         Some("Earth Science Unit 3")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_docx_drop_extract_and_export_roundtrip() {
+    let root = temp_root("wave15d-docx");
+    let data = DataDir::new(&root);
+
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        course: Some("Environmental Science 201".into()),
+        about_me: Some("Focuses on civic water systems.".into()),
+        style_guide: Some("APA".into()),
+        writing_preferences: Some("Concise active voice.".into()),
+    };
+    ProfileStore::new(&data)
+        .save(&profile)
+        .expect("save profile");
+
+    let docx_prompt = root.join("stormwater-assignment.docx");
+    homeworky_docs::docx::export_markdown_to_docx(
+        "# Stormwater Gardens Essay\n\nWrite a 500 word essay analyzing neighborhood rain gardens.\n\n1. Explain infiltration mechanics.\n2. Address maintenance trade-offs.\n\n| Criterion | Weight |\n| --- | --- |\n| Evidence | 50% |\n| Trade-offs | 50% |\n",
+        "Stormwater Gardens Essay",
+        &docx_prompt,
+    )
+    .expect("compose docx prompt");
+
+    let mut state = GuiState::load(data.clone());
+    let drop_msg = state.handle_dropped_paths(&[docx_prompt]);
+    assert!(
+        drop_msg.contains("Attached 1 file(s)"),
+        "unexpected: {drop_msg}"
+    );
+    assert_eq!(state.staged_files[0].kind_label, "DOCX");
+    assert!(state.staged_files[0].is_text);
+
+    let sources = build_intake_sources(&state.staged_files, "");
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "stormwater-docx".into(),
+            sources,
+            explicit_date: Some("2026-12-14".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 14,
+            },
+        },
+    )
+    .expect("intake from docx");
+    assert!(intake.requirements.tasks.len() >= 2);
+    assert!(intake.requirements.rubric.len() >= 2);
+
+    fs::write(
+        intake.layout.draft_dir().join("full-draft.md"),
+        "## Infiltration Mechanics\n\nRain gardens filter urban runoff through engineered soils [S1].\n",
+    )
+    .expect("write draft");
+    let bind = ProfileBind::read_from_job(&intake.layout).expect("bind");
+    run_voice_and_deliver(
+        &intake.layout,
+        &intake.requirements,
+        &bind,
+        None,
+        1,
+        &VoiceOptions {
+            retonr_binary: None,
+            export_docx: false,
+            fun_tone: FunTone::Chill,
+        },
+    )
+    .expect("deliver");
+
+    state.reload_workspace(Some("stormwater-docx"));
+    let job = state
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "stormwater-docx")
+        .expect("loaded job");
+    let exported = export_job_docx(job).expect("export docx");
+    assert!(exported.is_file());
+    let readback = homeworky_docs::docx::extract_docx(&exported).expect("read exported docx");
+    assert!(readback.text.contains("Infiltration Mechanics"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_route_settings_and_opt_in_roundtrip() {
+    let root = temp_root("wave15d-routes");
+    let data = DataDir::new(&root);
+
+    save_route_settings_to_config(&data, "http://127.0.0.1:11434", "0.75", "6.00")
+        .expect("save route settings");
+    set_route_opt_in(&data, "openrouter", true).expect("opt in openrouter");
+    let snap = probe_routes_snapshot(&data);
+    assert_eq!(snap.paid_cap_per_run_cents, Some(75));
+    assert_eq!(snap.paid_cap_per_week_cents, Some(600));
+    assert!(
+        snap.routes
+            .iter()
+            .any(|r| r.id == "openrouter" && r.enabled && r.can_toggle)
+    );
+    assert!(snap.runnable_routes.iter().any(|r| r == "openrouter"));
+
+    set_route_opt_in(&data, "openrouter", false).expect("disable openrouter");
+    let snap2 = probe_routes_snapshot(&data);
+    assert!(
+        snap2
+            .routes
+            .iter()
+            .any(|r| r.id == "openrouter" && !r.enabled)
     );
 
     let _ = fs::remove_dir_all(&root);

@@ -37,7 +37,7 @@ The fuller write-up, including a short note on responsibility, is in [docs/why.m
 - You're responsible for how you use the output.
 - This is not legal advice.
 
-Status: implemented across Waves 1 through 14. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
+Status: implemented across Waves 1 through 15. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add pure-Rust PDF/DOCX/ODT extraction and `.docx` export (`crates/homeworky-docs`), isolated HTTPS/TLS metered routes with mandatory spend caps (`crates/homeworky-routes`), the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
 
 ## Interface
 
@@ -45,13 +45,13 @@ One Rust engine sits behind every surface: CLI, Agent Skills, Agent Plugins 1.0,
 
 ### Rendered Markdown Deliverable (Dark Theme)
 
-The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids. Documents render as formatted Markdown with copy and output-folder actions.
+The primary deliverable is written to `output/<job-id>/` first and is never delayed or gated by optional learning aids. Documents render as formatted Markdown with Copy Markdown, native pure-Rust `Export .docx`, and Open Folder actions.
 
 ![homeworky native desktop app in Dark theme showing a rendered Markdown essay deliverable](docs/screenshots/gui-dark-deliverable.png)
 
 ### Drag-and-Drop Assignment and Live Drafting (Dark Theme)
 
-Drop assignment prompts, rubrics, prior examples, PDFs, or screenshots right into the window, pick your profile and local model, and track live stage progress across Stages 1 through 9.
+Drop assignment prompts, rubrics, prior examples, `.pdf`, `.docx`, `.odt`, or screenshots right into the window (or click **Browse Files...**), pick your profile and route, and track live stage progress across Stages 1 through 9.
 
 ![homeworky native desktop app in Dark theme showing drag-and-drop file staging and live stage progress](docs/screenshots/gui-dark-drop-cook.png)
 
@@ -73,9 +73,9 @@ Every job includes an optional, skippable study guide opening with 2-minute and 
 
 ![homeworky native desktop app in Phosphor Green CRT theme showing opt-in Quiz me with Hype tone](docs/screenshots/gui-phosphor-quiz.png)
 
-### Local-First Routes Inventory (Amber CRT)
+### Local-First Routes, Spend Caps, and Explicit Opt-In (Amber CRT)
 
-Read-only loopback discovery with explicit opt-in gates for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
+Read-only loopback discovery with in-app local endpoint and per-run / per-week USD spend caps, explicit policy-confirmation opt-in toggles for hosted APIs and subscription CLIs, zero telemetry, and built-in `AccessKit` accessibility.
 
 ![homeworky native desktop app in Amber CRT theme showing local-first routes inventory](docs/screenshots/gui-amber-routes.png)
 
@@ -206,7 +206,7 @@ Your school, instructor, or employer may have rules about AI assistance and disc
 - Intake is framing, not only a file drop. The agent builds the brief and asks only for what it cannot infer.
 - One engine, several surfaces. Skills, plugins, and MCP servers are packaging. The local app, and a maybe-later local web app, call the same pipeline.
 - Exceptionally well made. Typography, accessibility, keyboard-first use, clear empty and error states, and fast startup, to professional December 2026 standards. Phosphor themes are a fun option next to excellent light and dark defaults.
-- Rust, few dependencies, fast, and tested. The core `homeworky` engine and CLI have zero external dependencies; companion workspace crates (`homeworky-mcp`, `homeworky-tui`, `homeworky-gui`) isolate surface dependencies cleanly. Native office format crates remain an open question and have not been added.
+- Rust, few dependencies, fast, and tested. The core `homeworky` engine and CLI have zero external dependencies; companion workspace crates (`homeworky-docs`, `homeworky-routes`, `homeworky-mcp`, `homeworky-tui`, `homeworky-gui`) isolate format, TLS, and surface dependencies cleanly.
 
 The full list, including what homeworky will not do, is in [docs/non-goals.md](docs/non-goals.md). Binding agent rules and invariants are in [AGENTS.md](AGENTS.md).
 
@@ -229,7 +229,7 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 | Release notes and changelog | [CHANGELOG.md](CHANGELOG.md) |
 | Why homeworky | [docs/why.md](docs/why.md) |
 | Origin story | [docs/origin.md](docs/origin.md) |
-| Plan in waves (Waves 0 through 10) | [ROADMAP.md](ROADMAP.md) |
+| Plan in waves (Waves 0 through 16) | [ROADMAP.md](ROADMAP.md) |
 | Intake and framing, stages, adapters, quota planner, QA, packaging surfaces, design bar | [docs/architecture.md](docs/architecture.md) |
 | Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
 | Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |

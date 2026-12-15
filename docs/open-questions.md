@@ -1,6 +1,6 @@
 # Open questions
 
-In priority order, each with its current status and recommendation. Waves 0 through 10 resolved the core architectural and surface questions; remaining open items cover future optional capabilities (OCR, native office form fill-in, YouTube editor OAuth, and crate sharing with devvy).
+In priority order, each with its current status and recommendation. Waves 0 through 15 resolved the core architectural, surface, pure-Rust document format, and isolated TLS route questions; remaining open items cover future optional capabilities (vision intake, YouTube editor OAuth, and crate sharing with devvy).
 
 ## 1. License
 
@@ -17,13 +17,13 @@ Baseline shipped in Waves 2 and 7 (`src/retonr.rs`, `src/deliver.rs`, `README.md
 - The original idea said retonr removes "AI slop and watermarking". retonr's README says it "does not market or offer watermark removal" and "does not target detectors" (`readme.md:30-32`). Recommendation: homeworky never claims mark removal or detector results. It describes stage 9 as a voice and wording pass in retonr, and treats obvious stock phrasing in its own draft as an editorial defect before that handoff. Further naturalness work stays a retonr issue, not a second engine here.
 - retonr's docs name "academic misconduct" in its misuse list (`docs/security.md:604-606`) and put high-stakes assessment outside its initial users (`docs/product.md:41,45`). Recommendation: keep the neutral responsibility note in the README, lead with the general long-form use cases, and ask whether retonr wants assignment-style use as a supported workflow.
 
-## 4. Document format support and dependencies (partially resolved)
+## 4. Document format support and dependencies (resolved)
 
-Baseline shipped in Wave 7 (`src/deliver.rs`): Compose writes structured Markdown (`deliverable.md`) plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` (zero Cargo format crates added); Fill writes `filled-draft.md`, `answers.json`, and `original.txt`. Still open: native DOCX/ODT/PDF AcroForm form-field fill-in. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
+Resolved across Waves 7 and 15: the core `homeworky` CLI stays zero external dependencies (Markdown compose plus optional system `pandoc --sandbox` export), while companion workspace crate `crates/homeworky-docs` (`unsafe_code = "forbid"`, pure Rust `lopdf`, `quick-xml`, and `zip` with `zlib-rs`) delivers bounded PDF text and `AcroForm` extraction, DOCX text and rubric-table extraction, package-preserving DOCX `<w:sdt>`/legacy and ODT form fill-in, and native pure-Rust `.docx` export wired directly into `homeworky-gui`. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
 
-## 5. Image, photo, screenshot, and scanned-PDF intake (open)
+## 5. Image, photo, screenshot, and scanned-PDF intake (partially resolved)
 
-Intake preserves images, screenshots, and unread PDFs in `brief/` and records open gaps (`src/intake.rs`, Wave 1). Local OCR or opted-in vision intake remains open before adding any OCR/CV dependency.
+Baseline shipped in Waves 1 and 15: intake preserves images, screenshots, and scanned PDFs untouched in `brief/` and records open gaps (`src/intake.rs`); `crates/homeworky-docs` adds a strictly local, opt-in `tesseract` CLI bridge (`run_local_tesseract_ocr`, off by default, bounded output, scrubbed API key env). Still open: optional local or opted-in vision-model intake for handwritten math and diagrams.
 
 ## 6. Video lessons, transcripts, and terms (partially resolved)
 
@@ -55,7 +55,7 @@ Resolved in Waves 2 and 7 (`src/retonr.rs`, `src/deliver.rs`): Stage 9 uses the 
 
 ## 13. Subscription fan-out and hosted-route policy (partially resolved)
 
-Baseline shipped in Waves 2, 3, and 6 (`src/routes.rs`, `src/planner.rs`, `src/deliver.rs`): local is the guaranteed path; hosted APIs and subscription CLIs stay off until per-route `--accept-policy` opt-in; policy refusals are terminal logged end states (`auto_rerouted: false`); receipts record host and model per call. Still open: formal OpenRouter terms review and vendor interpretation of bulk orchestration under individual plans.
+Baseline shipped across Waves 2, 3, 6, 12, and 15 (`src/routes.rs`, `src/planner.rs`, `crates/homeworky-routes`): local is the guaranteed path; hosted HTTPS metered routes (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`) live in the isolated `crates/homeworky-routes` crate with mandatory opt-in, positive per-run and per-week USD spend caps, known integer-cent pricing, `max_redirects(0)`, and zero silent fallback; subscription CLIs stay off until per-route policy opt-in; policy refusals are terminal logged end states (`auto_rerouted: false`); receipts record host and model per call. Still open: formal OpenRouter terms review and vendor interpretation of bulk orchestration under individual plans.
 
 ## 14. Relationship to devvy (open)
 
@@ -63,7 +63,7 @@ devvy has quota and route policy work in design (issue #42 and related). Recomme
 
 ## 15. Packaging surfaces and build order (resolved)
 
-Resolved across Waves 1, 8, 9, and 10: CLI (`homeworky`), portable Agent Skill (`skills/homeworky/SKILL.md`), Agent Plugins 1.0 (`homeworky-plugin/`), MCP `2026-07-28` server (`crates/homeworky-mcp` workspace crate on `rmcp 3.12.1`), native TUI (`crates/homeworky-tui`), and native desktop GUI (`crates/homeworky-gui` on Slint 1.19.1) all share the single core engine. See [cli-and-surfaces.md](cli-and-surfaces.md).
+Resolved across Waves 1 through 15: CLI (`homeworky`), portable Agent Skill (`skills/homeworky/SKILL.md`), Agent Plugins 1.0 (`homeworky-plugin/`), MCP `2026-07-28` server (`crates/homeworky-mcp` on `rmcp 3.12.1`), native TUI (`crates/homeworky-tui`), native desktop GUI (`crates/homeworky-gui` on Slint 1.19.1), pure-Rust document engine (`crates/homeworky-docs`), and isolated TLS metered route crate (`crates/homeworky-routes`) all share the single zero-dependency core engine. See [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## 16. CI toolchain install (resolved)
 
@@ -79,7 +79,7 @@ Baseline shipped in Wave 3 (`src/planner.rs`): deterministic whole-run stage res
 
 ## 19. Slint royalty-free attribution (resolved)
 
-Resolved in Wave 10 ([GUI spike](research/gui-spike.md)): Slint 1.19.1 under Royalty-Free License v2.0 was selected for built-in `AccessKit` accessibility, with an `AboutSlint` panel reachable from Tab 5 (`Routes & About`) in `crates/homeworky-gui`.
+Resolved in Waves 10 and 13 ([GUI spike](research/gui-spike.md)): Slint 1.19.1 under Royalty-Free License v2.0 was selected for built-in `AccessKit` accessibility, with an `AboutSlint` panel reachable from the on-demand `About` dialog in `crates/homeworky-gui`.
 
 ## 20. Typography and font licensing (resolved)
 

@@ -113,7 +113,7 @@ Exit: Met (`tests/wave10_hardening_fuzz_and_prune.rs`, `tests/security_and_bug_r
 
 ## Wave 11: Correctness, retention locking, rubric precedence, and exact quiz grading (complete)
 
-- Removed erroneous `cooldown` on `rust-toolchain` in `.github/dependabot.yml` (issue #7; repo settings remain gated on maintainer approval).
+- Removed erroneous `cooldown` on `rust-toolchain` in `.github/dependabot.yml` (issue #7), aligned `.github/workflows/dependency-auto-merge.yml` with security updates, enabled repository auto-merge and Dependabot security updates, and activated the `main` required-checks ruleset (`fmt, clippy, test`).
 - Hardened `prune_apply` (`src/retention.rs`, issue #10): requires valid `meta.json` whose `job_id` matches the directory name (preserving legacy/unverified directories), coordinates `pin`, `refresh`, and deletion through per-job locks, and rechecks pin/age eligibility inside the lock before removal.
 - Enforced intake source-role separation and order-independent conflict surfacing (`src/intake.rs`, `src/schema.rs`, `src/cli.rs`, issue #11): prior examples (`--example` or labeled prior samples) never override the current assignment rubric, citation style, or word/page bounds; genuinely incomparable current sources surface explicit contradiction gaps.
 - Grounded `handoff.md` strictly in observed evidence (`src/deliver.rs`, issue #12): reports actual QA status (including when QA did not run), unresolved citations, checked rubric criteria without grade claims, and worksheet vs essay mode honestly.
@@ -144,12 +144,17 @@ Exit: Met (`crates/homeworky-gui/src/markdown.rs`, `crates/homeworky-gui/src/wor
 
 Exit: Met (`docs/support-matrix.md`, `tests/wave14_qualification_pilot.rs`, `crates/homeworky-gui/Packager.toml`, issue #13).
 
-## Wave 15 (planned, pending open-question decisions): Document formats, OCR/vision, hosted TLS crate, and model-powered tutoring
+## Wave 15: Pure-Rust document formats, TLS metered routes, and Desktop Studio v2 (core complete; release distribution planned)
 
-- Native PDF text extraction, DOCX/ODT/AcroForm form fill-in, and local OCR / opted-in vision intake (open questions #4 and #5).
-- Isolated HTTPS/TLS route crate for direct OpenRouter / metered API execution while keeping root `homeworky` zero external dependencies.
-- Route-powered subject-specific Quick lessons and Quiz me generation validated by `lint_quick_lessons` and the deterministic exact rational oracle.
-- Multi-OS release builds, signing/notarization, and live NVDA / VoiceOver / Orca screen-reader and CJK IME validation.
+Implemented in isolated companion workspace crates (keeping the core `homeworky` engine and CLI strictly zero external dependencies):
+
+- **Pure-Rust document engine (`crates/homeworky-docs`, `unsafe_code = "forbid"`)**: bounded ZIP/XML/PDF safety guards (`24 MiB` file cap, `16 MiB` per-entry / `48 MiB` total stream caps, `512` entry limit, path-traversal checks), DOCX text and rubric-table extraction + `<w:sdt>`/legacy form-field discovery and package-preserving fill-in + pure-Rust `.docx` Markdown export (zero `pandoc` needed), ODT text extraction and ODF-compliant fill-in (preserving uncompressed `mimetype` at entry 0), pure-Rust PDF text + `AcroForm` extraction with honest `ScannedOrImageOnly` classification, and strictly local opt-in `tesseract` CLI OCR bridge (`tests/docs_roundtrip_and_security.rs`).
+- **Isolated HTTPS/TLS metered route crate (`crates/homeworky-routes`, `unsafe_code = "forbid"`)**: direct `ureq 3.6` + `rustls` HTTPS execution for explicitly opted-in metered providers (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`) with mandatory positive per-run and per-week USD spend caps, known integer-cent pricing enforcement, `max_redirects(0)`, environment-only API keys scrubbed from all errors, zero silent fallback, and `lint_quick_lessons`-guarded optional study-guide enrichment (`tests/metered_routes_security.rs`).
+- **Desktop Studio v2 (`crates/homeworky-gui`)**: wired `homeworky-docs` into drag-and-drop and native OS `Browse Files...` dialog (`rfd`, pure-Rust `xdg-portal` on Linux), added one-click pure-Rust `Export .docx` directly from the Document toolbar, wired `homeworky-routes` into live background drafting and retune, added in-app Local Endpoint + USD Spend Cap controls and explicit policy-confirmation opt-in route toggles, and embedded the native OS window icon (`crates/homeworky-gui/tests/gui_smoke.rs`).
+
+Remaining Wave 15 distribution items (require target hardware / code-signing credentials):
+
+- Signed and notarized multi-OS installers (`.msi`/NSIS `.exe`, macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`) and live NVDA / VoiceOver / Orca screen-reader and CJK IME passes.
 
 ## Wave 16 (maybe later): self-hostable local web app
 
