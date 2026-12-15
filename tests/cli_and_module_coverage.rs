@@ -464,6 +464,7 @@ fn word_budget_section_cap_heading_cleanup_read_aloud_and_fun_tones() {
         output_mode_status: SlotStatus::Quoted,
         tasks: Vec::new(),
         rubric: Vec::new(),
+        rubric_source: None,
         format_rules: FormatRules {
             word_count_min: Some(120),
             word_count_max: Some(180),

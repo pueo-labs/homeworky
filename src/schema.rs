@@ -414,6 +414,8 @@ pub struct Requirements {
     pub tasks: Vec<RequirementTask>,
     /// Rubric criteria extracted from the assignment.
     pub rubric: Vec<RubricCriterion>,
+    /// Source label/filename that supplied the authoritative rubric, when known.
+    pub rubric_source: Option<String>,
     /// Formatting rules and header/name/date slots.
     pub format_rules: FormatRules,
     /// Open gaps requiring user input.
@@ -444,6 +446,10 @@ impl Requirements {
             (
                 "rubric".into(),
                 JsonValue::Array(self.rubric.iter().map(RubricCriterion::to_json).collect()),
+            ),
+            (
+                "rubric_source".into(),
+                opt_str_to_json(self.rubric_source.as_deref()),
             ),
             ("format_rules".into(), self.format_rules.to_json()),
             (
@@ -542,6 +548,7 @@ impl Requirements {
         for item in rubric_arr {
             rubric.push(RubricCriterion::from_json(item)?);
         }
+        let rubric_source = optional_str(value, "rubric_source")?;
 
         let Some(format_val) = value.get("format_rules") else {
             return Err(SchemaError::MissingField("format_rules"));
@@ -562,6 +569,7 @@ impl Requirements {
             output_mode_status,
             tasks,
             rubric,
+            rubric_source,
             format_rules,
             open_gaps,
         })
@@ -861,6 +869,7 @@ mod tests {
                 description: "Clear central claim".into(),
                 status: SlotStatus::Quoted,
             }],
+            rubric_source: Some("rubric.txt".into()),
             format_rules: FormatRules {
                 citation_style: Some("MLA".into()),
                 word_count_min: Some(500),

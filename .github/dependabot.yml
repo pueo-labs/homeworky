@@ -43,6 +43,3 @@ updates:
       cronjob: "43 5 * * *"
       timezone: "America/Los_Angeles"
     open-pull-requests-limit: 10
-    cooldown:
-      default-days: 2
-      semver-major-days: 5

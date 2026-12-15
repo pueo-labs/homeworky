@@ -89,10 +89,21 @@ impl UnreadSourceKind {
 /// Input source passed to [`run_intake`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeSource {
-    /// A UTF-8 text or Markdown file on disk.
+    /// A UTF-8 text or Markdown file on disk representing the current assignment or rubric.
     TextFile(PathBuf),
-    /// Pasted plain text provided via stdin or an API caller.
+    /// Pasted plain text provided via stdin or an API caller for the current assignment.
     PastedText {
+        /// Short label for the saved file in `brief/`.
+        label: String,
+        /// Raw pasted text.
+        content: String,
+    },
+    /// A prior work sample or example file on disk (preserved as context; never overrides
+    /// the current assignment's rubric, citation style, or length constraints).
+    PriorExampleFile(PathBuf),
+    /// Pasted prior work sample or example text (preserved as context; never overrides
+    /// the current assignment's rubric, citation style, or length constraints).
+    PriorExampleText {
         /// Short label for the saved file in `brief/`.
         label: String,
         /// Raw pasted text.
@@ -349,10 +360,77 @@ pub fn run_intake(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceRole {
+    CurrentAssignment,
+    PriorExample,
+}
+
+impl SourceRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::CurrentAssignment => "current_assignment",
+            Self::PriorExample => "prior_example",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct IngestedTextDoc {
+    label: String,
+    content: String,
+}
+
 struct IngestedSources {
-    combined_text: String,
+    current_docs: Vec<IngestedTextDoc>,
+    prior_examples: Vec<IngestedTextDoc>,
     unread_notes: Vec<(String, UnreadSourceKind, String)>,
     link_notes: Vec<String>,
+}
+
+fn classify_text_source_role(label: &str, content: &str) -> SourceRole {
+    let label_lower = label.to_ascii_lowercase();
+    let label_claims_current = label_lower.contains("rubric")
+        || label_lower.contains("assignment")
+        || label_lower.contains("prompt")
+        || label_lower.contains("current")
+        || label_lower.contains("worksheet")
+        || label_lower.contains("syllabus");
+    let label_looks_example = label_lower.contains("prior")
+        || label_lower.contains("example")
+        || label_lower.contains("sample")
+        || label_lower.contains("old-draft")
+        || label_lower.contains("old_draft")
+        || label_lower.contains("previous")
+        || label_lower.contains("model-essay")
+        || label_lower.contains("model_essay");
+    if label_looks_example && !label_claims_current {
+        return SourceRole::PriorExample;
+    }
+
+    for line in content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(3)
+    {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("prior example")
+            || lower.contains("older sample")
+            || lower.contains("prior sample")
+            || lower.contains("previous submission")
+            || lower.contains("sample essay")
+            || lower.contains("sample paper")
+            || lower.contains("example essay")
+            || lower.contains("example submission")
+            || lower.contains("for reference only")
+            || lower.starts_with("old draft")
+        {
+            return SourceRole::PriorExample;
+        }
+    }
+
+    SourceRole::CurrentAssignment
 }
 
 fn verify_regular_bounded_file(path: &Path) -> Result<(), IntakeError> {
@@ -376,78 +454,156 @@ fn verify_regular_bounded_file(path: &Path) -> Result<(), IntakeError> {
     Ok(())
 }
 
-fn ingest_sources(
-    layout: &JobLayout,
-    sources: &[IntakeSource],
-) -> Result<IngestedSources, IntakeError> {
-    let mut combined_text = String::new();
-    let mut manifest_items = Vec::new();
-    let mut unread_notes = Vec::new();
-    let mut link_notes = Vec::new();
-    let mut text_index: usize = 0;
+struct IngestAccumulator<'a> {
+    layout: &'a JobLayout,
+    current_docs: Vec<IngestedTextDoc>,
+    prior_examples: Vec<IngestedTextDoc>,
+    manifest_items: Vec<JsonValue>,
+    unread_notes: Vec<(String, UnreadSourceKind, String)>,
+    link_notes: Vec<String>,
+    text_index: usize,
+}
 
-    for (idx, src) in sources.iter().enumerate() {
+impl IngestAccumulator<'_> {
+    fn record_text(
+        &mut self,
+        kind: &str,
+        role: SourceRole,
+        key_name: &str,
+        key_value: String,
+        label: String,
+        content: String,
+    ) -> Result<(), IntakeError> {
+        self.text_index += 1;
+        let prefix = match role {
+            SourceRole::CurrentAssignment => "source",
+            SourceRole::PriorExample => "example",
+        };
+        let file_name = format!("{prefix}-{:02}.txt", self.text_index);
+        write_atomic(
+            &self.layout.brief_dir().join(&file_name),
+            content.as_bytes(),
+        )?;
+        let doc = IngestedTextDoc { label, content };
+        match role {
+            SourceRole::CurrentAssignment => self.current_docs.push(doc),
+            SourceRole::PriorExample => self.prior_examples.push(doc),
+        }
+        self.manifest_items.push(JsonValue::Object(vec![
+            ("kind".into(), JsonValue::string(kind)),
+            ("role".into(), JsonValue::string(role.as_str())),
+            (key_name.into(), JsonValue::string(key_value)),
+            ("stored_as".into(), JsonValue::string(file_name)),
+            ("readable".into(), JsonValue::Bool(true)),
+        ]));
+        Ok(())
+    }
+
+    fn ingest_one(&mut self, idx: usize, src: &IntakeSource) -> Result<(), IntakeError> {
         match src {
             IntakeSource::TextFile(path) => {
                 verify_regular_bounded_file(path)?;
                 let content = fs::read_to_string(path)?;
-                text_index += 1;
-                let file_name = format!("source-{text_index:02}.txt");
-                write_atomic(&layout.brief_dir().join(&file_name), content.as_bytes())?;
-                append_source_text(&mut combined_text, &content);
-                manifest_items.push(JsonValue::Object(vec![
-                    ("kind".into(), JsonValue::string("text_file")),
-                    (
-                        "original".into(),
-                        JsonValue::string(path.to_string_lossy().into_owned()),
-                    ),
-                    ("stored_as".into(), JsonValue::string(file_name)),
-                    ("readable".into(), JsonValue::Bool(true)),
-                ]));
+                let label = file_label(path, "source.txt");
+                let role = classify_text_source_role(&label, &content);
+                self.record_text(
+                    "text_file",
+                    role,
+                    "original",
+                    path.to_string_lossy().into_owned(),
+                    label,
+                    content,
+                )
             }
             IntakeSource::PastedText { label, content } => {
-                text_index += 1;
-                let file_name = format!("source-{text_index:02}.txt");
-                write_atomic(&layout.brief_dir().join(&file_name), content.as_bytes())?;
-                append_source_text(&mut combined_text, content);
-                manifest_items.push(JsonValue::Object(vec![
-                    ("kind".into(), JsonValue::string("pasted_text")),
-                    ("label".into(), JsonValue::string(label)),
-                    ("stored_as".into(), JsonValue::string(file_name)),
-                    ("readable".into(), JsonValue::Bool(true)),
-                ]));
+                let role = classify_text_source_role(label, content);
+                self.record_text(
+                    "pasted_text",
+                    role,
+                    "label",
+                    label.clone(),
+                    label.clone(),
+                    content.clone(),
+                )
             }
+            IntakeSource::PriorExampleFile(path) => {
+                verify_regular_bounded_file(path)?;
+                let content = fs::read_to_string(path)?;
+                let label = file_label(path, "example.txt");
+                self.record_text(
+                    "prior_example_file",
+                    SourceRole::PriorExample,
+                    "original",
+                    path.to_string_lossy().into_owned(),
+                    label,
+                    content,
+                )
+            }
+            IntakeSource::PriorExampleText { label, content } => self.record_text(
+                "prior_example_text",
+                SourceRole::PriorExample,
+                "label",
+                label.clone(),
+                label.clone(),
+                content.clone(),
+            ),
             IntakeSource::UnreadFile { path, kind } => {
                 verify_regular_bounded_file(path)?;
-                let orig_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("attachment");
-                let safe_name = sanitize_attachment_name(idx + 1, orig_name);
-                fs::copy(path, layout.brief_dir().join(&safe_name))?;
+                let orig_name = file_label(path, "attachment");
+                let safe_name = sanitize_attachment_name(idx + 1, &orig_name);
+                fs::copy(path, self.layout.brief_dir().join(&safe_name))?;
                 let orig_display = path.to_string_lossy().into_owned();
-                unread_notes.push((safe_name.clone(), *kind, orig_display.clone()));
-                manifest_items.push(JsonValue::Object(vec![
+                self.unread_notes
+                    .push((safe_name.clone(), *kind, orig_display.clone()));
+                self.manifest_items.push(JsonValue::Object(vec![
                     ("kind".into(), JsonValue::string(kind.as_str())),
                     ("original".into(), JsonValue::string(orig_display)),
                     ("stored_as".into(), JsonValue::string(safe_name)),
                     ("readable".into(), JsonValue::Bool(false)),
                 ]));
+                Ok(())
             }
             IntakeSource::UnfetchedLink(url) => {
-                link_notes.push(url.clone());
-                manifest_items.push(JsonValue::Object(vec![
+                self.link_notes.push(url.clone());
+                self.manifest_items.push(JsonValue::Object(vec![
                     ("kind".into(), JsonValue::string("link")),
                     ("url".into(), JsonValue::string(url)),
                     ("fetched".into(), JsonValue::Bool(false)),
                 ]));
+                Ok(())
             }
         }
+    }
+}
+
+fn file_label(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn ingest_sources(
+    layout: &JobLayout,
+    sources: &[IntakeSource],
+) -> Result<IngestedSources, IntakeError> {
+    let mut acc = IngestAccumulator {
+        layout,
+        current_docs: Vec::new(),
+        prior_examples: Vec::new(),
+        manifest_items: Vec::new(),
+        unread_notes: Vec::new(),
+        link_notes: Vec::new(),
+        text_index: 0,
+    };
+
+    for (idx, src) in sources.iter().enumerate() {
+        acc.ingest_one(idx, src)?;
     }
 
     let manifest = JsonValue::Object(vec![
         ("schema_version".into(), JsonValue::u64(SCHEMA_VERSION)),
-        ("sources".into(), JsonValue::Array(manifest_items)),
+        ("sources".into(), JsonValue::Array(acc.manifest_items)),
     ]);
     write_atomic(
         &layout.brief_dir().join("sources-manifest.json"),
@@ -455,9 +611,10 @@ fn ingest_sources(
     )?;
 
     Ok(IngestedSources {
-        combined_text,
-        unread_notes,
-        link_notes,
+        current_docs: acc.current_docs,
+        prior_examples: acc.prior_examples,
+        unread_notes: acc.unread_notes,
+        link_notes: acc.link_notes,
     })
 }
 
@@ -466,6 +623,275 @@ fn append_source_text(combined: &mut String, part: &str) {
         combined.push_str("\n\n");
     }
     combined.push_str(part);
+}
+
+fn rubric_signature(criteria: &[RubricCriterion]) -> Vec<(String, String, String)> {
+    criteria
+        .iter()
+        .map(|c| {
+            (
+                c.name.trim().to_ascii_lowercase(),
+                c.weight
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase(),
+                c.description.trim().to_ascii_lowercase(),
+            )
+        })
+        .collect()
+}
+
+fn summarize_rubric_criteria(rubric: &[RubricCriterion]) -> String {
+    rubric
+        .iter()
+        .map(|r| match &r.weight {
+            Some(w) => format!("{} ({w})", r.name),
+            None => r.name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn resolve_authoritative_rubric(
+    docs: &[IngestedTextDoc],
+    open_gaps: &mut Vec<OpenGap>,
+) -> (Vec<RubricCriterion>, Option<String>, BriefSlot) {
+    let mut found: Vec<(String, Vec<RubricCriterion>)> = Vec::new();
+    for doc in docs {
+        let parsed = parse_rubric_table(&doc.content);
+        if !parsed.is_empty() {
+            found.push((doc.label.clone(), parsed));
+        }
+    }
+    if found.is_empty() {
+        let slot = build_rubric_slot(open_gaps, &[], None);
+        return (Vec::new(), None, slot);
+    }
+
+    let mut distinct: Vec<(Vec<String>, Vec<RubricCriterion>)> = Vec::new();
+    for (label, criteria) in found {
+        let sig = rubric_signature(&criteria);
+        if let Some((labels, _)) = distinct
+            .iter_mut()
+            .find(|(_, existing)| rubric_signature(existing) == sig)
+        {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        } else {
+            distinct.push((vec![label], criteria));
+        }
+    }
+
+    if distinct.len() == 1 {
+        let (labels, criteria) = distinct.into_iter().next().expect("single rubric");
+        let source_label = labels.join(", ");
+        let slot = build_rubric_slot(open_gaps, &criteria, Some(&source_label));
+        return (criteria, Some(source_label), slot);
+    }
+
+    let choices: Vec<String> = distinct
+        .iter()
+        .map(|(labels, criteria)| {
+            format!(
+                "{}: {}",
+                labels.join("/"),
+                summarize_rubric_criteria(criteria)
+            )
+        })
+        .collect();
+    push_gap(
+        open_gaps,
+        "rubric_conflict",
+        "Conflicting rubrics were found across current assignment sources. Which exact rubric governs this assignment?"
+            .into(),
+        format!(
+            "Multiple authoritative sources define different rubric criteria ({}). Neither was silently preferred.",
+            choices.join(" vs. ")
+        ),
+        choices.clone(),
+    );
+    let slot = BriefSlot::missing(format!(
+        "Conflicting rubrics across current sources ({}); resolve before QA.",
+        choices.join(" vs. ")
+    ));
+    (Vec::new(), None, slot)
+}
+
+fn resolve_authoritative_citations(
+    docs: &[IngestedTextDoc],
+    open_gaps: &mut Vec<OpenGap>,
+) -> (Option<String>, bool) {
+    let mut per_doc: Vec<(String, String)> = Vec::new();
+    for doc in docs {
+        let styles = detect_citation_styles(&doc.content);
+        for style in styles {
+            let s = style.as_str().to_owned();
+            if !per_doc.iter().any(|(l, st)| l == &doc.label && st == &s) {
+                per_doc.push((doc.label.clone(), s));
+            }
+        }
+    }
+    let mut unique_styles: Vec<String> = Vec::new();
+    for (_, st) in &per_doc {
+        if !unique_styles.contains(st) {
+            unique_styles.push(st.clone());
+        }
+    }
+    unique_styles.sort();
+
+    if unique_styles.is_empty() {
+        return (None, false);
+    }
+    if unique_styles.len() == 1 {
+        return (unique_styles.into_iter().next(), false);
+    }
+
+    // Multiple distinct citation styles across authoritative current sources -> surface conflict.
+    let mut choices: Vec<String> = per_doc
+        .iter()
+        .map(|(label, style)| format!("{style} (from {label})"))
+        .collect();
+    choices.sort();
+    choices.dedup();
+    push_gap(
+        open_gaps,
+        "citation_style_conflict",
+        "Conflicting citation styles were found across current assignment sources. Which citation style applies?"
+            .into(),
+        format!(
+            "Current sources disagree on citation format ({}). Confirm which style governs.",
+            choices.join(" vs. ")
+        ),
+        choices,
+    );
+    (None, true)
+}
+
+fn intervals_conflict(a: (Option<u64>, Option<u64>), b: (Option<u64>, Option<u64>)) -> bool {
+    let a_lo = a.0.unwrap_or(0);
+    let a_hi = a.1.unwrap_or(u64::MAX);
+    let b_lo = b.0.unwrap_or(0);
+    let b_hi = b.1.unwrap_or(u64::MAX);
+    a_lo > b_hi || b_lo > a_hi
+}
+
+fn merge_compatible_range(
+    a: (Option<u64>, Option<u64>),
+    b: (Option<u64>, Option<u64>),
+) -> (Option<u64>, Option<u64>) {
+    let lo = match (a.0, b.0) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    };
+    let hi = match (a.1, b.1) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    };
+    (lo, hi)
+}
+
+fn describe_numeric_range(lo: Option<u64>, hi: Option<u64>, unit: &str) -> String {
+    match (lo, hi) {
+        (Some(a), Some(b)) if a == b => format!("{a} {unit}"),
+        (Some(a), Some(b)) => format!("{a}-{b} {unit}"),
+        (Some(a), None) => format!("at least {a} {unit}"),
+        (None, Some(b)) => format!("up to {b} {unit}"),
+        (None, None) => format!("unspecified {unit}"),
+    }
+}
+
+fn resolve_authoritative_bounds(
+    docs: &[IngestedTextDoc],
+    open_gaps: &mut Vec<OpenGap>,
+) -> (crate::helpers::LengthBounds, bool) {
+    let mut word_entries: Vec<(String, Option<u64>, Option<u64>)> = Vec::new();
+    let mut page_entries: Vec<(String, Option<u64>, Option<u64>)> = Vec::new();
+    for doc in docs {
+        let b = extract_length_bounds(&doc.content);
+        if b.word_min.is_some() || b.word_max.is_some() {
+            word_entries.push((doc.label.clone(), b.word_min, b.word_max));
+        }
+        if b.page_min.is_some() || b.page_max.is_some() {
+            page_entries.push((doc.label.clone(), b.page_min, b.page_max));
+        }
+    }
+
+    let mut word_conflict = false;
+    let mut resolved_word: (Option<u64>, Option<u64>) = (None, None);
+    for (_, lo, hi) in &word_entries {
+        if resolved_word.0.is_none() && resolved_word.1.is_none() {
+            resolved_word = (*lo, *hi);
+        } else if intervals_conflict(resolved_word, (*lo, *hi)) {
+            word_conflict = true;
+            break;
+        } else {
+            resolved_word = merge_compatible_range(resolved_word, (*lo, *hi));
+        }
+    }
+
+    let mut page_conflict = false;
+    let mut resolved_page: (Option<u64>, Option<u64>) = (None, None);
+    for (_, lo, hi) in &page_entries {
+        if resolved_page.0.is_none() && resolved_page.1.is_none() {
+            resolved_page = (*lo, *hi);
+        } else if intervals_conflict(resolved_page, (*lo, *hi)) {
+            page_conflict = true;
+            break;
+        } else {
+            resolved_page = merge_compatible_range(resolved_page, (*lo, *hi));
+        }
+    }
+
+    if word_conflict {
+        resolved_word = (None, None);
+        let choices: Vec<String> = word_entries
+            .iter()
+            .map(|(l, lo, hi)| format!("{} (from {l})", describe_numeric_range(*lo, *hi, "words")))
+            .collect();
+        push_gap(
+            open_gaps,
+            "length_conflict",
+            "Conflicting word-count requirements were found across current assignment sources. Which length governs?"
+                .into(),
+            format!(
+                "Current sources specify incompatible word limits ({}). Neither was silently preferred.",
+                choices.join(" vs. ")
+            ),
+            choices,
+        );
+    }
+    if page_conflict {
+        resolved_page = (None, None);
+        let choices: Vec<String> = page_entries
+            .iter()
+            .map(|(l, lo, hi)| format!("{} (from {l})", describe_numeric_range(*lo, *hi, "pages")))
+            .collect();
+        push_gap(
+            open_gaps,
+            "length_conflict",
+            "Conflicting page-count requirements were found across current assignment sources. Which length governs?"
+                .into(),
+            format!(
+                "Current sources specify incompatible page limits ({}). Neither was silently preferred.",
+                choices.join(" vs. ")
+            ),
+            choices,
+        );
+    }
+
+    (
+        crate::helpers::LengthBounds {
+            word_min: resolved_word.0,
+            word_max: resolved_word.1,
+            page_min: resolved_page.0,
+            page_max: resolved_page.1,
+        },
+        word_conflict || page_conflict,
+    )
 }
 
 fn push_gap(
@@ -486,19 +912,31 @@ fn push_gap(
     });
 }
 
+fn canonical_authoritative_docs(ingested: &IngestedSources) -> (Vec<IngestedTextDoc>, String) {
+    let mut sorted_current = ingested.current_docs.clone();
+    sorted_current.sort_by(|a, b| {
+        a.label
+            .cmp(&b.label)
+            .then_with(|| a.content.cmp(&b.content))
+    });
+    let mut authoritative_text = String::new();
+    for doc in &sorted_current {
+        append_source_text(&mut authoritative_text, &doc.content);
+    }
+    (sorted_current, authoritative_text)
+}
+
 fn build_brief_and_requirements(
     profile: &Profile,
     request: &IntakeRequest,
     ingested: &IngestedSources,
 ) -> (FramingBrief, Requirements, ProfileBind) {
-    let text = &ingested.combined_text;
+    let (sorted_current, authoritative_text) = canonical_authoritative_docs(ingested);
+    let text = authoritative_text.as_str();
     let headings = extract_headings(text);
     let title = infer_title(&headings, text, &request.job_id);
     let tasks = extract_numbered_tasks(text);
-    let rubric = parse_rubric_table(text);
-    let citations = detect_citation_styles(text);
     let header_slots = detect_header_slots(text);
-    let bounds = extract_length_bounds(text);
     let (course_from_text, unit_from_text) = extract_course_and_unit(text);
     let output_mode = detect_output_mode(text);
     let output_mode_status = if output_mode.is_some() {
@@ -506,7 +944,6 @@ fn build_brief_and_requirements(
     } else {
         SlotStatus::Missing
     };
-
     let profile_bind = profile.bind(
         request.today,
         request.explicit_date.as_deref(),
@@ -517,14 +954,12 @@ fn build_brief_and_requirements(
 
     let mut open_gaps = Vec::new();
     record_unread_and_link_gaps(&mut open_gaps, &ingested.unread_notes, &ingested.link_notes);
-
     let course_and_unit = build_course_slot(
         &mut open_gaps,
         course_from_text.as_deref(),
         unit_from_text.as_deref(),
         profile.course.as_deref(),
     );
-
     if output_mode.is_none() {
         push_gap(
             &mut open_gaps,
@@ -537,26 +972,34 @@ fn build_brief_and_requirements(
     }
 
     let instructor_ask_and_why = build_ask_slot(&mut open_gaps, extract_explicit_ask(text, &tasks));
-    let rubric_slot = build_rubric_slot(&mut open_gaps, &rubric);
-    let (format_rules, formatting_slot) =
-        extract_format_rules_and_slot(text, &headings, &citations, &header_slots, bounds);
+    let (rubric, rubric_source, rubric_slot) =
+        resolve_authoritative_rubric(&sorted_current, &mut open_gaps);
+    let (citation_style, citation_conflict) =
+        resolve_authoritative_citations(&sorted_current, &mut open_gaps);
+    let (bounds, length_conflict) = resolve_authoritative_bounds(&sorted_current, &mut open_gaps);
+    let (format_rules, formatting_slot) = extract_format_rules_and_slot(
+        text,
+        &headings,
+        citation_style,
+        citation_conflict,
+        &header_slots,
+        bounds,
+    );
     let expected_level = build_level_slot(
         &mut open_gaps,
         extract_expected_level(text).as_ref(),
         profile,
         &profile_bind,
     );
-    let prior_materials = extract_prior_materials(text).map_or_else(
-        || BriefSlot::missing("No prior work or course reading named in the prompt."),
-        |m| {
-            BriefSlot::quoted(
-                m,
-                Some("Referenced explicitly in the assignment text.".into()),
-            )
-        },
-    );
+    let prior_materials = build_prior_materials_slot(text, &ingested.prior_examples);
     let due_date_slot = build_due_date_slot(&mut open_gaps, extract_due_date(text));
-    let length_slot = build_length_slot(&mut open_gaps, bounds, output_mode, tasks.len());
+    let length_slot = if length_conflict {
+        BriefSlot::missing(
+            "Conflicting length limits across current assignment sources; confirm which applies.",
+        )
+    } else {
+        build_length_slot(&mut open_gaps, bounds, output_mode, tasks.len())
+    };
     let implied_requirements =
         build_implied_slot(output_mode, &format_rules, &profile_bind, &rubric);
 
@@ -576,7 +1019,6 @@ fn build_brief_and_requirements(
         implied_requirements,
         open_gaps: open_gaps.clone(),
     };
-
     let requirements = Requirements {
         schema_version: SCHEMA_VERSION,
         job_id: request.job_id.clone(),
@@ -585,22 +1027,49 @@ fn build_brief_and_requirements(
         output_mode_status,
         tasks,
         rubric,
+        rubric_source,
         format_rules,
         open_gaps,
     };
-
     (brief, requirements, profile_bind)
+}
+
+fn build_prior_materials_slot(text: &str, prior_examples: &[IngestedTextDoc]) -> BriefSlot {
+    let mut parts = Vec::new();
+    if !prior_examples.is_empty() {
+        let mut labels: Vec<&str> = prior_examples.iter().map(|d| d.label.as_str()).collect();
+        labels.sort_unstable();
+        parts.push(format!(
+            "Attached prior example(s) (non-governing): {}",
+            labels.join(", ")
+        ));
+    }
+    if let Some(m) = extract_prior_materials(text) {
+        parts.push(m);
+    }
+    if parts.is_empty() {
+        BriefSlot::missing("No prior work or course reading named in the prompt.")
+    } else {
+        BriefSlot::quoted(
+            parts.join("; "),
+            Some(
+                "Prior examples stay informational and never override the current assignment rubric or format rules."
+                    .into(),
+            ),
+        )
+    }
 }
 
 fn extract_format_rules_and_slot(
     text: &str,
     headings: &[crate::helpers::Heading],
-    citations: &[crate::helpers::CitationStyle],
+    citation_style: Option<String>,
+    citation_conflict: bool,
     header_slots: &crate::helpers::HeaderSlots,
     bounds: crate::helpers::LengthBounds,
 ) -> (FormatRules, BriefSlot) {
     let format_rules = FormatRules {
-        citation_style: citations.first().map(|c| c.as_str().to_owned()),
+        citation_style,
         word_count_min: bounds.word_min,
         word_count_max: bounds.word_max,
         page_count_min: bounds.page_min,
@@ -611,7 +1080,15 @@ fn extract_format_rules_and_slot(
         date_format: header_slots.detected_date_format.clone(),
         required_headings: extract_required_headings(text, headings),
     };
-    let slot = build_formatting_slot(&format_rules, &header_slots.slots);
+    let mut slot = build_formatting_slot(&format_rules, &header_slots.slots);
+    if citation_conflict {
+        let note =
+            "Citation style conflict across current assignment sources requires confirmation.";
+        slot.note = Some(match slot.note {
+            Some(existing) => format!("{existing} {note}"),
+            None => note.into(),
+        });
+    }
     (format_rules, slot)
 }
 
@@ -730,7 +1207,11 @@ fn build_ask_slot(open_gaps: &mut Vec<OpenGap>, explicit_ask: Option<String>) ->
     }
 }
 
-fn build_rubric_slot(open_gaps: &mut Vec<OpenGap>, rubric: &[RubricCriterion]) -> BriefSlot {
+fn build_rubric_slot(
+    open_gaps: &mut Vec<OpenGap>,
+    rubric: &[RubricCriterion],
+    rubric_source: Option<&str>,
+) -> BriefSlot {
     if rubric.is_empty() {
         push_gap(
             open_gaps,
@@ -741,18 +1222,12 @@ fn build_rubric_slot(open_gaps: &mut Vec<OpenGap>, rubric: &[RubricCriterion]) -
         );
         BriefSlot::missing("No rubric found in sources (never invented).")
     } else {
-        let summary = rubric
-            .iter()
-            .map(|r| match &r.weight {
-                Some(w) => format!("{} ({w})", r.name),
-                None => r.name.clone(),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        BriefSlot::quoted(
-            format!("{} criteria: {summary}", rubric.len()),
-            Some("Extracted deterministically from rubric table/list.".into()),
-        )
+        let summary = summarize_rubric_criteria(rubric);
+        let note = match rubric_source {
+            Some(src) => format!("Extracted deterministically from current rubric source '{src}'."),
+            None => "Extracted deterministically from rubric table/list.".into(),
+        };
+        BriefSlot::quoted(format!("{} criteria: {summary}", rubric.len()), Some(note))
     }
 }
 
@@ -893,14 +1368,20 @@ pub fn answer_question(
         let mode = OutputMode::parse(&answer.trim().to_ascii_lowercase())?;
         reqs.output_mode = Some(mode);
         reqs.output_mode_status = SlotStatus::Quoted;
+    } else if answered.field == "citation_style_conflict" {
+        let chosen = detect_citation_styles(answer)
+            .into_iter()
+            .next()
+            .map_or_else(|| answer.trim().to_owned(), |c| c.as_str().to_owned());
+        if !chosen.is_empty() {
+            reqs.format_rules.citation_style = Some(chosen);
+        }
     }
 
     qfile.write_to_file(&layout.questions_path())?;
     reqs.write_to_file(&layout.requirements_path())?;
     if layout.meta_path().exists() {
-        let mut meta = JobMeta::read_from_job(&layout)?;
-        meta.last_write_epoch_secs = now_epoch_secs();
-        meta.write_to_job(&layout)?;
+        let _ = crate::retention::refresh_job_meta(data_dir, job_id, now_epoch_secs());
     }
 
     Ok(answered)

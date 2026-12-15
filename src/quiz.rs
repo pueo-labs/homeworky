@@ -56,6 +56,166 @@ impl QuestionKind {
     }
 }
 
+/// Exact reduced rational quantity (`numerator / denominator`, `denominator > 0`).
+///
+/// Used by the deterministic numeric quiz oracle so value-preserving representations
+/// (such as `1/2`, `2/4`, and `0.5`) compare strictly as mathematical quantities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExactRational {
+    /// Signed reduced numerator.
+    pub numerator: i128,
+    /// Strictly positive reduced denominator.
+    pub denominator: i128,
+}
+
+impl ExactRational {
+    /// Constructs a reduced [`ExactRational`], returning `None` on zero denominator or overflow.
+    #[must_use]
+    pub fn new(numerator: i128, denominator: i128) -> Option<Self> {
+        if denominator == 0 {
+            return None;
+        }
+        let (num, den) = if denominator < 0 {
+            (numerator.checked_neg()?, denominator.checked_neg()?)
+        } else {
+            (numerator, denominator)
+        };
+        if num == 0 {
+            return Some(Self {
+                numerator: 0,
+                denominator: 1,
+            });
+        }
+        let g = gcd_u128(num.unsigned_abs(), den.unsigned_abs());
+        let g_i128 = i128::try_from(g).ok()?;
+        Some(Self {
+            numerator: num / g_i128,
+            denominator: den / g_i128,
+        })
+    }
+
+    /// Constructs an exact integer rational (`n / 1`).
+    #[must_use]
+    pub const fn from_integer(n: i128) -> Self {
+        Self {
+            numerator: n,
+            denominator: 1,
+        }
+    }
+
+    /// Parses an exact fraction string `p/q` (checked `i128`, non-zero denominator).
+    #[must_use]
+    pub fn parse_fraction(raw: &str) -> Option<Self> {
+        let (num_str, den_str) = raw.split_once('/')?;
+        if num_str.is_empty() || den_str.is_empty() || den_str.contains('/') {
+            return None;
+        }
+        if !is_signed_ascii_int(num_str) || !is_signed_ascii_int(den_str) {
+            return None;
+        }
+        let num = num_str.parse::<i128>().ok()?;
+        let den = den_str.parse::<i128>().ok()?;
+        Self::new(num, den)
+    }
+
+    /// Parses an exact signed integer or dot-decimal string (rejecting commas, exponents, and overflow).
+    #[must_use]
+    pub fn parse_decimal(raw: &str) -> Option<Self> {
+        if raw.is_empty() || raw.contains(',') || raw.contains('/') {
+            return None;
+        }
+        let (negative, unsigned) = if let Some(rest) = raw.strip_prefix('-') {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix('+') {
+            (false, rest)
+        } else {
+            (false, raw)
+        };
+        if unsigned.is_empty() {
+            return None;
+        }
+        let (int_part, frac_part) = match unsigned.split_once('.') {
+            Some((i, f)) => {
+                if f.contains('.') || (i.is_empty() && f.is_empty()) {
+                    return None;
+                }
+                (i, f)
+            }
+            None => (unsigned, ""),
+        };
+        if !int_part.bytes().all(|b| b.is_ascii_digit())
+            || !frac_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let mut mag: i128 = 0;
+        for b in int_part.bytes().chain(frac_part.bytes()) {
+            mag = mag.checked_mul(10)?.checked_add(i128::from(b - b'0'))?;
+        }
+        let scale = 10_i128.checked_pow(u32::try_from(frac_part.len()).ok()?)?;
+        let signed = if negative { mag.checked_neg()? } else { mag };
+        Self::new(signed, scale)
+    }
+}
+
+fn is_signed_ascii_int(s: &str) -> bool {
+    let digits = s
+        .strip_prefix('-')
+        .or_else(|| s.strip_prefix('+'))
+        .unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Narrow typed grading contract for explicit numeric short-answer questions.
+///
+/// Representation rules and unit policy always come from the question, never inferred from the
+/// user's response text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumericAnswerContract {
+    /// Expected exact rational quantity.
+    pub expected: ExactRational,
+    /// Whether fraction notation (`a/b`) is permitted.
+    pub allow_fraction: bool,
+    /// Whether decimal notation (`0.5`) is permitted in addition to integers.
+    pub allow_decimal: bool,
+    /// Optional required unit token (exact case-insensitive match).
+    pub required_unit: Option<String>,
+}
+
+impl NumericAnswerContract {
+    /// Convenience contract for an exact integer answer (allows exact equivalent fractions/decimals
+    /// only when opted in; defaults to integer/decimal/fraction exact rational equivalence without unit).
+    #[must_use]
+    pub const fn exact_integer(value: i128) -> Self {
+        Self {
+            expected: ExactRational::from_integer(value),
+            allow_fraction: true,
+            allow_decimal: true,
+            required_unit: None,
+        }
+    }
+
+    /// Convenience contract for an exact rational quantity allowing both fraction and decimal notation.
+    #[must_use]
+    pub const fn exact_rational(expected: ExactRational) -> Self {
+        Self {
+            expected,
+            allow_fraction: true,
+            allow_decimal: true,
+            required_unit: None,
+        }
+    }
+}
+
 /// One quiz question in the generated bank.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuizQuestion {
@@ -69,6 +229,8 @@ pub struct QuizQuestion {
     pub expected_answer: String,
     /// Keywords checked for deterministic local grading in interactive mode.
     pub key_terms: Vec<String>,
+    /// Optional narrow typed contract for explicit numeric short answers.
+    pub numeric_contract: Option<NumericAnswerContract>,
     /// Explanation citing `[S<n>]` or labeled `[judgment]`.
     pub explanation: String,
     /// Which Quick lesson this question maps back to (`"Lesson 1"` or `"Lesson 2"`).
@@ -95,12 +257,15 @@ pub struct QuizBank {
 /// Grading outcome for one interactive quiz response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerGrade {
-    /// Strong match against expected key terms.
+    /// Strong match against expected key terms or exact numeric contract.
     Correct,
     /// Some key terms present; partial credit.
     Partial,
-    /// Key concept missed.
+    /// Key concept or required quantity/unit missed.
     Incorrect,
+    /// Response could not be reliably graded deterministically (ambiguous prose, unsupported
+    /// locale separator, or numeric overflow); explicit ungraded/review outcome.
+    NeedsReview,
     /// User chose to skip this question.
     Skipped,
 }
@@ -113,6 +278,7 @@ impl AnswerGrade {
             Self::Correct => "correct",
             Self::Partial => "partial",
             Self::Incorrect => "incorrect",
+            Self::NeedsReview => "needs_review",
             Self::Skipped => "skipped",
         }
     }
@@ -144,6 +310,8 @@ pub struct QuizSessionSummary {
     pub correct: usize,
     /// Number of partial-credit answers.
     pub partial: usize,
+    /// Number of ungraded responses requiring manual review.
+    pub needs_review: usize,
     /// Number of skipped questions.
     pub skipped: usize,
     /// Quick lessons mapped to missed concepts.
@@ -179,6 +347,10 @@ impl QuizSessionSummary {
             ("attempted".into(), JsonValue::u64(self.attempted as u64)),
             ("correct".into(), JsonValue::u64(self.correct as u64)),
             ("partial".into(), JsonValue::u64(self.partial as u64)),
+            (
+                "needs_review".into(),
+                JsonValue::u64(self.needs_review as u64),
+            ),
             ("skipped".into(), JsonValue::u64(self.skipped as u64)),
             (
                 "review_lessons".into(),
@@ -249,6 +421,7 @@ pub fn generate_quiz_bank(
             prompt: pitch_prompt(level, &prompt),
             expected_answer: expected,
             key_terms: terms,
+            numeric_contract: None,
             explanation,
             lesson_ref,
             is_boss: false,
@@ -303,6 +476,7 @@ fn append_grounded_questions(
             ),
             expected_answer: task.description.clone(),
             key_terms: kw,
+            numeric_contract: None,
             explanation: format!(
                 "Requirement {} comes directly from the assignment brief [{first_src}].",
                 task.id
@@ -330,6 +504,7 @@ fn append_grounded_questions(
                 src.title
             ),
             key_terms: kw,
+            numeric_contract: None,
             explanation: format!(
                 "Grounded in source [{}] ({}). Every factual claim in the draft traces back to a stored source.",
                 src.id, src.url_or_citation
@@ -357,6 +532,7 @@ fn append_grounded_questions(
                 crit.description
             ),
             key_terms: kw,
+            numeric_contract: None,
             explanation: format!(
                 "Rubric criterion {} guides revision and ranks drafts (never a predicted grade) [judgment].",
                 crit.id
@@ -435,6 +611,7 @@ fn pad_to_minimum_questions(
             prompt: pitch_prompt(level, &prompt),
             expected_answer: expected,
             key_terms: terms,
+            numeric_contract: None,
             explanation,
             lesson_ref: lesson.into(),
             is_boss: false,
@@ -488,6 +665,7 @@ fn build_boss_question(
                 first_src.to_ascii_lowercase(),
             ]
         },
+        numeric_contract: None,
         explanation: if genre == WorkGenre::MathSet {
             "Inverse operations in reverse order plus substitution verification catch sign and arithmetic slips [judgment].".into()
         } else {
@@ -855,13 +1033,22 @@ fn tokenize_lower(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Deterministically evaluates a user's free-text response against a [`QuizQuestion`].
+/// Deterministically evaluates a user's response against a [`QuizQuestion`].
+///
+/// When `question.numeric_contract` is present, grades strictly as an exact rational quantity
+/// with the question's representation and unit policy, abstaining (`AnswerGrade::NeedsReview`)
+/// on ambiguous prose, unsupported locale separators, or numeric overflow.
 #[must_use]
 pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
     let trimmed = response.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("skip") || trimmed == "s" {
         return AnswerGrade::Skipped;
     }
+
+    if let Some(contract) = &question.numeric_contract {
+        return grade_numeric_response(contract, trimmed);
+    }
+
     if question.key_terms.is_empty() {
         return AnswerGrade::Correct;
     }
@@ -874,7 +1061,16 @@ pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
                 .chars()
                 .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'));
         if is_numeric {
-            tokens.iter().any(|tok| tok == &kw_lower)
+            // Never accept a numeric token immediately preceded by an explicit negation word.
+            tokens.iter().enumerate().any(|(idx, tok)| {
+                tok == &kw_lower
+                    && !idx
+                        .checked_sub(1)
+                        .and_then(|prev| tokens.get(prev))
+                        .is_some_and(|prev| {
+                            matches!(prev.as_str(), "not" | "no" | "never" | "except")
+                        })
+            })
         } else {
             tokens.iter().any(|tok| {
                 tok == &kw_lower
@@ -884,16 +1080,6 @@ pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
             })
         }
     };
-
-    // On numeric/math questions, providing the exact final numeric answer (first key term)
-    // without an explicit wrong contradiction earns full credit.
-    if let Some(first_kw) = question.key_terms.first()
-        && !first_kw.is_empty()
-        && first_kw.bytes().all(|b| b.is_ascii_digit())
-        && matches_key(first_kw)
-    {
-        return AnswerGrade::Correct;
-    }
 
     let hits = question
         .key_terms
@@ -907,6 +1093,200 @@ pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
         AnswerGrade::Partial
     } else {
         AnswerGrade::Incorrect
+    }
+}
+
+fn grade_numeric_response(contract: &NumericAnswerContract, raw: &str) -> AnswerGrade {
+    let lower = raw.trim().to_ascii_lowercase();
+
+    // Explicit negation / contradiction markers prevent accepting a mentioned expected value.
+    let has_contradiction = contains_word(&lower, "not")
+        || contains_word(&lower, "never")
+        || contains_word(&lower, "except")
+        || lower.contains("isn't")
+        || lower.contains("is not")
+        || lower.contains("aren't")
+        || lower.contains("!=")
+        || lower.contains("=/=");
+
+    // Hedging / ambiguous prose triggers explicit abstain (`NeedsReview`) unless contradictory.
+    let has_hedge = contains_word(&lower, "maybe")
+        || contains_word(&lower, "probably")
+        || contains_word(&lower, "around")
+        || contains_word(&lower, "about")
+        || contains_word(&lower, "approximately")
+        || contains_word(&lower, "approx")
+        || contains_word(&lower, "either")
+        || contains_word(&lower, "between")
+        || contains_word(&lower, "or");
+
+    // Strip a single clean variable assignment prefix (`x = ...`, `t = ...`, `answer: ...`).
+    let core = strip_numeric_prefix(raw.trim());
+
+    // Scan all numeric-like spans in the full response so multi-value contradictions
+    // (like `not 12; my answer is 13`) are caught deterministically.
+    let numeric_spans = extract_numeric_like_tokens(&lower);
+    if numeric_spans.is_empty() {
+        return if has_hedge || lower.split_whitespace().count() > 3 {
+            AnswerGrade::NeedsReview
+        } else {
+            AnswerGrade::Incorrect
+        };
+    }
+    if numeric_spans.len() > 1 {
+        return if has_contradiction {
+            AnswerGrade::Incorrect
+        } else {
+            AnswerGrade::NeedsReview
+        };
+    }
+    if has_contradiction {
+        return AnswerGrade::Incorrect;
+    }
+    if has_hedge {
+        return AnswerGrade::NeedsReview;
+    }
+
+    // Parse the single numeric expression and optional trailing unit from `core`.
+    let Some((num_token, trailing_unit)) = split_single_quantity_and_unit(core) else {
+        return AnswerGrade::NeedsReview;
+    };
+
+    // Mixed or unsupported locale separators (such as `1,234.5`, `1.234,5`, `0,5`) must abstain.
+    if num_token.contains(',') {
+        return AnswerGrade::NeedsReview;
+    }
+
+    let parsed = if num_token.contains('/') {
+        if let Some((p_str, q_str)) = num_token.split_once('/')
+            && !q_str.contains('/')
+            && is_signed_ascii_int(p_str)
+            && is_signed_ascii_int(q_str)
+        {
+            if let Ok(q) = q_str.parse::<i128>()
+                && q == 0
+            {
+                return AnswerGrade::Incorrect;
+            }
+            match ExactRational::parse_fraction(num_token) {
+                Some(r) => {
+                    if !contract.allow_fraction {
+                        return AnswerGrade::Incorrect;
+                    }
+                    r
+                }
+                None => return AnswerGrade::NeedsReview,
+            }
+        } else {
+            return AnswerGrade::NeedsReview;
+        }
+    } else {
+        let is_decimal = num_token.contains('.');
+        if is_decimal && !contract.allow_decimal {
+            return AnswerGrade::Incorrect;
+        }
+        match ExactRational::parse_decimal(num_token) {
+            Some(r) => r,
+            None => return AnswerGrade::NeedsReview,
+        }
+    };
+
+    // Enforce unit policy strictly from the question contract.
+    match &contract.required_unit {
+        Some(expected_unit) => {
+            let Some(got_unit) = trailing_unit else {
+                return AnswerGrade::Incorrect;
+            };
+            if !got_unit.eq_ignore_ascii_case(expected_unit.trim()) {
+                return AnswerGrade::Incorrect;
+            }
+        }
+        None => {
+            if trailing_unit.is_some() {
+                return AnswerGrade::NeedsReview;
+            }
+        }
+    }
+
+    if parsed == contract.expected {
+        AnswerGrade::Correct
+    } else {
+        AnswerGrade::Incorrect
+    }
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .any(|w| w == needle)
+}
+
+fn strip_numeric_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some((lhs, rhs)) = trimmed.split_once('=') {
+        let lhs_t = lhs.trim();
+        if !lhs_t.is_empty()
+            && lhs_t.len() <= 8
+            && lhs_t.chars().all(|c| c.is_ascii_alphabetic() || c == '_')
+        {
+            return rhs.trim();
+        }
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once(':') {
+        let lhs_t = lhs.trim().to_ascii_lowercase();
+        if matches!(lhs_t.as_str(), "answer" | "ans" | "result" | "value") {
+            return rhs.trim();
+        }
+    }
+    trimmed
+}
+
+fn extract_numeric_like_tokens(text: &str) -> Vec<&str> {
+    text.split(|c: char| c.is_whitespace() || matches!(c, ';' | '(' | ')' | '[' | ']' | '=' | ':'))
+        .map(|s| s.trim_matches(|c: char| matches!(c, '?' | '!' | '"' | '\'')))
+        .filter(|s| !s.is_empty() && s.bytes().any(|b| b.is_ascii_digit()))
+        .collect()
+}
+
+fn split_single_quantity_and_unit(core: &str) -> Option<(&str, Option<&str>)> {
+    let trimmed = core.trim().trim_end_matches(['.', ';', '!']);
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let bytes = trimmed.as_bytes();
+    let mut end = 0usize;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b',' | b'/') {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let num_part = trimmed[..end].trim_end_matches('.');
+    if num_part.is_empty() || !num_part.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let rest = trimmed[end..].trim();
+    if rest.is_empty() {
+        return Some((num_part, None));
+    }
+    // Reject multi-word prose after the quantity as ambiguous (`NeedsReview`).
+    if rest.split_whitespace().count() > 1 {
+        return None;
+    }
+    // Single trailing unit token (e.g., `m`, `cm`, `%`, `kg`, `m/s`).
+    if rest
+        .chars()
+        .all(|c| c.is_ascii_alphabetic() || matches!(c, '%' | '/' | '^' | '2' | '3' | '°'))
+    {
+        Some((num_part, Some(rest)))
+    } else {
+        None
     }
 }
 
@@ -943,6 +1323,7 @@ pub fn run_interactive_quiz<R: BufRead, W: Write>(
     let mut combo = 0usize;
     let mut correct = 0usize;
     let mut partial = 0usize;
+    let mut needs_review = 0usize;
     let mut skipped = 0usize;
     let mut review_lessons = Vec::new();
 
@@ -972,6 +1353,7 @@ pub fn run_interactive_quiz<R: BufRead, W: Write>(
             &mut combo,
             &mut correct,
             &mut partial,
+            &mut needs_review,
             &mut skipped,
             &mut review_lessons,
             stdout,
@@ -993,6 +1375,7 @@ pub fn run_interactive_quiz<R: BufRead, W: Write>(
         attempted: attempts.len(),
         correct,
         partial,
+        needs_review,
         skipped,
         review_lessons,
         attempts,
@@ -1001,8 +1384,8 @@ pub fn run_interactive_quiz<R: BufRead, W: Write>(
     writeln!(stdout)?;
     writeln!(
         stdout,
-        "Quiz summary: {}/{} full credit, {} partial, {} skipped.",
-        summary.correct, summary.attempted, summary.partial, summary.skipped
+        "Quiz summary: {}/{} full credit, {} partial, {} needs review, {} skipped.",
+        summary.correct, summary.attempted, summary.partial, summary.needs_review, summary.skipped
     )?;
     if !summary.review_lessons.is_empty() {
         writeln!(
@@ -1024,6 +1407,7 @@ fn record_interactive_grade<W: Write>(
     combo: &mut usize,
     correct: &mut usize,
     partial: &mut usize,
+    needs_review: &mut usize,
     skipped: &mut usize,
     review_lessons: &mut Vec<String>,
     stdout: &mut W,
@@ -1034,7 +1418,7 @@ fn record_interactive_grade<W: Write>(
             *correct += 1;
             writeln!(
                 stdout,
-                "{}",
+                "[correct] {}",
                 quiz_feedback_line(tone, level, true, *combo, q.is_boss)
             )?;
         }
@@ -1042,7 +1426,7 @@ fn record_interactive_grade<W: Write>(
             *partial += 1;
             writeln!(
                 stdout,
-                "Partial credit -- you caught part of it! {}",
+                "[partial] Partial credit -- you caught part of it! {}",
                 quiz_feedback_line(tone, level, false, 0, q.is_boss)
             )?;
             if !review_lessons.contains(&q.lesson_ref) {
@@ -1053,17 +1437,25 @@ fn record_interactive_grade<W: Write>(
             *combo = 0;
             writeln!(
                 stdout,
-                "{}",
+                "[incorrect] {}",
                 quiz_feedback_line(tone, level, false, 0, q.is_boss)
             )?;
             if !review_lessons.contains(&q.lesson_ref) {
                 review_lessons.push(q.lesson_ref.clone());
             }
         }
+        AnswerGrade::NeedsReview => {
+            *combo = 0;
+            *needs_review += 1;
+            writeln!(
+                stdout,
+                "[needs_review] Ungraded: could not interpret answer reliably; compare against the model answer below."
+            )?;
+        }
         AnswerGrade::Skipped => {
             *combo = 0;
             *skipped += 1;
-            writeln!(stdout, "Skipped. No penalty.")?;
+            writeln!(stdout, "[skipped] Skipped. No penalty.")?;
         }
     }
     Ok(())

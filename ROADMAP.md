@@ -111,7 +111,47 @@ Exit: Met (`crates/homeworky-mcp/tests/mcp_conformance.rs`, `homeworky-plugin/`,
 
 Exit: Met (`tests/wave10_hardening_fuzz_and_prune.rs`, `tests/security_and_bug_regressions.rs`, `crates/homeworky-tui/tests/tui_render.rs`, `crates/homeworky-gui/tests/gui_smoke.rs`, green Linux CI).
 
-## Wave 11 (maybe later): self-hostable local web app
+## Wave 11: Correctness, retention locking, rubric precedence, and exact quiz grading (complete)
+
+- Removed erroneous `cooldown` on `rust-toolchain` in `.github/dependabot.yml` (issue #7; repo settings remain gated on maintainer approval).
+- Hardened `prune_apply` (`src/retention.rs`, issue #10): requires valid `meta.json` whose `job_id` matches the directory name (preserving legacy/unverified directories), coordinates `pin`, `refresh`, and deletion through per-job locks, and rechecks pin/age eligibility inside the lock before removal.
+- Enforced intake source-role separation and order-independent conflict surfacing (`src/intake.rs`, `src/schema.rs`, `src/cli.rs`, issue #11): prior examples (`--example` or labeled prior samples) never override the current assignment rubric, citation style, or word/page bounds; genuinely incomparable current sources surface explicit contradiction gaps.
+- Grounded `handoff.md` strictly in observed evidence (`src/deliver.rs`, issue #12): reports actual QA status (including when QA did not run), unresolved citations, checked rubric criteria without grade claims, and worksheet vs essay mode honestly.
+- Implemented typed `NumericAnswerContract` and an exact rational `i128` oracle (`src/quiz.rs`, issue #14): rejects multi-value contradictions, honors question-level notation and unit policy, abstains (`AnswerGrade::NeedsReview`) on ambiguous prose, overflow, or mixed locale separators, and aligns structured and displayed outcomes.
+
+Exit: Met (`tests/wave11_correctness_and_boundaries.rs`, green CI on `main`).
+
+## Wave 12: Rich personal profiles and live multi-route execution (next)
+
+- Expand local `Profile` and `ProfileBind` (`src/profile.rs`, `src/cli.rs`, Stages 2-8) with backward-compatible optional personal context (`about_me`), default citation/style guide preference (`style_guide`), and personal writing preferences (`writing_preferences`), while keeping voice-corpus copy-editing and hidden-mark handling cleanly delegated to `retonr` and never leaking full profile fields into `output/`.
+- Wire opt-in CLI harness routes (`codex`, `claude`, `gemini`, `grok`), optional local `nemalo` library lookups, and live stage-by-stage progress callbacks into `run_full_pipeline` so both the CLI and native desktop app can execute and track all nine stages without silent fallback.
+
+Exit: Backward-compatible profile tests, multi-route/progress tests, green CI on `main`.
+
+## Wave 13: Modern 2026+ native desktop studio (`crates/homeworky-gui`)
+
+- Redesign `homeworky-gui` (pure native Rust + Slint 1.19.1, zero Electron/webview, Windows/macOS/Linux) to modern late-2026 standards: restrained monochrome surfaces, subtle hairline borders, one calm semantic accent, refined Light/Dark defaults alongside cohesive Phosphor Green and Amber CRT options, and zero developer/marketing badges in the chrome (`AboutSlint` tucked cleanly into an About dialog).
+- Real typographic Markdown rendering (`H1`/`H2`/`H3`, styled paragraphs with inline bold/italic/code/links, lists, blockquotes, code blocks, dividers, and click-to-expand disclosures) plus Copy Markdown and Open Output Folder actions.
+- Native OS drag-and-drop (`winit` file hover/drop) into the window to start drafting immediately, live background 9-stage cooking progress with auto-discovered local models, inline open-question answering (`questions.json`), QA/Sources/Receipt inspector, one-line Retune, and an in-app Profile Studio.
+
+Exit: Headless Slint software-renderer tests across Markdown, drag-and-drop, profiles, and cooking state, visually audited 1280x800 screenshots, green CI on `main`.
+
+## Wave 14: Cross-surface qualification pilot (issue #13) and native desktop packaging
+
+- Execute one end-to-end synthetic local-only qualification trace across CLI, native desktop (`homeworky-gui`), native TUI (`homeworky-tui`), and MCP/skill client (`homeworky-mcp`), verifying start -> draft -> QA/source inspection -> refusal/no-fallback -> interrupted resume.
+- Publish `docs/support-matrix.md` (`shipped`, `preview`, `planned`, `intentionally absent`) per surface and OS/arch target with evidence links and explicitly labeled untested targets.
+- Add native cross-platform desktop packaging assets (`Packager.toml` for `.dmg`, `.msi`/NSIS, `.AppImage`/`.deb`, desktop entry, and vector/raster app icons).
+
+Exit: Qualification evidence recorded, `docs/support-matrix.md` published, issue #13 closed, green CI on `main`.
+
+## Wave 15 (planned, pending open-question decisions): Document formats, OCR/vision, hosted TLS crate, and model-powered tutoring
+
+- Native PDF text extraction, DOCX/ODT/AcroForm form fill-in, and local OCR / opted-in vision intake (open questions #4 and #5).
+- Isolated HTTPS/TLS route crate for direct OpenRouter / metered API execution while keeping root `homeworky` zero external dependencies.
+- Route-powered subject-specific Quick lessons and Quiz me generation validated by `lint_quick_lessons` and the deterministic exact rational oracle.
+- Multi-OS release builds, signing/notarization, and live NVDA / VoiceOver / Orca screen-reader and CJK IME validation.
+
+## Wave 16 (maybe later): self-hostable local web app
 
 An optional web app the user can run themselves, still local and privacy-first: no homeworky-operated host, no account system, no telemetry. Same engine, same job folder, same receipts. This wave is not scheduled until the native surfaces are solid. A hosted service remains a non-goal.
 

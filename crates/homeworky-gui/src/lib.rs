@@ -339,6 +339,11 @@ fn wire_quiz_callbacks(win: &MainWindow, state: &Rc<RefCell<GuiState>>) {
                         guard.scored_questions.insert((sel, idx));
                         quiz_feedback_line(tone, &level, false, 0, is_boss)
                     }
+                    AnswerGrade::NeedsReview => {
+                        guard.combo = 0;
+                        "Ungraded (needs review) -- compare your response against the model answer below."
+                            .into()
+                    }
                     AnswerGrade::Skipped => {
                         guard.combo = 0;
                         "Skipped -- no penalty. Review the model answer below.".into()

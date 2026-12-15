@@ -5,11 +5,13 @@
 //! follows symlinks out of `work/` and refuses any path that would touch `output/`
 //! or `profiles/`.
 
+use std::collections::HashMap;
 use std::env;
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, JsonError, JsonValue};
@@ -371,7 +373,82 @@ pub fn now_epoch_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+static JOB_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+struct FileLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn with_job_retention_lock<T, F>(
+    data_dir: &DataDir,
+    job_id: &str,
+    f: F,
+) -> Result<T, RetentionError>
+where
+    F: FnOnce() -> Result<T, RetentionError>,
+{
+    validate_id(job_id)?;
+    let locks_dir = data_dir.root().join(".locks");
+    fs::create_dir_all(&locks_dir)?;
+    let lock_path = locks_dir.join(format!("{job_id}.retention.lock"));
+    let key = fs::canonicalize(&locks_dir)
+        .unwrap_or(locks_dir)
+        .join(format!("{job_id}.retention.lock"));
+
+    let mutex = {
+        let map = JOB_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+    };
+
+    let _in_proc = mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut file_guard = None;
+    for attempt in 0..40 {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => {
+                file_guard = Some(FileLockGuard {
+                    path: lock_path.clone(),
+                });
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempt < 39 => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(RetentionError::Io(io::Error::new(
+                    err.kind(),
+                    format!("could not acquire retention lock for job '{job_id}': {err}"),
+                )));
+            }
+        }
+    }
+    let _guard = file_guard.ok_or_else(|| {
+        RetentionError::Io(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("timed out waiting for retention lock for job '{job_id}'"),
+        ))
+    })?;
+    f()
+}
+
 /// Pins or unpins a job's working folder so `prune` skips it until unpinned.
+///
+/// Uses per-job retention coordination so pin updates cannot race with `prune --apply`.
 ///
 /// # Errors
 ///
@@ -381,20 +458,70 @@ pub fn set_job_pinned(
     job_id: &str,
     pinned: bool,
 ) -> Result<JobMeta, RetentionError> {
+    set_job_pinned_at(data_dir, job_id, pinned, now_epoch_secs())
+}
+
+/// Pins or unpins a job's working folder at an explicit timestamp `now_secs`.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if the job folder does not exist, metadata identity does not match,
+/// or metadata cannot be saved.
+pub fn set_job_pinned_at(
+    data_dir: &DataDir,
+    job_id: &str,
+    pinned: bool,
+    now_secs: u64,
+) -> Result<JobMeta, RetentionError> {
     let job = data_dir.job(job_id)?;
-    if !job.work_dir().is_dir() {
-        return Err(RetentionError::JobNotFound(job_id.to_owned()));
-    }
-    let now = now_epoch_secs();
-    let mut meta = if job.meta_path().exists() {
-        JobMeta::read_from_job(&job)?
-    } else {
-        JobMeta::new(job_id, now)
-    };
-    meta.pinned = pinned;
-    meta.last_write_epoch_secs = now;
-    meta.write_to_job(&job)?;
-    Ok(meta)
+    with_job_retention_lock(data_dir, job_id, || {
+        if !job.work_dir().is_dir() {
+            return Err(RetentionError::JobNotFound(job_id.to_owned()));
+        }
+        let mut meta = if job.meta_path().exists() {
+            let existing = JobMeta::read_from_job(&job)?;
+            if existing.job_id != job_id {
+                return Err(RetentionError::InvalidMetadata(
+                    "meta.json job_id does not match job directory",
+                ));
+            }
+            existing
+        } else {
+            JobMeta::new(job_id, now_secs)
+        };
+        meta.pinned = pinned;
+        meta.last_write_epoch_secs = now_secs;
+        meta.write_to_job(&job)?;
+        Ok(meta)
+    })
+}
+
+/// Refreshes a job's `last_write_epoch_secs` under the per-job retention coordination lock.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if the job folder does not exist, metadata is missing or
+/// mismatched, or writing fails.
+pub fn refresh_job_meta(
+    data_dir: &DataDir,
+    job_id: &str,
+    now_secs: u64,
+) -> Result<JobMeta, RetentionError> {
+    let job = data_dir.job(job_id)?;
+    with_job_retention_lock(data_dir, job_id, || {
+        if !job.work_dir().is_dir() {
+            return Err(RetentionError::JobNotFound(job_id.to_owned()));
+        }
+        let mut meta = JobMeta::read_from_job(&job)?;
+        if meta.job_id != job_id {
+            return Err(RetentionError::InvalidMetadata(
+                "meta.json job_id does not match job directory",
+            ));
+        }
+        meta.last_write_epoch_secs = now_secs;
+        meta.write_to_job(&job)?;
+        Ok(meta)
+    })
 }
 
 /// One work folder evaluated during a prune dry run.
@@ -599,7 +726,7 @@ pub fn prune_dry_run(
         }
 
         let (last_write, pinned, job_retention_days) =
-            match read_job_retention_state(&path, now_secs, retention_days, override_days) {
+            match read_verified_job_retention_state(&path, &name, retention_days, override_days) {
                 Ok(state) => state,
                 Err(reason) => {
                     report.refused.push(PruneRefusal { path, reason });
@@ -642,9 +769,12 @@ pub struct PruneApplyReport {
 /// Deletes unpinned `work/<job-id>/` folders older than the configured retention window.
 ///
 /// Safety guarantees:
+/// - Acquires the same per-job coordination lock used by pin and refresh operations.
 /// - Re-validates every candidate through [`validate_prunable_target`] immediately before removal.
-/// - Never follows symlinks.
-/// - Never touches `output/` or `profiles/`.
+/// - Re-verifies `meta.json` existence, validity, `job_id` identity match, current `pinned` state,
+///   and current retention age inside the lock before deleting.
+/// - Refuses deletion without valid matching metadata (preserving legacy/unverified directories).
+/// - Never follows symlinks and never touches `output/` or `profiles/`.
 ///
 /// # Errors
 ///
@@ -654,19 +784,77 @@ pub fn prune_apply(
     now_secs: u64,
     override_days: Option<u64>,
 ) -> Result<PruneApplyReport, RetentionError> {
+    prune_apply_with_hook(data_dir, now_secs, override_days, |_| {})
+}
+
+/// Applies retention pruning while invoking `before_delete_hook(job_id)` after the dry-run scan
+/// and immediately before acquiring the per-job lock for deletion.
+///
+/// Used by deterministic interleaving tests to prove that concurrent pin or refresh operations
+/// prevent stale scan deletion.
+///
+/// # Errors
+///
+/// Returns [`RetentionError`] if scanning fails.
+pub fn prune_apply_with_hook<F>(
+    data_dir: &DataDir,
+    now_secs: u64,
+    override_days: Option<u64>,
+    mut before_delete_hook: F,
+) -> Result<PruneApplyReport, RetentionError>
+where
+    F: FnMut(&str),
+{
     let scan = prune_dry_run(data_dir, now_secs, override_days)?;
     let mut deleted = Vec::new();
     let mut failed = Vec::new();
 
     for entry in &scan.would_prune {
-        match validate_prunable_target(data_dir, &entry.path) {
-            Ok(safe_path) => match fs::remove_dir_all(&safe_path) {
-                Ok(()) => deleted.push(entry.clone()),
-                Err(err) => failed.push(PruneRefusal {
-                    path: entry.path.clone(),
-                    reason: format!("remove_dir_all failed: {err}"),
-                }),
-            },
+        before_delete_hook(&entry.job_id);
+        let outcome = with_job_retention_lock(data_dir, &entry.job_id, || {
+            let safe_path = match validate_prunable_target(data_dir, &entry.path) {
+                Ok(p) => p,
+                Err(err) => {
+                    return Ok(Err(err.to_string()));
+                }
+            };
+
+            let (last_write, pinned, job_retention_days) = match read_verified_job_retention_state(
+                &safe_path,
+                &entry.job_id,
+                scan.retention_days,
+                override_days,
+            ) {
+                Ok(state) => state,
+                Err(reason) => return Ok(Err(reason)),
+            };
+
+            if pinned {
+                return Ok(Err(format!(
+                    "eligibility changed after scan: job '{}' is now pinned",
+                    entry.job_id
+                )));
+            }
+            let age_secs = now_secs.saturating_sub(last_write);
+            if age_secs < job_retention_days.saturating_mul(SECS_PER_DAY) {
+                return Ok(Err(format!(
+                    "eligibility changed after scan: job '{}' was refreshed and is no longer expired",
+                    entry.job_id
+                )));
+            }
+
+            match fs::remove_dir_all(&safe_path) {
+                Ok(()) => Ok(Ok(())),
+                Err(err) => Ok(Err(format!("remove_dir_all failed: {err}"))),
+            }
+        });
+
+        match outcome {
+            Ok(Ok(())) => deleted.push(entry.clone()),
+            Ok(Err(reason)) => failed.push(PruneRefusal {
+                path: entry.path.clone(),
+                reason,
+            }),
             Err(err) => failed.push(PruneRefusal {
                 path: entry.path.clone(),
                 reason: err.to_string(),
@@ -681,34 +869,43 @@ pub fn prune_apply(
     })
 }
 
-fn read_job_retention_state(
+fn read_verified_job_retention_state(
     path: &Path,
-    now_secs: u64,
+    expected_job_id: &str,
     default_days: u64,
     override_days: Option<u64>,
 ) -> Result<(u64, bool, u64), String> {
     let meta_path = path.join("meta.json");
-    if meta_path.exists() {
-        let raw =
-            fs::read_to_string(&meta_path).map_err(|err| format!("unreadable meta.json: {err}"))?;
-        let meta =
-            JobMeta::from_json_str(&raw).map_err(|err| format!("invalid meta.json: {err}"))?;
-        Ok((
-            meta.last_write_epoch_secs,
-            meta.pinned,
-            override_days
-                .or(meta.retention_days_override)
-                .unwrap_or(default_days),
-        ))
-    } else {
-        let modified = fs::metadata(path)
-            .map_err(|err| format!("unreadable directory metadata: {err}"))?
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(now_secs, |d| d.as_secs());
-        Ok((modified, false, default_days))
+    let meta_fs = match fs::symlink_metadata(&meta_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(format!(
+                "missing meta.json for '{expected_job_id}' (legacy or unverified directory preserved until adopted or migrated)"
+            ));
+        }
+        Err(err) => return Err(format!("unreadable meta.json: {err}")),
+    };
+    if meta_fs.file_type().is_symlink() || !meta_fs.is_file() {
+        return Err(format!(
+            "refusing non-regular or symlink meta.json for '{expected_job_id}'"
+        ));
     }
+    let raw =
+        fs::read_to_string(&meta_path).map_err(|err| format!("unreadable meta.json: {err}"))?;
+    let meta = JobMeta::from_json_str(&raw).map_err(|err| format!("invalid meta.json: {err}"))?;
+    if meta.job_id != expected_job_id {
+        return Err(format!(
+            "metadata job_id mismatch: meta.json says '{}' but directory is '{expected_job_id}'",
+            meta.job_id
+        ));
+    }
+    Ok((
+        meta.last_write_epoch_secs,
+        meta.pinned,
+        override_days
+            .or(meta.retention_days_override)
+            .unwrap_or(default_days),
+    ))
 }
 
 /// Errors produced by retention metadata or prune safety checks.

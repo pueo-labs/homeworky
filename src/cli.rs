@@ -432,8 +432,8 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                 read_stdin = true;
                 idx += 1;
             }
-            flag @ ("--job" | "--profile" | "--file" | "--attach" | "--link" | "--date"
-            | "--level") => {
+            flag @ ("--job" | "--profile" | "--file" | "--example" | "--attach" | "--link"
+            | "--date" | "--level") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -441,6 +441,7 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                     "--job" => job_id = Some(val.clone()),
                     "--profile" => profile_id = Some(val.clone()),
                     "--file" => sources.push(IntakeSource::TextFile(PathBuf::from(val))),
+                    "--example" => sources.push(IntakeSource::PriorExampleFile(PathBuf::from(val))),
                     "--attach" => {
                         let p = PathBuf::from(val);
                         let kind = UnreadSourceKind::from_path(&p);
@@ -461,7 +462,7 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky intake --job <id> --profile <id> (--file <path> | --stdin) [--attach <path>] [--link <url>] [--date <date>]".to_owned()
+        "usage: homeworky intake --job <id> --profile <id> (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>]".to_owned()
     })?;
     let profile_id = profile_id.ok_or_else(|| "--profile <id> is required".to_owned())?;
 

@@ -211,6 +211,7 @@ pub fn run_voice_and_deliver_with_gaps(
         profile,
         &deliverable_path,
         &final_body,
+        &sources,
         qa_report,
         retonr_outcome.as_ref(),
     );
@@ -463,12 +464,14 @@ fn write_deliverable_meta(
     Ok(path)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_handoff_md(
     layout: &JobLayout,
     reqs: &Requirements,
     profile: &ProfileBind,
     deliverable_path: &Path,
     draft_text: &str,
+    sources: &[crate::sources::SourceRecord],
     qa_report: Option<&QaReport>,
     retonr_outcome: Option<&RetonrRewriteOutcome>,
 ) -> String {
@@ -479,78 +482,246 @@ fn build_handoff_md(
         .and_then(|s| s.to_str())
         .unwrap_or("deliverable.md");
     let words = qa_report.map_or_else(|| count_words(draft_text), |q| q.word_count);
+    let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
 
     let mut out = String::new();
     let _ = writeln!(out, "# Handoff: {}", reqs.title);
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "Deliverable `{file_name}` is ready to review ({words} words, pitched to {} / {}).",
+        "Deliverable `{file_name}` is ready to review ({words} words, mode: {}, pitched to {} / {}).",
+        mode.as_str(),
         profile.effective_level().as_canonical(),
         profile.locale
     );
     let _ = writeln!(
         out,
-        "This is a draft to consider: read it, verify every cited source, edit it into your own words, and own the final piece."
+        "This is a draft to consider: read it, verify every claim and citation, edit it into your own words, and own the final piece."
     );
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "## Main stance");
-    let _ = writeln!(
-        out,
-        "The draft addresses '{}' directly by anchoring each requirement to your stored sources and engaging the key counterargument (matching Lesson 1 in `study-guide.md`).",
-        reqs.title
-    );
+    let _ = writeln!(out, "## Coverage and status");
+    write_handoff_coverage(&mut out, layout, reqs, mode, sources, qa_report);
     let _ = writeln!(out);
 
-    let _ = writeln!(out, "## Open questions and checks");
-    let open_qs: Vec<_> = reqs
-        .open_gaps
-        .iter()
-        .filter(|g| g.answer.is_none())
-        .collect();
-    if open_qs.is_empty() {
-        let _ = writeln!(out, "- No blocking intake gaps remain.");
-    } else {
-        for gap in open_qs {
-            let _ = writeln!(
-                out,
-                "- {} ({}): {} -> Reply with: `homeworky answer {} --id {} --value \"...\"`",
-                gap.id,
-                gap.field,
-                gap.question,
-                layout.job_id(),
-                gap.id
-            );
-        }
-    }
-    if let Some(qa) = qa_report {
-        if !qa.claims_to_verify.is_empty() {
-            let _ = writeln!(
-                out,
-                "- {} factual claims with numbers, dates, or quotes are listed in `work/{}/qa-report.json` for your quick verification.",
-                qa.claims_to_verify.len(),
-                layout.job_id()
-            );
-        }
-        if !qa.unresolved_citations.is_empty() {
-            let _ = writeln!(
-                out,
-                "- Unresolved citations to check: {}",
-                qa.unresolved_citations.join(", ")
-            );
-        }
-    }
+    let _ = writeln!(out, "## Open questions and review work");
+    write_handoff_review_items(&mut out, layout, reqs, qa_report);
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Voice pass");
-    write_handoff_voice_and_next(&mut out, layout, retonr_outcome);
+    write_handoff_voice_and_next(&mut out, layout, mode, retonr_outcome);
     out
+}
+
+fn write_handoff_review_items(
+    out: &mut String,
+    layout: &JobLayout,
+    reqs: &Requirements,
+    qa_report: Option<&QaReport>,
+) {
+    use std::fmt::Write as _;
+
+    let mut review_items = 0usize;
+    for gap in reqs.open_gaps.iter().filter(|g| g.answer.is_none()) {
+        review_items += 1;
+        let _ = writeln!(
+            out,
+            "- {} ({}): {} -> Reply with: `homeworky answer {} --id {} --value \"...\"`",
+            gap.id,
+            gap.field,
+            gap.question,
+            layout.job_id(),
+            gap.id
+        );
+    }
+    if let Some(qa) = qa_report {
+        review_items += write_handoff_qa_review_items(out, layout, qa);
+    } else {
+        review_items += 1;
+        let _ = writeln!(
+            out,
+            "- QA was not run (no `work/{}/qa-report.json` evidence available): inspect task coverage, formatting, and accuracy directly.",
+            layout.job_id()
+        );
+    }
+    if review_items == 0 {
+        let _ = writeln!(
+            out,
+            "- No open intake gaps or deterministic QA issues were flagged; still verify factual accuracy and wording yourself."
+        );
+    }
+}
+
+fn write_handoff_qa_review_items(out: &mut String, layout: &JobLayout, qa: &QaReport) -> usize {
+    use std::fmt::Write as _;
+
+    let mut count = 0usize;
+    if !qa.unresolved_citations.is_empty() {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- Unresolved citations needing source verification: {} (not matched in `work/{}/sources.jsonl`).",
+            qa.unresolved_citations.join(", "),
+            layout.job_id()
+        );
+    }
+    if !qa.length_ok {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- Length check flagged ({} words, ~{} pages): review against the assignment limit.",
+            qa.word_count, qa.estimated_pages
+        );
+    }
+    if !qa.missing_headings.is_empty() {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- Missing required headings to add: {}.",
+            qa.missing_headings.join(", ")
+        );
+    }
+    if !qa.header_fields_ok {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- Required header, name, or date fields need verification."
+        );
+    }
+    if !qa.stock_phrasing_hits.is_empty() {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- Editorial wording check flagged stock phrasing to tighten: {}.",
+            qa.stock_phrasing_hits.join(", ")
+        );
+    }
+    if !qa.claims_to_verify.is_empty() {
+        count += 1;
+        let _ = writeln!(
+            out,
+            "- {} factual claims with numbers, dates, or quotes are listed in `work/{}/qa-report.json` for your verification.",
+            qa.claims_to_verify.len(),
+            layout.job_id()
+        );
+    }
+    for assessment in &qa.rubric_assessments {
+        if assessment.rating != crate::qa::RubricRating::Met {
+            count += 1;
+            let detail = assessment
+                .critique
+                .as_deref()
+                .unwrap_or("needs closer check against rubric wording");
+            let _ = writeln!(
+                out,
+                "- Rubric criterion {} ({}) marked `{}`: {detail}",
+                assessment.criterion_id,
+                assessment.criterion_name,
+                assessment.rating.as_str()
+            );
+        }
+    }
+    count
+}
+
+fn write_handoff_coverage(
+    out: &mut String,
+    layout: &JobLayout,
+    reqs: &Requirements,
+    mode: OutputMode,
+    sources: &[crate::sources::SourceRecord],
+    qa_report: Option<&QaReport>,
+) {
+    use std::fmt::Write as _;
+
+    match mode {
+        OutputMode::Fill => {
+            let _ = writeln!(
+                out,
+                "- Deliverable shape: filled worksheet draft (`{}` extracted task(s)); inspect each worked answer before copying onto your sheet.",
+                reqs.tasks.len()
+            );
+        }
+        OutputMode::Compose => {
+            let _ = writeln!(
+                out,
+                "- Deliverable shape: composed draft addressing '{}' (`{}` extracted task(s)).",
+                reqs.title,
+                reqs.tasks.len()
+            );
+        }
+        OutputMode::Both => {
+            let _ = writeln!(
+                out,
+                "- Deliverable shape: filled worksheet plus composed draft addressing '{}' (`{}` extracted task(s)).",
+                reqs.title,
+                reqs.tasks.len()
+            );
+        }
+    }
+
+    match qa_report {
+        None => {
+            let _ = writeln!(
+                out,
+                "- QA status: QA was not run for this delivery (evidence unavailable). Source support and rubric coverage were not checked automatically."
+            );
+        }
+        Some(qa) => {
+            if !qa.unresolved_citations.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "- Source support: incomplete; {} unresolved citation(s) ({}) require manual review against `work/{}/sources.jsonl`.",
+                    qa.unresolved_citations.len(),
+                    qa.unresolved_citations.join(", "),
+                    layout.job_id()
+                );
+            } else if sources.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "- Source support: no external source records are stored in `work/{}/sources.jsonl`; verify any factual claims directly.",
+                    layout.job_id()
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "- Source support: {} stored source record(s) in `sources.jsonl` with 0 unresolved citation tags in QA (still verify every cited claim for accuracy).",
+                    sources.len()
+                );
+            }
+
+            if qa.rubric_assessments.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "- Checked rubric criteria: none (no rubric criteria were evaluated in QA)."
+                );
+            } else {
+                let summary: Vec<String> = qa
+                    .rubric_assessments
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "{} {} [{}]",
+                            r.criterion_id,
+                            r.criterion_name,
+                            r.rating.as_str()
+                        )
+                    })
+                    .collect();
+                let _ = writeln!(
+                    out,
+                    "- Checked rubric criteria (for revision ranking only, not a grade or proof of truth): {}.",
+                    summary.join("; ")
+                );
+            }
+        }
+    }
 }
 
 fn write_handoff_voice_and_next(
     out: &mut String,
     layout: &JobLayout,
+    mode: OutputMode,
     retonr_outcome: Option<&RetonrRewriteOutcome>,
 ) {
     use std::fmt::Write as _;
@@ -577,14 +748,18 @@ fn write_handoff_voice_and_next(
     }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Optional next steps");
+    let retune_example = match mode {
+        OutputMode::Fill => "show steps more clearly on item 2",
+        OutputMode::Compose | OutputMode::Both => "tighten the intro and clarify the main evidence",
+    };
     let _ = writeln!(
         out,
-        "- Want a tweak? Run `homeworky retune {} --feedback \"shorter intro, stronger counterargument\"`.",
+        "- Want a tweak? Run `homeworky retune {} --feedback \"{retune_example}\"`.",
         layout.job_id()
     );
     let _ = writeln!(
         out,
-        "- Optional learning aids (never required): open `study-guide.md` for 2-minute / 15-minute Quick lessons, run `homeworky read {}` to listen locally, or run `homeworky quiz {}` for a 20+ question self-quiz.",
+        "- Optional learning aids (never required): `study-guide.md`, `homeworky read {}`, or `homeworky quiz {}`.",
         layout.job_id(),
         layout.job_id()
     );
@@ -928,6 +1103,7 @@ fn rerun_study_guide_only(
         profile,
         &deliverable_path,
         &draft_text,
+        &sources,
         None,
         None,
     );
