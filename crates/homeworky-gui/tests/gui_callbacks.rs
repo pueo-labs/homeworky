@@ -6,12 +6,13 @@
 //! - Personal Profile CRUD and two-step Level Advancement confirmation
 //! - Routes spend-cap persistence and policy-gated opt-in / opt-out flows
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use homeworky::deliver::{VoiceOptions, run_voice_and_deliver};
 use homeworky::fun::FunTone;
@@ -26,23 +27,32 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
-static PLATFORM_INIT: OnceLock<()> = OnceLock::new();
+
+thread_local! {
+    static PLATFORM_INIT: Cell<bool> = const { Cell::new(false) };
+}
+
+struct HeadlessPlatform {
+    window: Rc<MinimalSoftwareWindow>,
+}
+
+impl slint::platform::Platform for HeadlessPlatform {
+    fn create_window_adapter(
+        &self,
+    ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+}
 
 fn init_headless_platform() {
-    PLATFORM_INIT.get_or_init(|| {
-        struct HeadlessPlatform {
-            window: Rc<MinimalSoftwareWindow>,
-        }
-        impl slint::platform::Platform for HeadlessPlatform {
-            fn create_window_adapter(
-                &self,
-            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-                Ok(self.window.clone())
-            }
+    PLATFORM_INIT.with(|ready| {
+        if ready.get() {
+            return;
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         window.set_size(PhysicalSize::new(1280, 800));
         let _ = slint::platform::set_platform(Box::new(HeadlessPlatform { window }));
+        ready.set(true);
     });
 }
 
