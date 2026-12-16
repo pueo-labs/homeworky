@@ -154,7 +154,10 @@ fn skill_file_stays_thin_portable_and_free_of_disallowed_punctuation() {
         .join("homeworky")
         .join("SKILL.md");
     let content = fs::read_to_string(skill_path).expect("read SKILL.md");
-    assert!(content.starts_with("---\n"));
+    assert!(
+        content.starts_with("---\n") || content.starts_with("---\r\n"),
+        "SKILL.md must open with YAML frontmatter delimiter"
+    );
     assert!(content.contains("name: homeworky"));
     assert!(content.contains("compatibility: requires homeworky binary on PATH"));
     assert!(content.contains("homeworky run"));
