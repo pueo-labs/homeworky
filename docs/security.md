@@ -15,7 +15,7 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - Refuses non-loopback bind addresses (`!addr.ip().is_loopback()`).
   - Enforces loopback `Host` allowlist (`localhost`, `127.0.0.1`, `::1`) and `Origin` header validation (HTTP `403 Forbidden` on cross-origin browser requests).
   - Caps request prompt size (`1 MiB`), `versions` (`1..=5`), and `max_loops` (`0..=10`), and serializes concurrent mutations per `job_id`.
-  - Advertises neither `sampling` nor `roots` capabilities and keeps all diagnostics strictly on `stderr`.
+  - Advertises neither `sampling` nor `roots` capabilities, keeps all diagnostics strictly on `stderr`, and restricts `course_id` on `start` to read-only attachment of existing local class libraries (never creates or mutates `profiles/` or `courses/`).
 
 ## 2. Filesystem, Symlink, and Retention Boundaries
 
@@ -23,10 +23,15 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
 - **Atomic and user-private writes (`src/paths.rs`, `src/profile.rs`, `src/retention.rs`)**:
   - State, schema, draft, and output files are written via sibling temporary files + `sync_all` + rename (`write_atomic`) to prevent crash truncation.
   - Local profiles (`profiles/<id>.json`) and `config.json` use `0o600` file permissions and `0o700` on `profiles/` on Unix.
-- **`output/` and `profiles/` protection (`src/paths.rs`, `src/retention.rs`)**:
+- **`output/`, `profiles/`, and `courses/` protection (`src/paths.rs`, `src/retention.rs`, `src/courses.rs`)**:
   - `DataDir::with_output_root` resolves relative paths against CWD, canonicalizes the deepest existing ancestor, and compares case-insensitively on Windows to block any `output/` overlapping `work/`.
   - `homeworky prune` is dry-run by default and deletes only under `--apply`.
-  - `validate_prunable_target` rejects `work/` if `work/` itself is a symlink, rejects any symlink job folder, rejects any canonical overlap with `output/` or `profiles/`, and rejects any nested symlink inside a candidate job directory.
+  - `validate_prunable_target` rejects `work/` if `work/` itself is a symlink, rejects any symlink job folder, rejects any canonical overlap with `output/`, `profiles/`, or `courses/`, and rejects any nested symlink inside a candidate job directory.
+  - Per-class context libraries (`<data-dir>/courses/<course-id>/`) enforce strict cross-class isolation (materials from Class A are never loaded into Class B unless explicitly attached) and never override an explicit current-assignment rubric.
+- **Bounded document parsing (`crates/homeworky-docs`)**:
+  - Enforces strict caps on `.pdf`, `.docx`, and `.odt` ingestion (`24 MiB` archive file limit, `16 MiB` single-entry / `48 MiB` total decompressed stream limits, `512` ZIP entry limit, path-traversal checks) and runs opt-in local `tesseract` OCR with API key environment variables stripped.
+- **Isolated HTTPS metered routes (`crates/homeworky-routes`)**:
+  - Uses `ureq` + `rustls` with `max_redirects(0)`, rejects non-HTTPS remote URLs, reads API keys from environment variables only, scrubs keys and prefixes from all errors, and enforces mandatory positive per-run and per-week USD spend caps before any network request.
 
 ## 3. Credentials, Subprocesses, and Spend Caps
 
@@ -58,4 +63,4 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - Stage 8 Polish diff guard (`verify_polish_diff_guard`) rejects empty outputs, altered/swapped/duplicated numeric facts (including negative signs and `[S10+]` multi-digit citation separation), altered direct quotes (ASCII, curly, guillemets), and altered `[S<n>]` citation counts.
   - Stage 7 QA fix rewrites strip unknown citations through `filter_citations_to_known_sources` before saving.
   - Video platform scraping (`refuse_video_scrape`) is unconditionally refused.
-  - Memory safety: `#![forbid(unsafe_code)]` across `homeworky`, `homeworky-mcp`, and `homeworky-tui` (`deny` in `homeworky-gui` due to Slint's generated `ItemTreeVTable_static!` macro).
+  - Memory safety: `#![forbid(unsafe_code)]` across `homeworky`, `homeworky-docs`, `homeworky-routes`, `homeworky-mcp`, and `homeworky-tui` (`deny` in `homeworky-gui` due to Slint's generated `ItemTreeVTable_static!` macro).

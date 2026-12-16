@@ -1,6 +1,6 @@
 # Architecture
 
-Implemented across Waves 0 through 10 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
+Implemented across Waves 0 through 29 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-docs`, `crates/homeworky-routes`, `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## Shape
 
@@ -33,26 +33,31 @@ Working files and finished documents are kept apart. See [output and retention](
 
 ```text
 <data-dir>/
+  config.json            local endpoint, opt-in routes, spend caps, theme, tone, optional Study Buddy
   profiles/              local profiles; never auto-deleted
+  courses/<course-id>/   permanent per-class context libraries (syllabus, textbooks, notes, prior work); never auto-deleted
   work/<job-id>/         working files; prune after 180 days by default
-    brief/               sources as given (PDF, image, link, text), never edited
+    brief/               sources as given (PDF, DOCX, ODT, image, link, text), never edited
     framing-brief.md     course, intent, rubric, format, level, materials, due date, length, implications
     requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both), open gaps
-    profile-bind.json    which profile was bound, and the date that will be filled
-    research/            books, lecture notes, and topic documents; each lists its sources
-    sources.jsonl        one record per source: id, url or citation, retrieved_at, route, excerpt
+    profile-bind.json    bound profile, effective level provenance, and formatted date
+    course-bind.json     optional bound class library snapshot
+    research/            books, class sources, concept-notes.md, retrieved-passages.json, topic docs
+    sources.jsonl        one record per source: id, kind, url or citation, retrieved_at, route, excerpt
     transcripts/         user-supplied or authorized lecture transcripts, opt-in
     outline.md
     outline-check.json   every requirement mapped to the outline sections that satisfy it
     perspectives/        short passes from distinct angles before the outline is locked
     draft/               one file per section, component, or form answer
-    versions/            alternate drafts, and earlier versions kept after a retune
-    notes/               read-through findings and gap lists
+    versions/            alternate drafts, provenance.json, and earlier versions kept after a retune
+    notes/               readthrough.md, citation-support.json (ALCE verification), gap lists
     qa-report.json
+    stage-digests.json   SHA-256 input digests gating safe resume reuse
+    adaptive-decisions.jsonl  concise adaptive step rationale log (no private reasoning)
     retune.jsonl         user feedback lines and which stages were rerun
     plan.json            the quota plan for this run
     ledger.jsonl         what each call used, observed after the call
-    questions.json      gaps waiting on the user; same file the CLI and MCP answer through
+    questions.json       gaps waiting on the user; same file the CLI, GUI, and MCP answer through
     receipt.json         host and model per call, routes used, versions, loops, scores, retonr outcome, refusals, tool limits quoted
     staging/             the post-voice draft before it is written to output/
   output/<job-id>/       finished document, study-guide.md, handoff.md; never auto-deleted
@@ -71,7 +76,7 @@ Accepted sources:
 - A phone photo or a screenshot of a worksheet, prompt, or board
 - A link
 
-How images, screenshots, and scanned PDFs are turned into text (local OCR, a vision route, or both), and which if any tool or crate that takes, is an [open question](open-questions.md). Until that is decided, Wave 1 accepts text, a text-extractable PDF, and a link (fetched only with the user's opt-in). Photos and scans are recorded as sources and listed as gaps if they cannot yet be read.
+In `homeworky-gui`, `crates/homeworky-docs` extracts text, rubric tables, and form fields from `.pdf`, `.docx`, and `.odt` locally in pure Rust and supports opt-in offline `tesseract` OCR for scanned PDFs and images; unextracted photos and scans stay preserved in `brief/` and surface as gaps. Local multimodal vision intake remains tracked under [open questions](open-questions.md).
 
 From those sources, plus the bound profile and any prior work or class materials the user includes, intake writes a framing brief:
 
@@ -266,8 +271,8 @@ Two wording paths, chosen by the user, then a write to `output/`.
 
 After the wording path, homeworky writes the deliverable, `study-guide.md`, and `handoff.md` into `output/<job-id>/` and does not auto-delete them:
 
-- **Fill:** writes `filled-draft.md`, structured `answers.json`, and `original.txt` (from user `source-*.txt` brief files only). Native DOCX/ODT/PDF form-field writers remain an [open question](open-questions.md); see [output and retention](output-and-retention.md) and [format research](research/2026-12-06-document-formats.md).
-- **Compose:** writes a clean `deliverable.md` following the assignment's formatting rules, including header, name, and date, plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` when `--docx` is passed.
+- **Fill:** writes `filled-draft.md`, structured `answers.json`, and `original.txt` (from user `source-*.txt` brief files only). In `homeworky-gui`, pure-Rust `homeworky-docs` also fills original `.docx` (`<w:sdt>` / legacy fields) and `.odt` worksheet templates in place on `Export .docx`. See [output and retention](output-and-retention.md).
+- **Compose:** writes a clean `deliverable.md` following the assignment's formatting rules, including header, name, and date, plus pure-Rust `.docx` export in `homeworky-gui` or optional sandboxed system `pandoc --sandbox --from=markdown-raw_html` in CLI (`--docx`).
 
 retonr is a light-touch copy editor. It will not rewrite a whole draft into a different voice. If a user wants a full rewrite in their voice, the slow path is the honest one today. The receipt quotes retonr's own statement of what it does and does not do. Source and line numbers: [retonr grounding](research/2026-12-05-retonr-grounding.md). Pin the retonr version, because its machine contract is not frozen until its roadmap 0.6.
 
@@ -286,11 +291,11 @@ The visual and interaction bar is "exceptionally well made and professional" by 
 
 - **Typography.** Readable document rendering. Prefer good system fonts, or bundled fonts whose licenses have been checked, before any font is shipped. Font choice is an [open question](open-questions.md).
 - **Accessibility.** Keyboard-first use. A screen-reader pass is part of the GUI spike (NVDA, VoiceOver, Orca). Clear empty states and error states. Contrast that holds up in light, dark, and phosphor themes.
-- **Themes.** Excellent light and dark defaults. Retro phosphor palettes (green, amber) are a fun option, not the only look.
+- **Themes.** Desktop `homeworky-gui` focuses on restrained **System**, **Light**, and **Dark** themes; retro phosphor green and amber CRT themes live in `homeworky-tui` alongside Dark and Light.
 - **Performance.** Fast startup. The GUI and any later local web app stay thin wrappers over the engine.
 - **No webview, no Electron** for the first-party app.
 
-The Wave 10 GUI spike evaluated Slint 1.19.1 and iced 0.14.0 ([GUI spike](research/gui-spike.md)) and selected Slint 1.19.1 (`AccessKit` accessibility, Linux `fontconfig-dlopen`, `AboutSlint` royalty-free 2.0 attribution on Tab 5, and OS system fonts with zero bundled font files).
+The Wave 10 GUI spike evaluated Slint 1.19.1 and iced 0.14.0 ([GUI spike](research/gui-spike.md)) and selected Slint 1.19.1 (`AccessKit` accessibility, Linux `fontconfig-dlopen`, `AboutSlint` royalty-free 2.0 attribution inside the on-demand `About` dialog, and OS system fonts with zero bundled font files).
 
 ## Models
 

@@ -35,7 +35,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky retune <job-id> --feedback "<one-line adjustment>"`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky read <job-id> [--2m | --15m | --full] [--script]`
-   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd]`
+   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`
 
 ## Guardrails

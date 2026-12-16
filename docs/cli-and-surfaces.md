@@ -34,7 +34,7 @@ Zero external runtime dependencies.
 | `retune <job-id>` | Rerun only stages affected by one-line feedback, archiving earlier drafts/guides/handoffs in `work/<job-id>/versions/retune-NN/`. | `--feedback <text>`, `--route <id>`, `--model <model>`, `--local-url <url>`, `--tone <tone>` |
 | `quiz <job-id>` | Opt-in `Quiz me` (20+ mixed questions grounded in job sources, draft, and Quick lessons; never required or tracked across jobs). | `--sheet` (default), `--interactive`, `--limit <n>`, `--tone <tone>`, `--save` |
 | `read <job-id>` | Local-first read-aloud of `study-guide.md` via OS TTS (`say`, Windows SAPI, `spd-say`) with pauses before check answers. | `--2m`, `--15m`, `--full`, `--script` |
-| `eval` | Run held-out multi-level / multi-language blind A/B evaluation (`quick` or 10-assignment `k-to-phd` suite, position-debiased AB/BA). | `--writer-model <model>`, `--judge-model <other-family-model>`, `--suite <quick\|k-to-phd>`, `--local-url <url>`, `--json`, `--out <report.md>` |
+| `eval` | Run held-out multi-level / multi-language blind A/B evaluation (`quick`, 10-assignment `k-to-phd`, or 20-assignment `full-20` suite, position-debiased AB/BA). | `--writer-model <model>`, `--judge-model <other-family-model>`, `--suite <quick\|k-to-phd\|full-20>`, `--filter <text>`, `--list`, `--local-url <url>`, `--json`, `--out <report.md>` |
 | `pin <job-id>` / `unpin <job-id>` | Protect a `work/<job-id>/` folder from retention pruning. | None |
 | `prune` | Retention check on `work/` (default 180 days, dry-run by default; never touches `output/`, `profiles/`, `courses/`, or `config.json`). | `--apply`, `--days <n>` |
 
@@ -77,8 +77,8 @@ homeworky-mcp [--data-dir <dir>] --http 127.0.0.1:8765   # loopback-only Streama
 | MCP Tool | Purpose | Key inputs |
 | --- | --- | --- |
 | `plan` | Dry-run quota planner (`0` model calls) | `job_id`, optional `local_url`, `write` |
-| `start` | Stage 1 intake + non-secret form elicitation schema (with `enum` choices) | `job_id`, `profile_id`, `prompt_text` (<= 1 MiB), `explicit_date`, `overwrite` |
-| `status` | Completed stages, effective level, ALCE citation support, stage-digest reuse, adaptive decision count, pending `questions.json` gaps, sibling `output/` paths, Quick lessons lint count | `job_id` |
+| `start` | Stage 1 intake + non-secret form elicitation schema (with `enum` choices) and optional read-only class attach | `job_id`, `profile_id`, `prompt_text` (<= 1 MiB), `explicit_date`, `course_id`, `level_override`, `overwrite` |
+| `status` | Completed stages, effective level, attached class, ALCE citation support, stage-digest reuse, adaptive decision count, pending `questions.json` gaps, sibling `output/` paths, Quick lessons lint count | `job_id` |
 | `answer` | Record a non-secret answer in shared `questions.json` | `job_id`, `question_id`, `value` |
 | `resume` | Execute or resume Stages 2..=9 against a local loopback server | `job_id`, `model`, `judge_model`, `local_url`, `versions` (1..=5), `max_loops` (0..=10), `tone` |
 | `receipt` | Read `work/<job-id>/receipt.json` (hosts, models, refusals, `retonr` limits) | `job_id` |
@@ -101,6 +101,7 @@ homeworky-tui [--data-dir <dir>]
 - `Space`: reveal or hide optional check / quiz answer (never gated)
 - `n` / `p`: move to next or previous Quiz Me question
 - `m`: cycle Fun Mode tone dial (`Plain`, `Chill`, `Hype`, `Unhinged`)
+- `b`: cycle optional Study Buddy footer badge (`Off`, `Pip`, `Byte`, `Nibble`, `Kitsune`, persisted in `config.json`)
 - `r`: reload jobs and local route inventory from disk
 - `q`, `Esc`, or `Ctrl+C`: clean exit (RAII guard always restores raw mode and alternate screen)
 
@@ -115,11 +116,12 @@ homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
 
 ### Views and themes
 
-- **Assignment workspace**: `Document` (rendered Markdown including arbitrary-column tables, Copy Markdown, pure-Rust `Export .docx` that fills original `.docx`/`.odt` templates in Fill mode or composes `.docx` in Compose mode, Open Folder, Pin/Unpin retention protection, and Resume actions), `Handoff & QA` (rendered handoff note, effective level, attached class badge, ALCE citation support, digest-reuse and adaptive-decision panels, one-line Retune, QA summary, cited `sources.jsonl` entries, `receipt.json`/ledger audit trail, and inline `questions.json` answering), `Study Guide` (2-min, 15-min, full guide with inline clickable disclosures and non-blocking local OS read-aloud), and `Quiz Me` (opt-in tone dial, Enter-to-check, never-gated reveal).
+- **Assignment workspace**: `Document` (rendered Markdown including arbitrary-column tables, Copy Markdown, pure-Rust `Export .docx` that fills original `.docx`/`.odt` templates in Fill mode or composes `.docx` in Compose mode, Open Folder, Pin/Unpin retention protection, and Resume actions), `Handoff & QA` (rendered handoff note, effective level, attached class badge with 1-click `Remember` into class history, ALCE citation support, digest-reuse and adaptive-decision panels, one-line Retune, QA summary, cited `sources.jsonl` entries, `receipt.json`/ledger audit trail, and inline `questions.json` answering), `Study Guide` (2-min, 15-min, full guide with inline clickable disclosures and non-blocking local OS read-aloud), and `Quiz Me` (opt-in tone dial, Enter-to-check, never-gated reveal).
 - **New Assignment (drag-and-drop and live drafting)**: native OS file drop anywhere in the window, native `Browse Files...` OS dialog, and keyboard file-path attach; local extraction of `.pdf`, `.docx`, `.odt`, `.md`, and `.txt` (with optional offline `tesseract` OCR toggle when installed; scanned PDFs and screenshots otherwise stay untouched in `brief/`); three-role per-file toggle (`Assignment`, `Reading` indexed into Stage 2 `sources.jsonl`, or `Prior Example`); optional per-job Level override and saved `Class context` chips (`<data-dir>/courses/`); `1/2 Versions` and `1/2 Loops` depth toggles; profile/route/model selection; and live 9-stage background progress with post-delivery lint-guarded tutor enrichment.
-- **Sidebar & keyboard shortcuts**: automatic assignment filter box when multiple jobs exist, persisted theme and Quiz tone in `config.json` (shared with `homeworky-tui`), and keyboard shortcuts (`Ctrl+N` new assignment, `Ctrl+1..4` job tabs, `Escape` dismiss modal/banner).
+- **Class Context Studio (`Classes`)**: create and edit permanent per-class libraries (`<data-dir>/courses/<course-id>/`), ingest `.pdf`/`.docx`/`.odt`/`.md`/`.txt` syllabi, textbooks, lecture notes, formula sheets, and prior work via `homeworky-docs`, and inspect remembered prior assignments across the term.
+- **Sidebar, Study Buddies & keyboard shortcuts**: automatic assignment filter box when multiple jobs exist, optional animated pure-Slint Study Buddy sidebar card (`Off`, `Pip` owl, `Byte` CRT cube bot, `Nibble` focus cat, `Kitsune` citation fox; click to cycle helpful tips or dismiss anytime, persisted in `config.json` and shared with `homeworky-tui`), persisted theme and Quiz tone, and keyboard shortcuts (`Ctrl+N` new assignment, `Ctrl+1..4` job tabs, `Escape` dismiss modal/banner).
 - **Profile & Style**: create/edit local profiles including free-text Unicode Level (with two-step confirmation for `Advance Level` on legacy canonical grades), language/locale/culture, default style guide, writing preferences, and local "About You" notes.
-- **Routes & About**: read-only local route inventory with refresh button, in-app Local Loopback Endpoint and per-run / per-week USD spend-cap controls, per-route `Enable`/`Disable` toggles backed by an explicit vendor policy confirmation banner, plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
+- **Routes, Study Buddy Picker & About**: read-only local route inventory with refresh button, in-app Local Loopback Endpoint and per-run / per-week USD spend-cap controls, per-route `Enable`/`Disable` toggles backed by an explicit vendor policy confirmation banner, optional Study Buddy selector (`Off | Pip | Byte | Nibble | Kitsune`), plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
 - **3 desktop themes**: `System` (follows host OS Light/Dark appearance), `Light`, and `Dark`.
 
 ## 6. Companion Engine Crates (`homeworky-docs` and `homeworky-routes`)

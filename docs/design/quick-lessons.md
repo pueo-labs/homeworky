@@ -410,3 +410,13 @@ Re-read against AGENTS.md, docs/non-goals.md, README.md, ROADMAP.md, and the res
 - **The research note's own rules**: one pattern per lesson, exactly two sizes, no problem set, the concept given rather than withheld, scaled by the profile, no answer-bot. All are kept.
 
 Result: no violation found. The remaining open item is the existing read-aloud engine question. The deliverable still comes first; Quick lessons, Quiz me, fun mode, and read-aloud stay optional and never gate the work.
+
+---
+
+## 6. Optional animated Study Buddies
+
+Desktop (`homeworky-gui`) and TUI (`homeworky-tui`) share an optional local Study Buddy (`src/fun.rs::StudyBuddy`, `crates/homeworky-gui/ui/buddy.slint`, persisted via `config.json::study_buddy`):
+
+- **Off by default (`Off`)**: never appears unless selected in Desktop `Routes` or cycled in TUI with `b`.
+- **Four pure-vector / ASCII companions**: `Pip` (owl strategist), `Byte` (CRT cube bot), `Nibble` (focus cat), and `Kitsune` (citation fox). Zero external image/GIF fetches, zero telemetry, zero modal popups, zero interruptions.
+- **Stage-aware tips and instant dismiss**: reacts gently to `Idle`, `Cooking`, `WaitingOnQuestion`, `Delivered`, and `NeedsAttention` states (respecting `FunTone::Plain` when chosen); click to rotate a practical tip or click `x` to dismiss anytime.
