@@ -11,11 +11,12 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
 
 ## Workflow
 
-1. Check or create a local profile (`name`, free-text `level`, `language`, `locale`, `culture`, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):
+1. Check or create a local profile (`name`, free-text `level`, `language`, plain `location` such as "Houston, TX, USA", optional `locale` and `culture` inferred from that place, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):
    - `homeworky profile list`
-   - `homeworky profile set <id> --name "<Name>" --level "<10th grade honors|PhD|...>" --locale <en-US> [--style-guide APA] [--writing-prefs "<prefs>"] [--about "<bio>"]`
-2. Optionally set up or reuse a permanent per-class context library (`<data-dir>/courses/<course-id>/`) for syllabi, textbooks, lecture notes, formula sheets, and cross-assignment continuity:
-   - `homeworky course list` / `homeworky course create <course-id> --title "<Course>"`
+   - `homeworky profile set <id> --name "<Name>" --level "<10th grade honors|PhD|...>" --language English --location "Houston, TX, USA" [--style-guide APA] [--writing-prefs "<prefs>"] [--about "<bio>"]`
+   - `homeworky profile tell <id> "<a short note about interests or perspective>"`
+2. Optionally set up or reuse a permanent per-class context library (`<data-dir>/courses/<course-id>/`) for syllabi, textbooks, lecture notes, formula sheets, academic year, and cross-assignment continuity:
+   - `homeworky course list` / `homeworky course create <course-id> --title "<Course>" [--year 2026-2027] [--term "<term>"]`
    - `homeworky course add-doc <course-id> --file <doc.md> --role <syllabus|textbook|lecture-notes|formula-sheet|reference>`
 3. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`

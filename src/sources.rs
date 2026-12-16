@@ -930,7 +930,7 @@ fn run_fanout_research(
             user: user_prompt.clone(),
             model: model.clone(),
             temperature: 0.3,
-            max_tokens: Some(1200),
+            max_tokens: Some(2000),
             json_schema: None,
         };
         let reply = match adapter.call(&model_req) {
@@ -1051,23 +1051,46 @@ pub fn mark_unsourced_claims(text: &str, known_source_ids: &[&str]) -> String {
     out.join("\n")
 }
 
-/// Extracts all `[S<n>]` source IDs cited inside `text`.
+/// Extracts all `[S<n>]` source IDs cited inside `text` (also supporting locator or grouped
+/// bracket forms such as `[S1, p4]`, `[S1, sec 2]`, or `[S1; S2]`).
 #[must_use]
 pub fn extract_cited_source_ids(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'[' && bytes.get(i + 1) == Some(&b'S') {
-            let search_end = (i + 2 + 12).min(bytes.len());
-            if let Some(end_rel) = bytes[i + 2..search_end].iter().position(|&b| b == b']') {
-                let digits = &text[i + 2..i + 2 + end_rel];
-                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    let id = format!("S{digits}");
-                    if !found.contains(&id) {
-                        found.push(id);
+        if bytes[i] == b'[' {
+            let search_end = (i + 1 + 48).min(bytes.len());
+            if let Some(end_rel) = bytes[i + 1..search_end].iter().position(|&b| b == b']') {
+                let inner = &text[i + 1..i + 1 + end_rel];
+                let inner_bytes = inner.as_bytes();
+                let mut k = 0;
+                let mut matched_any = false;
+                while k < inner_bytes.len() {
+                    if inner_bytes[k] == b'S'
+                        && (k == 0 || !inner_bytes[k - 1].is_ascii_alphanumeric())
+                    {
+                        let start = k + 1;
+                        let mut end = start;
+                        while end < inner_bytes.len() && inner_bytes[end].is_ascii_digit() {
+                            end += 1;
+                        }
+                        let boundary_ok = end == inner_bytes.len()
+                            || matches!(inner_bytes[end], b',' | b';' | b' ' | b':' | b')');
+                        if end > start && boundary_ok {
+                            let id = format!("S{}", &inner[start..end]);
+                            if !found.contains(&id) {
+                                found.push(id);
+                            }
+                            matched_any = true;
+                            k = end;
+                            continue;
+                        }
                     }
-                    i += 3 + end_rel;
+                    k += 1;
+                }
+                if matched_any {
+                    i += 2 + end_rel;
                     continue;
                 }
             }

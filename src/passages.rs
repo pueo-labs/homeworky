@@ -1102,6 +1102,19 @@ fn evaluate_claim_against_sources(
     let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
         && !contains_exception_or_negation_cue(&claim_lower);
 
+    // When a sentence synthesizes multiple cited sources (e.g. `[S1][S2]`), numeric figures
+    // may come from one cited source while the mechanism/concept comes from another.
+    let mut union_cited_nums: HashSet<String> = HashSet::new();
+    if cited_ids.len() > 1 && !claim_numbers.is_empty() {
+        for cid in cited_ids {
+            if let Some((_, passages)) = source_map.get(cid.as_str()) {
+                for p in passages {
+                    union_cited_nums.extend(extract_numeric_tokens(&p.text));
+                }
+            }
+        }
+    }
+
     let mut best_reason = String::from("Cited source passage does not support this claim.");
     for cid in cited_ids {
         let Some((_, passages)) = source_map.get(cid.as_str()) else {
@@ -1135,8 +1148,13 @@ fn evaluate_claim_against_sources(
         }
         if !claim_numbers.is_empty() {
             let p_nums = extract_numeric_tokens(&best_p.text);
-            let all_nums_missing = claim_numbers.intersection(&p_nums).next().is_none();
-            if all_nums_missing {
+            let found_in_best = claim_numbers.intersection(&p_nums).next().is_some();
+            let found_in_union = cited_ids.len() > 1
+                && claim_numbers
+                    .intersection(&union_cited_nums)
+                    .next()
+                    .is_some();
+            if !found_in_best && !found_in_union {
                 best_reason = format!(
                     "Cited [{cid}] passage '{}' does not contain numeric figures stated in claim.",
                     best_p.locator()
@@ -1252,9 +1270,23 @@ fn looks_factual_claim(sentence: &str) -> bool {
 }
 
 fn strip_citation_tags(sentence: &str) -> String {
-    let mut out = sentence.to_owned();
-    for id in extract_cited_source_ids(sentence) {
-        out = out.replace(&format!("[{id}]"), "");
+    let bytes = sentence.as_bytes();
+    let mut out = String::with_capacity(sentence.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let search_end = (i + 1 + 48).min(bytes.len());
+            if let Some(end_rel) = bytes[i + 1..search_end].iter().position(|&b| b == b']') {
+                let bracket = &sentence[i..=i + 1 + end_rel];
+                if !extract_cited_source_ids(bracket).is_empty() {
+                    i += 2 + end_rel;
+                    continue;
+                }
+            }
+        }
+        let ch = sentence[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }

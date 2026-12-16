@@ -207,6 +207,9 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
                     if !p.language.trim().is_empty() {
                         let _ = writeln!(stdout, "language: {}", p.language);
                     }
+                    if let Some(loc) = &p.location {
+                        let _ = writeln!(stdout, "location: {loc}");
+                    }
                     if !p.locale.trim().is_empty() {
                         let _ = writeln!(stdout, "locale: {}", p.locale);
                     }
@@ -225,6 +228,19 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
                     if let Some(about) = &p.about_me {
                         let _ = writeln!(stdout, "about_me: {about}");
                     }
+                    if !p.personal_notes.is_empty() {
+                        let _ = writeln!(stdout, "personal_notes: {}", p.personal_notes.len());
+                        for note in &p.personal_notes {
+                            let _ = writeln!(stdout, "  - {note}");
+                        }
+                    }
+                    if !p.learning_patterns.is_empty() {
+                        let _ =
+                            writeln!(stdout, "learning_patterns: {}", p.learning_patterns.len());
+                        for pat in &p.learning_patterns {
+                            let _ = writeln!(stdout, "  - {pat}");
+                        }
+                    }
                     let _ = writeln!(stdout, "dynamic_date: {}", p.format_date(today, None));
                     0
                 }
@@ -235,11 +251,12 @@ fn run_profile<R: BufRead, W: Write, E: Write>(
             }
         }
         Some("set") => run_profile_set(&store, &args[1..], stdout, stderr),
+        Some("tell" | "note") => run_profile_tell(&store, &args[1..], stdout, stderr),
         Some("advance") => run_profile_advance(&store, &args[1..], stdin, stdout, stderr),
         _ => {
             let _ = writeln!(
                 stderr,
-                "usage: homeworky profile list | show <id> | set <id> ... | advance <id> [--yes]"
+                "usage: homeworky profile list | show <id> | set <id> ... | tell <id> <about-you-message> | advance <id> [--yes]"
             );
             2
         }
@@ -260,14 +277,36 @@ fn apply_profile_set_flag(
     name_set: &mut bool,
 ) -> Result<(), String> {
     match flag {
-        "--name" | "--language" | "--locale" | "--culture" | "--course" | "--style-guide" => {
+        "--name" | "--language" | "--location" | "--locale" | "--culture" | "--course"
+        | "--style-guide" => {
             check_no_control_chars(flag, val)?;
             match flag {
                 "--name" => {
                     val.clone_into(&mut profile.name);
                     *name_set = true;
                 }
-                "--language" => val.clone_into(&mut profile.language),
+                "--language" => {
+                    profile.language = crate::profile::normalize_language_input(val);
+                }
+                "--location" => {
+                    let clean = val.trim();
+                    profile.location = (!clean.is_empty()).then(|| clean.to_owned());
+                    if !clean.is_empty()
+                        && profile.locale.trim().is_empty()
+                        && profile.culture.trim().is_empty()
+                    {
+                        let (loc, cult) = crate::profile::infer_locale_and_culture_from_location(
+                            clean,
+                            &profile.language,
+                        );
+                        if !loc.is_empty() {
+                            profile.locale = loc;
+                        }
+                        if !cult.is_empty() {
+                            profile.culture = cult;
+                        }
+                    }
+                }
                 "--locale" => val.clone_into(&mut profile.locale),
                 "--culture" => val.clone_into(&mut profile.culture),
                 "--style-guide" => {
@@ -278,13 +317,20 @@ fn apply_profile_set_flag(
                 }
             }
         }
-        "--about" | "--writing-prefs" => {
+        "--about" | "--writing-prefs" | "--note" => {
             let clean = crate::profile::sanitize_profile_note(val);
             let opt = (!clean.is_empty()).then_some(clean);
             if flag == "--about" {
                 profile.about_me = opt;
-            } else {
+            } else if flag == "--writing-prefs" {
                 profile.writing_preferences = opt;
+            } else if let Some(note) = opt
+                && !profile
+                    .personal_notes
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(&note))
+            {
+                profile.personal_notes.push(note);
             }
         }
         "--level" => {
@@ -293,6 +339,38 @@ fn apply_profile_set_flag(
         other => return Err(format!("unknown flag '{other}'")),
     }
     Ok(())
+}
+
+fn run_profile_tell<W: Write, E: Write>(
+    store: &ProfileStore,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(id) = args.first() else {
+        let _ = writeln!(stderr, "usage: homeworky profile tell <id> <message>");
+        return 2;
+    };
+    let message = args[1..].join(" ");
+    if message.trim().is_empty() {
+        let _ = writeln!(stderr, "usage: homeworky profile tell <id> <message>");
+        return 2;
+    }
+    match store.add_personal_note(id, &message) {
+        Ok(p) => {
+            let _ = writeln!(
+                stdout,
+                "Saved personal note on profile '{}' ({} note(s) total).",
+                p.id,
+                p.personal_notes.len()
+            );
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
 }
 
 fn run_profile_set<W: Write, E: Write>(
@@ -304,7 +382,7 @@ fn run_profile_set<W: Write, E: Write>(
     let Some(id) = args.first() else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky profile set <id> --name <name> [--level <free-text>] [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] [--style-guide <guide>] [--writing-prefs <prefs>] [--about <bio>]"
+            "usage: homeworky profile set <id> --name <name> [--level <free-text>] [--language <lang>] [--location <place>] [--locale <loc>] [--culture <culture>] [--course <course>] [--style-guide <guide>] [--writing-prefs <prefs>] [--about <bio>] [--note <note>]"
         );
         return 2;
     };
@@ -1449,7 +1527,7 @@ fn run_pipeline_cmd<W: Write, E: Write>(
         &parsed.route_id,
         &config,
         parsed.local_url.as_deref(),
-        Duration::from_secs(120),
+        Duration::from_secs(300),
     ) {
         Ok(a) => a,
         Err(err) => {
@@ -1462,7 +1540,7 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             jroute,
             &config,
             parsed.local_url.as_deref(),
-            Duration::from_secs(120),
+            Duration::from_secs(300),
         ) {
             Ok(a) => Some(a),
             Err(err) => {
@@ -1608,7 +1686,7 @@ fn run_retune_cmd<W: Write, E: Write>(
             &parsed.route_id,
             &config,
             parsed.local_url.as_deref(),
-            Duration::from_secs(120),
+            Duration::from_secs(300),
         ) {
             Ok(a) => Some((a, m.as_str())),
             Err(err) => {
@@ -1628,6 +1706,14 @@ fn run_retune_cmd<W: Write, E: Write>(
 
     match run_retune(&layout, &parsed.feedback, writer, writer, &voice) {
         Ok(res) => {
+            // Multi-year growth: remember concise preference signals locally on the bound profile.
+            if let Ok(bind) = crate::profile::ProfileBind::read_from_job(&layout) {
+                let pstore = ProfileStore::new(data_dir);
+                let _ = pstore.record_learning_pattern(
+                    &bind.profile_id,
+                    &format!("Preference from retune: {}", parsed.feedback.trim()),
+                );
+            }
             let _ = writeln!(
                 stdout,
                 "Retuned '{}' (scope: {}, rerun: {}, archived: {}).",
@@ -2855,7 +2941,7 @@ fn run_course_create<W: Write, E: Write>(
     let Some(id) = args.first() else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky course create <id> --title <title> [--instructor <name>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>]"
+            "usage: homeworky course create <id> --title <title> [--instructor <name>] [--year <year>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>]"
         );
         return 2;
     };
@@ -2866,8 +2952,8 @@ fn run_course_create<W: Write, E: Write>(
     let mut idx = 1;
     while idx < args.len() {
         match args[idx].as_str() {
-            flag @ ("--title" | "--instructor" | "--term" | "--level" | "--style-guide"
-            | "--notes") => {
+            flag @ ("--title" | "--instructor" | "--year" | "--term" | "--level"
+            | "--style-guide" | "--notes") => {
                 let Some(val) = args.get(idx + 1) else {
                     let _ = writeln!(stderr, "error: missing value for {flag}");
                     return 2;
@@ -2878,6 +2964,7 @@ fn run_course_create<W: Write, E: Write>(
                         title_set = true;
                     }
                     "--instructor" => course.instructor = Some(val.clone()),
+                    "--year" => course.academic_year = Some(val.clone()),
                     "--term" => course.term = Some(val.clone()),
                     "--level" => match EducationLevel::parse(val) {
                         Ok(l) => course.default_level = Some(l),
@@ -2933,6 +3020,9 @@ fn run_course_show<W: Write, E: Write>(
                 let _ = writeln!(stdout, "title: {}", sanitize_terminal_text(&c.title));
                 if let Some(ref inst) = c.instructor {
                     let _ = writeln!(stdout, "instructor: {}", sanitize_terminal_text(inst));
+                }
+                if let Some(ref year) = c.academic_year {
+                    let _ = writeln!(stdout, "academic_year: {}", sanitize_terminal_text(year));
                 }
                 if let Some(ref term) = c.term {
                     let _ = writeln!(stdout, "term: {}", sanitize_terminal_text(term));
@@ -3099,6 +3189,35 @@ fn run_course_remember<W: Write, E: Write>(
     };
     match store.record_job_history(course_id, &layout) {
         Ok(entry) => {
+            // Multi-year growth: also record completed course/year milestone on bound profile.
+            if let (Ok(bind), Ok(course)) = (
+                crate::profile::ProfileBind::read_from_job(&layout),
+                store.load(course_id),
+            ) {
+                let year_tag = course
+                    .academic_year
+                    .as_deref()
+                    .or(course.term.as_deref())
+                    .unwrap_or("active");
+                let summary = if entry.key_concepts.is_empty() {
+                    format!("{year_tag} {}: {}", course.title, entry.title)
+                } else {
+                    format!(
+                        "{year_tag} {}: {} ({})",
+                        course.title,
+                        entry.title,
+                        entry
+                            .key_concepts
+                            .iter()
+                            .take(2)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )
+                };
+                let _ =
+                    ProfileStore::new(data_dir).record_learning_pattern(&bind.profile_id, &summary);
+            }
             let _ = writeln!(
                 stdout,
                 "Remembered '{}' ({}) in class '{course_id}' ({} concepts, {} sources).",

@@ -49,6 +49,7 @@ fn native_slint_gui_renders_all_studio_views_and_themes_headlessly() {
         writing_preferences: Some(
             "Active voice, concise paragraphs, clear topic sentences.".into(),
         ),
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 
@@ -211,6 +212,7 @@ fn gui_state_handles_dropped_files_and_open_question_answers() {
         about_me: Some("Loves hands-on science labs.".into()),
         style_guide: Some("MLA".into()),
         writing_preferences: Some("Short sentences.".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
 
@@ -289,6 +291,7 @@ fn gui_docx_drop_extract_and_export_roundtrip() {
         about_me: Some("Focuses on civic water systems.".into()),
         style_guide: Some("APA".into()),
         writing_preferences: Some("Concise active voice.".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data)
         .save(&profile)

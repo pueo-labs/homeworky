@@ -1,8 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <rect x="12" y="12" width="232" height="232" rx="52" fill="#18181B"/>
-  <rect x="14" y="14" width="228" height="228" rx="50" fill="none" stroke="#2E2E36" stroke-width="4"/>
-  <!-- Crisp geometric lowercase 'h' monogram -->
-  <path d="M74 62 H102 V114 C110 104 123 98 139 98 C166 98 182 115 182 144 V194 H154 V148 C154 131 145 122 130 122 C113 122 102 133 102 150 V194 H74 Z" fill="#F4F4F5"/>
-  <!-- Subtle calm indigo studio dot -->
-  <circle cx="192" cy="70" r="11" fill="#4263EB"/>
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E2538"/>
+      <stop offset="100%" stop-color="#0E111A"/>
+    </linearGradient>
+    <linearGradient id="leftPage" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EEF2F8"/>
+    </linearGradient>
+    <linearGradient id="rightPage" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E7EDF6"/>
+      <stop offset="100%" stop-color="#CFD8E6"/>
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6B8AFF"/>
+      <stop offset="100%" stop-color="#3B5BDB"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded obsidian squircle badge -->
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bgGrad)"/>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="none" stroke="#333E5A" stroke-width="3.5"/>
+
+  <!-- Subtle book cover cradle underneath the pages -->
+  <path d="M 46 185 Q 88 172 128 195 Q 168 172 210 185 L 210 197 Q 168 185 128 207 Q 88 185 46 197 Z" fill="#465475"/>
+
+  <!-- Left open folio page -->
+  <path d="M 52 79 Q 89 66 125 86 L 125 187 Q 89 170 52 182 Z" fill="url(#leftPage)"/>
+
+  <!-- Right open folio page -->
+  <path d="M 131 86 Q 167 66 204 79 L 204 182 Q 167 170 131 187 Z" fill="url(#rightPage)"/>
+
+  <!-- Subtle draft rule lines on left page -->
+  <path d="M 69 109 Q 90 103 109 111" fill="none" stroke="#94A3B8" stroke-width="4.8" stroke-linecap="round"/>
+  <path d="M 69 129 Q 90 123 109 131" fill="none" stroke="#94A3B8" stroke-width="4.8" stroke-linecap="round"/>
+  <path d="M 69 149 Q 86 144 100 150" fill="none" stroke="#CBD5E1" stroke-width="4.8" stroke-linecap="round"/>
+
+  <!-- Subtle shadow under tucked bookmark ribbon -->
+  <path d="M 157 73 L 185 73 L 185 141 L 171 127 L 157 141 Z" fill="#0F172A" opacity="0.16"/>
+
+  <!-- Vibrant cobalt bookmark ribbon tucked cleanly over the right page crest -->
+  <path d="M 154 71 Q 154 64 161 64 L 177 64 Q 184 64 184 71 L 184 138 L 169 124 L 154 138 Z" fill="url(#ribbonGrad)"/>
+  <path d="M 156 71 Q 169 68 182 71" fill="none" stroke="#A5B8FF" stroke-width="3" stroke-linecap="round" opacity="0.85"/>
+
+  <!-- Precision 4-point clarity spark above the open spine -->
+  <path d="M 128 33 Q 130 49 144 51 Q 130 53 128 69 Q 126 53 112 51 Q 126 49 128 33 Z" fill="#7C96FF"/>
 </svg>

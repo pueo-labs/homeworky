@@ -40,18 +40,34 @@ fn seed_and_render(data: &DataDir, out_dir: &Path) -> Result<(), Box<dyn std::er
         name: "Alex Rivera".into(),
         level: EducationLevel::Grade(10),
         language: "en".into(),
+        location: Some("Houston, TX, USA".into()),
         locale: "en-US".into(),
         culture: "US".into(),
         course: Some("Environmental Science 201".into()),
         about_me: Some(
             "Interested in urban ecology, civic engineering, and clear everyday examples.".into(),
         ),
+        personal_notes: vec![
+            "I think best with concrete local engineering analogies and direct counterarguments."
+                .into(),
+        ],
+        learning_patterns: vec![
+            "2025-2026 Biology 101: Cell Respiration Lab".into(),
+            "Preference from retune: keep topic sentences crisp and direct".into(),
+        ],
         style_guide: Some("APA".into()),
         writing_preferences: Some(
             "Active voice, concise paragraphs, clear topic sentences, concrete evidence.".into(),
         ),
     };
     ProfileStore::new(data).save(&profile)?;
+    let mut env_course =
+        homeworky::courses::CourseContext::new("env-201", "Environmental Science 201");
+    env_course.academic_year = Some("2026-2027".into());
+    env_course.term = Some("Fall 2026".into());
+    env_course.instructor = Some("Dr. Patel".into());
+    env_course.default_style_guide = Some("APA".into());
+    homeworky::courses::CourseStore::new(data).save(&env_course)?;
 
     let intake = run_intake(
         data,

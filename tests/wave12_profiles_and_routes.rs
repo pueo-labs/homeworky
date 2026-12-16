@@ -229,6 +229,7 @@ fn route_resolution_enforces_opt_in_and_pipeline_emits_stage_progress() {
         about_me: Some("PRIVATE_BIO_SENTINEL_42".into()),
         style_guide: Some("APA".into()),
         writing_preferences: Some("PRIVATE_PREF_SENTINEL_99".into()),
+        ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
     let intake = run_intake(

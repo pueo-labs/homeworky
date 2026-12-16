@@ -4,6 +4,14 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Human location, conversational notes, and academic-year class memory (Wave 30, `src/profile.rs`, `src/courses.rs`, `src/cli.rs`, `crates/homeworky-gui`, `docs/local-models.md`)**: plain location text such as `"Houston, TX, USA"` infers locale and culture when those fields are blank; `homeworky profile tell` stores local perspective notes; retune and `course remember` append a bounded learning-pattern ledger; classes carry an academic year (`--year`, Desktop Class Studio); and the local-model guide covers Ollama, LM Studio, Apple Silicon MLX, `llama.cpp`, vLLM, and `mistral.rs`.
+
+### Fixed
+
+- **Local-eval deliverable cleanup (`src/deliver.rs`, `src/drafting.rs`, `src/passages.rs`, `src/qa.rs`, `tests/wave30_ux_and_4090_refinements.rs`)**: Stage 9 now strips `[T1, T2]` heading tags, line-leading `[T1]` task prefixes, and bold heading repeats that still carry an outline tag; drops multilingual header-slot sections, fenced Markdown tables, and internal `Research synthesis (...)` bibliography lines; treats `staff-engineer` and `professional:staff-engineer` as the same level; extracts locator citations such as `[S1, p4]`; checks numeric claims across the union of `[S1][S2]`; and raises the Stage 5-8 completion floor to 2400 tokens so long local drafts are not cut off.
+
 ## [0.2.0] - 2026-12-15
 
 Major feature, workflow, native desktop studio, multilingual eval library, and 3-OS release milestone (Waves 11 through 29).

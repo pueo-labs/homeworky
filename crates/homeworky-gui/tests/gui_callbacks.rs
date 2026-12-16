@@ -77,6 +77,7 @@ fn seed_profile_and_delivered_job(data: &DataDir, job_id: &str, title: &str) {
         about_me: Some("Urban ecology focus.".into()),
         style_guide: Some("APA".into()),
         writing_preferences: Some("Active voice.".into()),
+        ..Profile::default()
     };
     ProfileStore::new(data).save(&profile).expect("save");
 
@@ -619,6 +620,81 @@ fn gui_study_buddy_persists_pokes_and_dismisses() {
     assert_eq!(
         homeworky_gui::workspace::load_study_buddy_from_config(&data),
         homeworky::fun::StudyBuddy::Off
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_human_location_conversational_profile_and_academic_year_growth() {
+    init_headless_platform();
+    let root = temp_root("w30-profile-growth");
+    let data = DataDir::new(&root);
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    // Save a profile using plain human location ("Houston, TX, USA") and plain language ("English").
+    win.invoke_new_profile();
+    win.set_prof_id(SharedString::from("elena"));
+    win.set_prof_name(SharedString::from("Elena Torres"));
+    win.set_prof_level(SharedString::from("11th grade AP"));
+    win.set_prof_language(SharedString::from("English"));
+    win.set_prof_location(SharedString::from("Houston, TX, USA"));
+    win.invoke_save_profile();
+
+    let saved = ProfileStore::new(&data).load("elena").expect("load elena");
+    assert_eq!(saved.location.as_deref(), Some("Houston, TX, USA"));
+    assert_eq!(saved.language, "en");
+    assert_eq!(saved.locale, "en-US");
+    assert_eq!(saved.culture, "US");
+
+    // Add conversational self-profile notes directly from the Profile chat input.
+    win.invoke_select_profile(0);
+    win.invoke_add_profile_note(SharedString::from(
+        "I play violin and love space-flight analogies.",
+    ));
+    assert_eq!(win.get_prof_personal_notes().row_count(), 1);
+    let after_note = ProfileStore::new(&data).load("elena").expect("reload note");
+    assert_eq!(
+        after_note.personal_notes,
+        vec!["I play violin and love space-flight analogies."]
+    );
+
+    // Save an academic-year course in Class Context Studio and verify persistence.
+    win.invoke_new_course();
+    win.set_course_edit_id(SharedString::from("ap-bio-2026"));
+    win.set_course_edit_title(SharedString::from("AP Biology"));
+    win.set_course_edit_year(SharedString::from("2026-2027"));
+    win.set_course_edit_term(SharedString::from("Fall 2026"));
+    win.invoke_save_course();
+    let course = homeworky::courses::CourseStore::new(&data)
+        .load("ap-bio-2026")
+        .expect("load course");
+    assert_eq!(course.academic_year.as_deref(), Some("2026-2027"));
+
+    // Record a remembered multi-year pattern and verify Clear Growth History resets it cleanly.
+    ProfileStore::new(&data)
+        .record_learning_pattern("elena", "2026-2027 AP Biology: Enzyme Kinetics")
+        .expect("record pattern");
+    {
+        let mut guard = state.lock().expect("lock");
+        guard.reload_workspace(None);
+        guard.sync_to_window(&win);
+    }
+    win.invoke_select_profile(0);
+    assert_eq!(win.get_prof_learning_patterns().row_count(), 1);
+    win.invoke_clear_profile_patterns();
+    assert_eq!(win.get_prof_learning_patterns().row_count(), 0);
+    assert_eq!(
+        ProfileStore::new(&data)
+            .load("elena")
+            .expect("reload cleared")
+            .learning_patterns
+            .len(),
+        0
     );
 
     let _ = fs::remove_dir_all(&root);

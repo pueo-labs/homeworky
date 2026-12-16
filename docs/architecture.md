@@ -35,7 +35,7 @@ Working files and finished documents are kept apart. See [output and retention](
 <data-dir>/
   config.json            local endpoint, opt-in routes, spend caps, theme, tone, optional Study Buddy
   profiles/              local profiles; never auto-deleted
-  courses/<course-id>/   permanent per-class context libraries (syllabus, textbooks, notes, prior work); never auto-deleted
+  courses/<course-id>/   permanent per-class context libraries (syllabus, textbooks, notes, academic year, prior work); never auto-deleted
   work/<job-id>/         working files; prune after 180 days by default
     brief/               sources as given (PDF, DOCX, ODT, image, link, text), never edited
     framing-brief.md     course, intent, rubric, format, level, materials, due date, length, implications

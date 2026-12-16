@@ -1,4 +1,8 @@
-# homeworky
+<p align="center">
+  <img src="crates/homeworky-gui/assets/icon.svg" alt="homeworky logo" width="84" height="84" />
+</p>
+
+<h1 align="center">homeworky</h1>
 
 Local-first, quota-aware multi-route Rust drafting pipeline that turns an assignment, worksheet, or long-form brief and a local profile into one reviewed draft to consider, plus a study guide and handoff note.
 
@@ -62,8 +66,8 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 
 ## Highlights
 
-- **Local-first and private**: Works 100% offline against any loopback OpenAI-compatible server (Ollama, llama-server, LM Studio, vLLM). Zero telemetry, zero phone-home, zero token scraping. Hosted/metered routes stay off until you opt in with explicit per-run and per-week USD caps ([docs/security.md](docs/security.md)).
-- **Adaptive profiles & per-class context**: Free-text Unicode Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`, or blank), locale/style defaults, and permanent `<data-dir>/courses/` libraries so syllabi, textbooks, lecture notes, formula sheets, and remembered prior jobs carry cleanly across assignments ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
+- **Local-first and private**: Works 100% offline with Ollama, LM Studio, Apple Silicon MLX (`mlx-lm`), `llama.cpp`, vLLM, or `mistral.rs` ([docs/local-models.md](docs/local-models.md)). Zero telemetry, zero phone-home, zero token scraping. Hosted/metered routes stay off until you opt in with explicit per-run and per-week USD caps ([docs/security.md](docs/security.md)).
+- **Human profiles, conversational perspective & multi-year growth**: Set your free-text Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`), plain location (`"Houston, TX, USA"` instead of raw locale codes), chat naturally about yourself and your perspective, and organize classes by academic year (`<data-dir>/courses/`) or run 1-off assignments. Over semesters and years, homeworky locally remembers your classes and preferred refinements so drafts improve with you ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
 - **Filled worksheets or formatted papers**: Handles Fill-in-place worksheets (including native pure-Rust `.docx`/`.odt` template filling and `.docx` export) as well as composed essays, lab reports, proofs, coding tasks, and policy briefs.
 - **Deliverable first, optional study extras second**: Every job delivers the primary draft first, followed by a concise `handoff.md` (with one-line `retune`) and a level-matched `study-guide.md` opening with skippable 2-minute and 15-minute **Quick lessons**, optional **Quiz me**, local OS **Read aloud**, and optional animated **Study Buddies** (`Pip`, `Byte`, `Nibble`, `Kitsune`; off by default) ([docs/design/quick-lessons.md](docs/design/quick-lessons.md)).
 - **20-assignment K-to-PhD multilingual eval library**: Benchmark local GPU models `$0` across 20 assignments spanning Kindergarten through PhD & Professional in 6 languages (`en-US`, `fr-FR`, `es-ES`, `ja-JP`, `de-DE`, `ko-KR`) via `homeworky eval --suite full-20` ([examples/README.md](examples/README.md)).
@@ -89,6 +93,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 
 | Topic | Document |
 | --- | --- |
+| Running local $0 models (Ollama, LM Studio, Apple Silicon MLX, llama.cpp) | [docs/local-models.md](docs/local-models.md) |
 | Complete CLI, GUI, TUI, MCP, Skill, and Plugin reference | [docs/cli-and-surfaces.md](docs/cli-and-surfaces.md) |
 | Architecture, 9 stages, quota planner, and authority boundaries | [docs/architecture.md](docs/architecture.md) |
 | A+ Student 7-step agentic workflow | [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md) |

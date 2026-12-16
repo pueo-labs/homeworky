@@ -233,6 +233,8 @@ pub struct CourseContext {
     pub title: String,
     /// Optional instructor name.
     pub instructor: Option<String>,
+    /// Optional academic year label (for example `"2026-2027"`, `"2025-2026"`).
+    pub academic_year: Option<String>,
     /// Optional term label (`"Fall 2026"`).
     pub term: Option<String>,
     /// Optional default education level for this class.
@@ -256,6 +258,7 @@ impl CourseContext {
             id: id.into(),
             title: title.into(),
             instructor: None,
+            academic_year: None,
             term: None,
             default_level: None,
             default_style_guide: None,
@@ -274,6 +277,7 @@ impl CourseContext {
             ("id".into(), JsonValue::string(&self.id)),
             ("title".into(), JsonValue::string(&self.title)),
             ("instructor".into(), opt(&self.instructor)),
+            ("academic_year".into(), opt(&self.academic_year)),
             ("term".into(), opt(&self.term)),
             (
                 "default_level".into(),
@@ -347,6 +351,7 @@ impl CourseContext {
             id,
             title,
             instructor: opt_str("instructor"),
+            academic_year: opt_str("academic_year"),
             term: opt_str("term"),
             default_level,
             default_style_guide: opt_str("default_style_guide"),
@@ -776,6 +781,9 @@ fn render_course_context_brief(course: &CourseContext, prior_work_titles: &[Stri
     );
     if let Some(inst) = &course.instructor {
         let _ = writeln!(out, "- Instructor: {inst}");
+    }
+    if let Some(year) = &course.academic_year {
+        let _ = writeln!(out, "- Academic year: {year}");
     }
     if let Some(term) = &course.term {
         let _ = writeln!(out, "- Term: {term}");

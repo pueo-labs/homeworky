@@ -301,9 +301,19 @@ impl GuiState {
         let rows: Vec<CourseOptionRow> = self
             .courses
             .iter()
-            .map(|c| CourseOptionRow {
-                id: SharedString::from(&c.id),
-                label: SharedString::from(format!("{} ({} docs)", c.title, c.materials.len())),
+            .map(|c| {
+                let prefix = c
+                    .academic_year
+                    .as_deref()
+                    .map_or_else(String::new, |y| format!("{y} - "));
+                CourseOptionRow {
+                    id: SharedString::from(&c.id),
+                    label: SharedString::from(format!(
+                        "{prefix}{} ({} docs)",
+                        c.title,
+                        c.materials.len()
+                    )),
+                }
             })
             .collect();
         win.set_available_courses(ModelRc::new(VecModel::from(rows)));
@@ -318,6 +328,9 @@ impl GuiState {
             win.set_course_edit_title(SharedString::from(&course.title));
             win.set_course_edit_instructor(SharedString::from(
                 course.instructor.as_deref().unwrap_or(""),
+            ));
+            win.set_course_edit_year(SharedString::from(
+                course.academic_year.as_deref().unwrap_or(""),
             ));
             win.set_course_edit_term(SharedString::from(course.term.as_deref().unwrap_or("")));
             win.set_course_edit_style(SharedString::from(
@@ -571,7 +584,9 @@ impl GuiState {
             .iter()
             .map(|p| {
                 let mut parts = vec![p.level.as_canonical()];
-                if !p.locale.trim().is_empty() {
+                if let Some(loc) = p.location.as_deref().filter(|s| !s.trim().is_empty()) {
+                    parts.push(loc.to_owned());
+                } else if !p.locale.trim().is_empty() {
                     parts.push(p.locale.clone());
                 }
                 if let Some(sg) = &p.style_guide {
@@ -593,6 +608,7 @@ impl GuiState {
             win.set_prof_level(SharedString::from(p.level.as_stored().unwrap_or_default()));
             win.set_prof_course(SharedString::from(p.course.as_deref().unwrap_or("")));
             win.set_prof_language(SharedString::from(&p.language));
+            win.set_prof_location(SharedString::from(p.location.as_deref().unwrap_or("")));
             win.set_prof_locale(SharedString::from(&p.locale));
             win.set_prof_culture(SharedString::from(&p.culture));
             win.set_prof_style_guide(SharedString::from(p.style_guide.as_deref().unwrap_or("")));
@@ -600,6 +616,12 @@ impl GuiState {
                 p.writing_preferences.as_deref().unwrap_or(""),
             ));
             win.set_prof_about_me(SharedString::from(p.about_me.as_deref().unwrap_or("")));
+            let pnotes: Vec<SharedString> =
+                p.personal_notes.iter().map(SharedString::from).collect();
+            win.set_prof_personal_notes(ModelRc::new(VecModel::from(pnotes)));
+            let lpats: Vec<SharedString> =
+                p.learning_patterns.iter().map(SharedString::from).collect();
+            win.set_prof_learning_patterns(ModelRc::new(VecModel::from(lpats)));
             win.set_prof_validation_error(SharedString::default());
             if win.get_draft_profile_id().is_empty()
                 || !self
@@ -1194,7 +1216,7 @@ fn run_retune_job(
         None,
         model,
         None,
-        Duration::from_secs(60),
+        Duration::from_secs(300),
     )
     .ok();
     let writer = adapter.as_deref().map(|a| (a, model));
@@ -1210,6 +1232,12 @@ fn run_retune_job(
         },
     )
     .map_err(|e| e.to_string())?;
+    if let Ok(bind) = ProfileBind::read_from_job(&layout) {
+        let _ = ProfileStore::new(data_dir).record_learning_pattern(
+            &bind.profile_id,
+            &format!("Preference from retune: {}", feedback.trim()),
+        );
+    }
     Ok(format!(
         "Retune complete ({}): rerun {}.",
         res.scope.as_str(),
@@ -1679,7 +1707,7 @@ fn execute_pipeline_background(
         None,
         &model,
         None,
-        Duration::from_secs(120),
+        Duration::from_secs(300),
     )?;
     let opts = PipelineRunOptions {
         writer: (adapter.as_ref(), model.clone()),
@@ -1766,11 +1794,17 @@ fn wire_profile_edit_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                 w.set_prof_level(SharedString::default());
                 w.set_prof_course(SharedString::default());
                 w.set_prof_language(SharedString::default());
+                w.set_prof_location(SharedString::default());
                 w.set_prof_locale(SharedString::default());
                 w.set_prof_culture(SharedString::default());
                 w.set_prof_style_guide(SharedString::default());
                 w.set_prof_writing_prefs(SharedString::default());
                 w.set_prof_about_me(SharedString::default());
+                w.set_prof_note_input(SharedString::default());
+                w.set_prof_personal_notes(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                w.set_prof_learning_patterns(ModelRc::new(VecModel::from(
+                    Vec::<SharedString>::new(),
+                )));
                 w.set_prof_validation_error(SharedString::default());
                 w.set_prof_advance_pending(false);
                 w.set_status_message(SharedString::from("Editing new profile."));
@@ -1875,6 +1909,61 @@ fn wire_profile_advance_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>
             }
         });
     }
+    wire_profile_notes_and_growth_callbacks(win, state);
+}
+
+fn wire_profile_notes_and_growth_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_add_profile_note(move |raw| {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let note = raw.trim().to_owned();
+            if note.is_empty() {
+                return;
+            }
+            let id = w.get_prof_id().trim().to_owned();
+            let mut guard = lock_state(&st);
+            let store = ProfileStore::new(&guard.data_dir);
+            let msg = match store.add_personal_note(&id, &note) {
+                Ok(p) => {
+                    guard.profiles = load_profiles(&guard.data_dir);
+                    if let Some(pos) = guard.profiles.iter().position(|pr| pr.id == p.id) {
+                        guard.selected_profile = pos;
+                    }
+                    w.set_prof_note_input(SharedString::default());
+                    format!("Added personal note to profile '{}'.", p.id)
+                }
+                Err(err) => format!("Save profile '{id}' first before adding notes ({err})."),
+            };
+            guard.sync_profiles_to_window(&w);
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_clear_profile_patterns(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let id = w.get_prof_id().trim().to_owned();
+            let mut guard = lock_state(&st);
+            let store = ProfileStore::new(&guard.data_dir);
+            let msg = match store.clear_learning_patterns(&id) {
+                Ok(_) => {
+                    guard.profiles = load_profiles(&guard.data_dir);
+                    format!("Cleared remembered growth patterns for '{id}'.")
+                }
+                Err(err) => format!("Could not clear patterns: {err}"),
+            };
+            guard.sync_profiles_to_window(&w);
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
 }
 
 fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -1970,6 +2059,7 @@ fn wire_course_studio_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) 
                 w.set_course_edit_id(SharedString::from(format!("class-{next_n:02}")));
                 w.set_course_edit_title(SharedString::default());
                 w.set_course_edit_instructor(SharedString::default());
+                w.set_course_edit_year(SharedString::default());
                 w.set_course_edit_term(SharedString::default());
                 w.set_course_edit_style(SharedString::default());
                 w.set_course_edit_notes(SharedString::default());
@@ -2008,6 +2098,7 @@ fn wire_course_studio_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) 
                 .unwrap_or_else(|_| CourseContext::new(&id, &title));
             ctx.title = title;
             ctx.instructor = opt(w.get_course_edit_instructor());
+            ctx.academic_year = opt(w.get_course_edit_year());
             ctx.term = opt(w.get_course_edit_term());
             ctx.default_style_guide = opt(w.get_course_edit_style());
             ctx.syllabus_notes = opt(w.get_course_edit_notes());
@@ -2145,6 +2236,22 @@ fn wire_course_remember_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                         .map_err(|e| e.to_string())
                 }) {
                 Ok(entry) => {
+                    if let (Ok(layout), Ok(course)) =
+                        (guard.data_dir.job(&job_id), store.load(&course_id))
+                        && let Ok(bind) = ProfileBind::read_from_job(&layout)
+                    {
+                        let year_tag = course
+                            .academic_year
+                            .as_deref()
+                            .or(course.term.as_deref())
+                            .unwrap_or("active");
+                        let _ = ProfileStore::new(&guard.data_dir).record_learning_pattern(
+                            &bind.profile_id,
+                            &format!("{year_tag} {}: {}", course.title, entry.title),
+                        );
+                        guard.profiles = load_profiles(&guard.data_dir);
+                        guard.sync_profiles_to_window(&w);
+                    }
                     guard.courses = load_courses(&guard.data_dir);
                     guard.sync_courses_to_window(&w);
                     format!("Remembered '{}' in class '{course_id}'.", entry.title)
@@ -2179,22 +2286,44 @@ pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> Resul
         }
         Ok(s.trim().to_owned())
     };
-    let language = check_optional_line("Language", win.get_prof_language())?;
-    let locale = check_optional_line("Locale", win.get_prof_locale())?;
-    let culture = check_optional_line("Culture", win.get_prof_culture())?;
+    let language = homeworky::profile::normalize_language_input(&check_optional_line(
+        "Language",
+        win.get_prof_language(),
+    )?);
+    let location = opt(win.get_prof_location());
+    let mut locale = check_optional_line("Locale", win.get_prof_locale())?;
+    let mut culture = check_optional_line("Culture", win.get_prof_culture())?;
+    if let Some(ref loc_str) = location {
+        let (inferred_loc, inferred_cult) =
+            homeworky::profile::infer_locale_and_culture_from_location(loc_str, &language);
+        if locale.is_empty() && !inferred_loc.is_empty() {
+            locale = inferred_loc;
+        }
+        if culture.is_empty() && !inferred_cult.is_empty() {
+            culture = inferred_cult;
+        }
+    }
+    let store = ProfileStore::new(&guard.data_dir);
+    let existing = store.load(&id).ok();
     let profile = Profile {
         id: id.clone(),
         name,
         level,
         language,
+        location,
         locale,
         culture,
         course: opt(win.get_prof_course()),
         about_me: opt(win.get_prof_about_me()),
+        personal_notes: existing
+            .as_ref()
+            .map_or_else(Vec::new, |e| e.personal_notes.clone()),
+        learning_patterns: existing
+            .as_ref()
+            .map_or_else(Vec::new, |e| e.learning_patterns.clone()),
         style_guide: opt(win.get_prof_style_guide()),
         writing_preferences: opt(win.get_prof_writing_prefs()),
     };
-    let store = ProfileStore::new(&guard.data_dir);
     match store.save(&profile) {
         Ok(_) => {
             guard.profiles = load_profiles(&guard.data_dir);
@@ -2354,7 +2483,7 @@ pub fn render_screenshots_to_dir(
     win.set_workspace_mode(2);
     capture("gui-light-profile.png")?;
 
-    // 5. Dark Theme - Study Guide & Quick Lessons (15 min + inline expanded disclosure)
+    // 5. Dark Theme - Study Guide & Quick Lessons (15 min + inline expanded disclosure + Pip Study Buddy)
     win.set_theme_mode(2);
     win.set_resolved_theme(1);
     win.set_workspace_mode(0);
@@ -2363,11 +2492,13 @@ pub fn render_screenshots_to_dir(
         let mut guard = lock_state(&state);
         guard.guide_slice = 1;
         guard.expanded_disclosures.insert(0);
+        guard.study_buddy = StudyBuddy::Pip;
         guard.sync_active_job(&win);
+        guard.sync_study_buddy_to_window(&win);
     }
     capture("gui-dark-quick-lessons.png")?;
 
-    // 6. Light Theme - Local-First Routes & Spend-Cap Controls
+    // 6. Light Theme - Local-First Routes, Spend-Cap Controls, and Optional Study Buddy Picker
     win.set_theme_mode(1);
     win.set_resolved_theme(0);
     win.set_workspace_mode(3);
@@ -2376,6 +2507,11 @@ pub fn render_screenshots_to_dir(
     win.set_config_week_cap_usd(SharedString::from("5.00"));
     win.set_pending_policy_route(SharedString::default());
     win.set_routes(ModelRc::new(VecModel::from(demo_route_rows())));
+    {
+        let mut guard = lock_state(&state);
+        guard.study_buddy = StudyBuddy::Off;
+        guard.sync_study_buddy_to_window(&win);
+    }
     capture("gui-light-routes.png")?;
 
     Ok(written)

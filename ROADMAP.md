@@ -4,7 +4,7 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
-## Completed waves (Waves 0 through 29)
+## Completed waves (Waves 0 through 30)
 
 ### Wave 0: Foundations (complete)
 - Repository setup, Apache-2.0 license, architecture/non-goals/research notes, zero-dependency Rust CLI naming the nine stages, and CI checks (`fmt`, `clippy`, `test`).
@@ -93,6 +93,11 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 27: Concise documentation, one-line installers, public hosted 3-OS CI, and `v0.2.0` release (complete; Waves 28-29)
 - Tightened `README.md` with deep technical details housed cleanly in linked `docs/`, updated `ROADMAP.md`, `docs/architecture.md`, `docs/security.md`, `docs/cli-and-surfaces.md`, `docs/open-questions.md`, `docs/support-matrix.md`, and `SKILL.md`.
 - Shipped SHA-256-verified one-line installers (`install.sh` for macOS ARM64 & Linux x64, `install.ps1` for Windows x64), migrated all CI and release workflows to GitHub-hosted 3-OS runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) for public visibility, and published GitHub Release `v0.2.0` with native 3-OS binary bundles and checksums (`tests/wave29_installers_and_release.rs`).
+
+### Wave 30: Human profiles, local-model guide, and deliverable cleanup (complete)
+- Plain location text (for example `"Houston, TX, USA"`) infers locale and culture when those fields are blank, `homeworky profile tell` stores conversational perspective notes, and a local learning-pattern ledger records retune preferences and remembered classes across academic years (`--year` on `homeworky course`, Desktop Class Studio).
+- Added [docs/local-models.md](docs/local-models.md) for Ollama, LM Studio, Apple Silicon MLX, `llama.cpp`, vLLM, and `mistral.rs`, plus a refreshed desktop mark and 2x3 screenshots.
+- Fixed Round 1 and Round 2 local-eval deliverable defects: multilingual header slots, `[T1, T2]` heading tags, line-leading task prefixes, bold heading repeats, fenced Markdown tables, internal research-synthesis bibliography lines, equivalent `staff-engineer` level comparison, locator citations (`[S1, p4]`), and multi-source ALCE numeric checks. Raised the Stage 5-8 completion floor to 2400 tokens (`tests/wave30_ux_and_4090_refinements.rs`).
 
 ## Future and optional waves
 

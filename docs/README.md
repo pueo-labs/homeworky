@@ -1,5 +1,6 @@
 # Documentation index
 
+- [Running local $0 models](local-models.md): Ollama, LM Studio, Apple Silicon MLX (`mlx-lm` / `vllm-mlx`), `llama-server`, vLLM, and `mistral.rs` setup guide.
 - [CLI and surfaces reference](cli-and-surfaces.md): complete CLI commands, Agent Skill, Agent Plugins 1.0, MCP `2026-07-28`, native TUI, and pure native Slint desktop GUI.
 - [Architecture](architecture.md): intake and framing brief, 9 stages, job folder, per-class context, adapter layer, quota planner, adaptive checks, authority boundaries, and packaging surfaces.
 - [A+ Student agentic workflow](design/a-plus-student-workflow.md): 7-step study-first workflow across 8 assignment archetypes.

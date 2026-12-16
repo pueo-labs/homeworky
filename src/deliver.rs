@@ -243,6 +243,131 @@ pub fn run_voice_and_deliver_with_gaps(
     })
 }
 
+/// Deterministically cleans common local-LLM formatting artifacts from the final deliverable
+/// body without altering facts, quotes, or citations:
+/// - Strips internal `[T<n>]` / `[R<n>]` / `[T1, T2]` outline tags from Markdown headings.
+/// - Strips the same tags when they prefix a body line (`[T1] Answer text`).
+/// - Drops multilingual placeholder header-slot sections (`Name: [Your Name]`, `작성자: [학생 이름]`).
+/// - Unwraps ```` ```markdown ```` / ```` ```md ```` fences wrapped around native Markdown tables.
+/// - Removes duplicate leading `## <Title>` matching `# <Title>` and duplicate `**Heading**` lines,
+///   including a bold repeat that still carries an outline tag.
+/// - Strips accidentally generated bibliography bullets naming internal `Research synthesis (...)`.
+#[must_use]
+pub fn sanitize_deliverable_markdown(body: &str, title: &str) -> String {
+    let unwrapped = unwrap_markdown_table_fences(body);
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut skipping_header_slot = false;
+    let mut last_heading: Option<String> = None;
+    let clean_title = crate::drafting::clean_display_heading(title);
+
+    for raw_line in unwrapped.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+            let heading_raw = rest.trim_start_matches('#').trim();
+            if crate::drafting::is_header_slot_section(heading_raw) {
+                skipping_header_slot = true;
+                last_heading = None;
+                continue;
+            }
+            skipping_header_slot = false;
+            let cleaned_h = crate::drafting::clean_display_heading(heading_raw);
+            if hashes <= 2
+                && out_lines.iter().all(|l| l.trim().is_empty())
+                && cleaned_h.eq_ignore_ascii_case(&clean_title)
+            {
+                last_heading = Some(cleaned_h);
+                continue;
+            }
+            let prefix = "#".repeat(hashes);
+            out_lines.push(format!("{prefix} {cleaned_h}"));
+            last_heading = Some(cleaned_h);
+            continue;
+        }
+        if skipping_header_slot {
+            continue;
+        }
+        if trimmed.contains("Research synthesis (") {
+            continue;
+        }
+        if let Some(ref lh) = last_heading
+            && !trimmed.is_empty()
+        {
+            let bold_inner = trimmed
+                .strip_prefix("**")
+                .and_then(|s| s.strip_suffix("**"))
+                .map(str::trim);
+            if bold_inner
+                .is_some_and(|b| crate::drafting::clean_display_heading(b).eq_ignore_ascii_case(lh))
+            {
+                last_heading = None;
+                continue;
+            }
+            last_heading = None;
+        }
+        let body_line = crate::drafting::strip_line_leading_outline_tag(raw_line);
+        if body_line.trim().is_empty() && !raw_line.trim().is_empty() {
+            continue;
+        }
+        out_lines.push(body_line);
+    }
+
+    // If stripping `Research synthesis (...)` left an empty trailing bibliography heading, drop it.
+    while let Some(last) = out_lines.last() {
+        let t = last.trim();
+        if t.is_empty() {
+            out_lines.pop();
+            continue;
+        }
+        let lower = t.trim_start_matches('#').trim().to_ascii_lowercase();
+        if t.starts_with('#')
+            && matches!(
+                lower.as_str(),
+                "quellenverzeichnis" | "references" | "bibliography" | "sources"
+            )
+        {
+            out_lines.pop();
+            continue;
+        }
+        break;
+    }
+
+    out_lines.join("\n").trim().to_owned()
+}
+
+fn unwrap_markdown_table_fences(input: &str) -> String {
+    let lines: Vec<&str> = input.lines().collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim().to_ascii_lowercase();
+        if t == "```markdown" || t == "```md" {
+            let mut end = None;
+            let mut has_table_row = false;
+            for (j, line) in lines.iter().enumerate().skip(i + 1) {
+                let lt = line.trim();
+                if lt == "```" {
+                    end = Some(j);
+                    break;
+                }
+                if lt.starts_with('|') && lt.ends_with('|') {
+                    has_table_row = true;
+                }
+            }
+            if let Some(close_idx) = end
+                && has_table_row
+            {
+                out.extend_from_slice(&lines[i + 1..close_idx]);
+                i = close_idx + 1;
+                continue;
+            }
+        }
+        out.push(lines[i]);
+        i += 1;
+    }
+    out.join("\n")
+}
+
 fn write_compose_deliverable(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -269,19 +394,7 @@ fn write_compose_deliverable(
         crate::profile::sanitize_header_field(&profile.resolved_date)
     );
     let _ = writeln!(out);
-    let cleaned_lines: Vec<&str> = body
-        .trim()
-        .lines()
-        .filter(|line| {
-            let t = line.trim();
-            if let Some(rest) = t.strip_prefix('#') {
-                let heading = rest.trim_start_matches('#').trim();
-                return !crate::drafting::is_header_slot_section(heading);
-            }
-            true
-        })
-        .collect();
-    let trimmed_body = cleaned_lines.join("\n").trim().to_owned();
+    let trimmed_body = sanitize_deliverable_markdown(body, &reqs.title);
     if !trimmed_body.starts_with("# ") {
         let _ = writeln!(out, "# {}", reqs.title);
         let _ = writeln!(out);
@@ -340,12 +453,18 @@ fn write_fill_deliverable(
         original_text.as_bytes(),
     )?;
 
-    // Structured answers.json keyed to task IDs.
-    let parsed_sections = parse_markdown_h2_sections(body);
+    // Structured answers.json keyed to task IDs (after deterministic formatting cleanup).
+    let sanitized_fill = sanitize_deliverable_markdown(body, &reqs.title);
+    let parsed_sections = parse_markdown_h2_sections(&sanitized_fill);
     let mut answer_items = Vec::new();
     for (task_idx, task) in reqs.tasks.iter().enumerate() {
-        let snippet =
-            extract_task_answer_for_task(body, &parsed_sections, task, task_idx, reqs.tasks.len());
+        let snippet = extract_task_answer_for_task(
+            &sanitized_fill,
+            &parsed_sections,
+            task,
+            task_idx,
+            reqs.tasks.len(),
+        );
         answer_items.push(JsonValue::Object(vec![
             ("task_id".into(), JsonValue::string(&task.id)),
             ("prompt".into(), JsonValue::string(&task.description)),
@@ -385,7 +504,7 @@ fn write_fill_deliverable(
     let _ = writeln!(filled);
     let _ = writeln!(filled, "# {} (Filled Draft)", reqs.title);
     let _ = writeln!(filled);
-    let clean_body = strip_leading_h1_title(body);
+    let clean_body = strip_leading_h1_title(&sanitized_fill);
     filled.push_str(&clean_body);
     let _ = writeln!(filled);
     let _ = writeln!(filled);
@@ -1109,6 +1228,111 @@ fn map_source_error(err: SourceError) -> DraftError {
     }
 }
 
+fn brief_has_substantive_primary_material(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.contains('"')
+        || trimmed.contains('|')
+        || lower.contains("excerpt")
+        || lower.contains("passage")
+        || lower.contains("document ")
+        || lower.contains("quellentext")
+        || lower.contains("data table")
+        || lower.contains("trial")
+        || lower.contains("ablation")
+        || lower.contains("scenario")
+        || trimmed.chars().count() >= 260
+}
+
+fn index_assignment_brief_as_primary_source(
+    layout: &JobLayout,
+    reqs: &Requirements,
+) -> io::Result<()> {
+    let existing = read_source_records(&layout.sources_path()).unwrap_or_default();
+    if existing
+        .iter()
+        .any(|s| s.url_or_citation == "assignment-brief")
+    {
+        return Ok(());
+    }
+
+    // Read governing brief files (skipping any files marked `prior_example` in manifest).
+    let mut prior_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let manifest_path = layout.brief_dir().join("sources-manifest.json");
+    if let Ok(raw) = fs::read_to_string(&manifest_path)
+        && let Ok(val) = crate::json::parse(&raw)
+        && let Some(arr) = val.get("sources").and_then(JsonValue::as_array)
+    {
+        for item in arr {
+            if item.get("role").and_then(JsonValue::as_str) == Some("prior_example")
+                && let Some(f) = item.get("stored_file").and_then(JsonValue::as_str)
+            {
+                prior_files.insert(f.to_owned());
+            }
+        }
+    }
+
+    let mut brief_files: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = fs::read_dir(layout.brief_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with("source-")
+                && path.extension().and_then(|e| e.to_str()) == Some("txt")
+                && !prior_files.contains(name)
+                && path.is_file()
+            {
+                brief_files.push(path);
+            }
+        }
+    }
+    brief_files.sort();
+
+    let mut combined = String::new();
+    for path in brief_files {
+        if let Ok(text) = fs::read_to_string(&path)
+            && !text.trim().is_empty()
+        {
+            if !combined.is_empty() {
+                combined.push_str("\n\n---\n\n");
+            }
+            combined.push_str(text.trim());
+        }
+    }
+    if !brief_has_substantive_primary_material(&combined) {
+        return Ok(());
+    }
+
+    let seq = existing.len() + 1;
+    let sid = format!("S{seq}");
+    let rel = "research/assignment-brief.md".to_owned();
+    let doc = format!(
+        "# Primary Assignment Packet [{sid}]: {}\n\n{}\n",
+        reqs.title,
+        combined.trim()
+    );
+    fs::create_dir_all(layout.research_dir())?;
+    write_atomic(&layout.work_dir().join(&rel), doc.as_bytes())?;
+    let excerpt: String = combined.trim().chars().take(240).collect();
+    let rec = crate::sources::SourceRecord {
+        id: sid,
+        kind: crate::sources::SourceKind::ProvidedReading,
+        title: format!("Assignment Packet: {}", reqs.title),
+        url_or_citation: "assignment-brief".into(),
+        retrieved_at_epoch_secs: now_epoch_secs(),
+        route: "assignment-brief".into(),
+        excerpt,
+        stored_path: rel,
+    };
+    crate::sources::append_source_record(&layout.sources_path(), &rec)
+        .map_err(|e| io::Error::other(e.to_string()))
+}
+
 fn run_early_stages<F>(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -1135,20 +1359,26 @@ where
     });
     if options.resume && allow_research && file_non_empty(&layout.sources_path()) {
         skipped.push("research");
-    } else if let Err(err) = run_research_stage(
-        layout,
-        reqs,
-        profile,
-        &ResearchRequest {
-            readings: Vec::new(),
-            transcripts: Vec::new(),
-            nemalo_queries: Vec::new(),
-            nemalo_enabled: false,
-            nemalo: None,
-            routes: vec![(writer_adapter, writer_model.clone())],
-        },
-    ) {
-        return Err(handle_stage_error(layout, map_source_error(err)));
+    } else {
+        // Index governing assignment brief files (verbatim reading excerpts, lab data tables,
+        // DBQ documents, or problem packets) as a primary `[S<n>]` ProvidedReading BEFORE
+        // model research runs so downstream drafting and ALCE cite primary text directly.
+        let _ = index_assignment_brief_as_primary_source(layout, reqs);
+        if let Err(err) = run_research_stage(
+            layout,
+            reqs,
+            profile,
+            &ResearchRequest {
+                readings: Vec::new(),
+                transcripts: Vec::new(),
+                nemalo_queries: Vec::new(),
+                nemalo_enabled: false,
+                nemalo: None,
+                routes: vec![(writer_adapter, writer_model.clone())],
+            },
+        ) {
+            return Err(handle_stage_error(layout, map_source_error(err)));
+        }
     }
     // A+ Student study-first habit: deterministically distill `research/concept-notes.md`
     // from stored sources before outlining or drafting (zero extra model calls).

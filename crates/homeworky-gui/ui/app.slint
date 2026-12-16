@@ -2,6 +2,7 @@ import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { StudioTheme } from "theme.slint";
 import { MdBlock, MarkdownView } from "markdown.slint";
 import { StudyBuddyCard } from "buddy.slint";
+import { HomeworkyLogo } from "logo.slint";
 
 export { MdBlock } from "markdown.slint";
 
@@ -290,11 +291,15 @@ export component MainWindow inherits Window {
     in-out property <string> prof-level: "";
     in-out property <string> prof-course: "";
     in-out property <string> prof-language: "";
+    in-out property <string> prof-location: "";
     in-out property <string> prof-locale: "";
     in-out property <string> prof-culture: "";
     in-out property <string> prof-style-guide: "";
     in-out property <string> prof-writing-prefs: "";
     in-out property <string> prof-about-me: "";
+    in-out property <string> prof-note-input: "";
+    in-out property <[string]> prof-personal-notes: [];
+    in-out property <[string]> prof-learning-patterns: [];
     in-out property <string> prof-validation-error: "";
     in-out property <bool> prof-advance-pending: false;
     in-out property <string> prof-advance-proposal: "";
@@ -318,6 +323,7 @@ export component MainWindow inherits Window {
     in-out property <string> course-edit-id: "";
     in-out property <string> course-edit-title: "";
     in-out property <string> course-edit-instructor: "";
+    in-out property <string> course-edit-year: "";
     in-out property <string> course-edit-term: "";
     in-out property <string> course-edit-style: "";
     in-out property <string> course-edit-notes: "";
@@ -362,6 +368,8 @@ export component MainWindow inherits Window {
     callback select-profile(int);
     callback new-profile();
     callback save-profile();
+    callback add-profile-note(string);
+    callback clear-profile-patterns();
     callback request-advance-level();
     callback confirm-advance-level();
     callback cancel-advance-level();
@@ -427,31 +435,20 @@ export component MainWindow inherits Window {
                     padding: 14px;
                     spacing: 12px;
 
-                    // Minimal Wordmark
+                    // Brand Mark & Wordmark
                     HorizontalLayout {
                         spacing: 9px;
                         alignment: start;
                         padding-top: 2px;
                         padding-bottom: 2px;
 
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: 6px;
-                            background: StudioTheme.fg-primary;
-                            Text {
-                                text: "h";
-                                color: StudioTheme.bg-surface;
-                                font-size: 13px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                        HomeworkyLogo {
+                            mark-size: 28px;
                         }
                         Text {
                             text: "homeworky";
                             color: StudioTheme.fg-primary;
-                            font-size: 15px;
+                            font-size: 15.5px;
                             font-weight: 700;
                             vertical-alignment: center;
                         }
@@ -2149,33 +2146,27 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 10px;
                                         VerticalLayout {
-                                            horizontal-stretch: 3;
+                                            horizontal-stretch: 2;
                                             spacing: 3px;
                                             Text { text: "Level (optional free text)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
                                             StudioInput {
                                                 box-height: 32px;
                                                 text <=> prof-level;
-                                                placeholder: "e.g. 5th grader, PhD, first-year apprentice, advanced in biology, new to statistics";
+                                                placeholder: "e.g. 5th grader, 10th grade honors, PhD, first-year apprentice";
                                                 a11y-label: "Level";
                                             }
                                         }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 3px;
-                                            Text { text: "Language (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
-                                            StudioInput { box-height: 32px; text <=> prof-language; placeholder: "en"; a11y-label: "Language code"; }
+                                            Text { text: "Language"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-language; placeholder: "English, Spanish, Japanese..."; a11y-label: "Language"; }
                                         }
                                         VerticalLayout {
-                                            horizontal-stretch: 1;
+                                            horizontal-stretch: 2;
                                             spacing: 3px;
-                                            Text { text: "Locale (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
-                                            StudioInput { box-height: 32px; text <=> prof-locale; placeholder: "en-US"; a11y-label: "Locale tag"; }
-                                        }
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            spacing: 3px;
-                                            Text { text: "Culture (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
-                                            StudioInput { box-height: 32px; text <=> prof-culture; placeholder: "US"; a11y-label: "Culture region"; }
+                                            Text { text: "Location (sets local dates, units, and regional context)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            StudioInput { box-height: 32px; text <=> prof-location; placeholder: "Houston, TX, USA"; a11y-label: "Location"; }
                                         }
                                     }
 
@@ -2299,22 +2290,78 @@ export component MainWindow inherits Window {
 
                                 Rectangle { height: 1px; background: StudioTheme.border; }
 
-                                // Section 4: About You
+                                // Section 4: Tell homeworky about you (conversational perspective + multi-year growth)
                                 VerticalLayout {
-                                    spacing: 5px;
-                                    Text { text: "About You"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; }
+                                    spacing: 8px;
+                                    Text { text: "Tell homeworky about you & your perspective"; color: StudioTheme.fg-primary; font-size: 13.5px; font-weight: 700; }
                                     StudioTextArea {
-                                        min-box-height: 58px;
+                                        min-box-height: 52px;
                                         text <=> prof-about-me;
-                                        placeholder: "Share interests, background, or learning goals so explanations and examples fit you...";
+                                        placeholder: "Talk casually about yourself, what you care about, your hobbies, and how you like to think through problems...";
                                         a11y-label: "About you";
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        StudioInput {
+                                            horizontal-stretch: 1;
+                                            box-height: 32px;
+                                            text <=> prof-note-input;
+                                            placeholder: "Chat a quick note about yourself (e.g. I like practical analogies and clear counterarguments)...";
+                                            a11y-label: "Add personal perspective note";
+                                            accepted(msg) => { root.add-profile-note(msg); }
+                                        }
+                                        StudioButton {
+                                            label: "Add Note";
+                                            btn-height: 32px;
+                                            clicked => { root.add-profile-note(prof-note-input); }
+                                        }
+                                    }
+                                    if prof-personal-notes.length > 0 : VerticalLayout {
+                                        spacing: 3px;
+                                        for pnote in prof-personal-notes : Text {
+                                            text: "- " + pnote;
+                                            color: StudioTheme.fg-secondary;
+                                            font-size: 11.5px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if prof-learning-patterns.length > 0 : Rectangle {
+                                        border-radius: 7px;
+                                        background: StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 4px;
+                                            HorizontalLayout {
+                                                alignment: space-between;
+                                                Text {
+                                                    text: "Multi-Year Growth & Remembered Patterns";
+                                                    color: StudioTheme.fg-primary;
+                                                    font-size: 11.5px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                StudioButton {
+                                                    label: "Clear";
+                                                    btn-height: 22px;
+                                                    clicked => { root.clear-profile-patterns(); }
+                                                }
+                                            }
+                                            for pat in prof-learning-patterns : Text {
+                                                text: "- " + pat;
+                                                color: StudioTheme.fg-muted;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
                                     }
                                     HorizontalLayout {
                                         alignment: space-between;
                                         spacing: 12px;
                                         Text {
                                             horizontal-stretch: 1;
-                                            text: "Stored locally. Used to personalize examples and study notes; never copied verbatim into deliverables.";
+                                            text: "Stored locally. Shapes examples, framing, and growth over multiple years; never copied verbatim into deliverables.";
                                             color: StudioTheme.fg-muted;
                                             font-size: 11px;
                                             wrap: word-wrap;
@@ -2716,8 +2763,8 @@ export component MainWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 3px;
-                                        Text { text: "Instructor"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
-                                        StudioInput { box-height: 32px; text <=> course-edit-instructor; placeholder: "Dr. Patel"; a11y-label: "Instructor"; }
+                                        Text { text: "Academic Year"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-year; placeholder: "2026-2027"; a11y-label: "Academic year"; }
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -2728,7 +2775,13 @@ export component MainWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 3px;
-                                        Text { text: "Default Style Guide"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        Text { text: "Instructor"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-instructor; placeholder: "Dr. Patel"; a11y-label: "Instructor"; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Style Guide"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
                                         StudioInput { box-height: 32px; text <=> course-edit-style; placeholder: "APA"; a11y-label: "Class default style guide"; }
                                     }
                                 }
@@ -2947,18 +3000,26 @@ export component MainWindow inherits Window {
 
                         HorizontalLayout {
                             alignment: space-between;
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "homeworky";
-                                    color: StudioTheme.fg-primary;
-                                    font-size: 17px;
-                                    font-weight: 700;
+                            HorizontalLayout {
+                                spacing: 11px;
+                                alignment: start;
+                                HomeworkyLogo {
+                                    mark-size: 38px;
                                 }
-                                Text {
-                                    text: "Version " + app-version + " - Apache-2.0";
-                                    color: StudioTheme.fg-muted;
-                                    font-size: 12px;
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+                                    Text {
+                                        text: "homeworky";
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 17px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: "Version " + app-version + " - Apache-2.0";
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 12px;
+                                    }
                                 }
                             }
                             VerticalLayout {

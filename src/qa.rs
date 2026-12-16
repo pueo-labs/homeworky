@@ -1528,7 +1528,7 @@ fn invoke_stage(
         user: user.to_owned(),
         model: model.to_owned(),
         temperature,
-        max_tokens: Some(max_tokens),
+        max_tokens: Some(max_tokens.max(2400)),
         json_schema: None,
     };
     match adapter.call(&req) {

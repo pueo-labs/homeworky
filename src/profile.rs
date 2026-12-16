@@ -195,10 +195,16 @@ enum LegacyCategory {
 }
 
 fn normalize_level_compare(raw: &str) -> String {
-    raw.split_whitespace()
+    let lower = raw
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase()
+        .to_lowercase();
+    lower
+        .strip_prefix("professional:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(lower.clone(), str::to_owned)
 }
 
 fn match_legacy_category_alias(raw: &str) -> Option<LegacyCategory> {
@@ -262,15 +268,128 @@ fn parse_ordinal_grade(lower: &str) -> Option<u8> {
 /// `writing_preferences`).
 pub const MAX_PROFILE_NOTE_CHARS: usize = 2_000;
 
+/// Maximum number of conversational personal notes retained on a profile.
+pub const MAX_PERSONAL_NOTES: usize = 24;
+/// Maximum number of multi-year learning patterns retained on a profile.
+pub const MAX_LEARNING_PATTERNS: usize = 24;
+
+/// Normalizes human-friendly language names (for example `"English"`, `"French"`, `"Spanish"`,
+/// `"German"`, `"Japanese"`, `"Korean"`) to canonical ISO codes while preserving unknown inputs.
+#[must_use]
+pub fn normalize_language_input(raw: &str) -> String {
+    let clean = sanitize_header_field(raw);
+    match clean.to_ascii_lowercase().as_str() {
+        "english" => "en".into(),
+        "french" | "francais" | "fran\u{00e7}ais" => "fr".into(),
+        "spanish" | "espanol" | "espa\u{00f1}ol" => "es".into(),
+        "german" | "deutsch" => "de".into(),
+        "japanese" | "\u{65e5}\u{672c}\u{8a9e}" => "ja".into(),
+        "korean" | "\u{d55c}\u{ad6d}\u{c5b4}" => "ko".into(),
+        "portuguese" | "portugues" | "portugu\u{00ea}s" => "pt".into(),
+        "italian" | "italiano" => "it".into(),
+        "chinese" | "mandarin" | "\u{4e2d}\u{6587}" => "zh".into(),
+        _ => clean,
+    }
+}
+
+/// Infers sensible `(locale, culture)` defaults from a human-readable location string such as
+/// `"Houston, TX, USA"`, `"Toronto, Canada"`, `"London, UK"`, `"Munich, Germany"`,
+/// `"Lyon, France"`, `"Osaka, Japan"`, or `"Seoul, South Korea"`.
+///
+/// Returns empty strings when the location is empty or unrecognized so unknown regions are
+/// never silently forced into US English.
+#[must_use]
+pub fn infer_locale_and_culture_from_location(
+    location: &str,
+    language_hint: &str,
+) -> (String, String) {
+    let lower = location.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return (String::new(), String::new());
+    }
+    let lang = normalize_language_input(language_hint);
+    let lang_or = |fallback: &str| -> String {
+        if lang.is_empty() {
+            fallback.to_owned()
+        } else {
+            lang.clone()
+        }
+    };
+    let has_word = |needle: &str| -> bool {
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|tok| tok == needle)
+    };
+
+    if has_word("usa")
+        || has_word("us")
+        || lower.contains("united states")
+        || has_word("texas")
+        || has_word("tx")
+        || has_word("california")
+        || has_word("ny")
+        || has_word("hawaii")
+    {
+        return (format!("{}-US", lang_or("en")), "US".into());
+    }
+    if has_word("uk")
+        || lower.contains("united kingdom")
+        || has_word("england")
+        || has_word("scotland")
+        || has_word("london")
+    {
+        return (format!("{}-GB", lang_or("en")), "GB".into());
+    }
+    if has_word("canada") || has_word("toronto") || has_word("vancouver") || has_word("montreal") {
+        let l = if has_word("quebec") || has_word("montreal") {
+            lang_or("fr")
+        } else {
+            lang_or("en")
+        };
+        return (format!("{l}-CA"), "CA".into());
+    }
+    if has_word("australia") || has_word("sydney") || has_word("melbourne") {
+        return (format!("{}-AU", lang_or("en")), "AU".into());
+    }
+    if has_word("france") || has_word("paris") || has_word("lyon") {
+        return (format!("{}-FR", lang_or("fr")), "FR".into());
+    }
+    if has_word("germany") || has_word("deutschland") || has_word("berlin") || has_word("munich") {
+        return (format!("{}-DE", lang_or("de")), "DE".into());
+    }
+    if has_word("japan") || has_word("tokyo") || has_word("osaka") || location.contains('\u{65e5}')
+    {
+        return (format!("{}-JP", lang_or("ja")), "JP".into());
+    }
+    if has_word("korea") || has_word("seoul") || has_word("busan") || location.contains('\u{d55c}')
+    {
+        return (format!("{}-KR", lang_or("ko")), "KR".into());
+    }
+    if has_word("mexico") || has_word("cdmx") {
+        return (format!("{}-MX", lang_or("es")), "MX".into());
+    }
+    if has_word("spain") || has_word("espana") || has_word("madrid") || has_word("barcelona") {
+        return (format!("{}-ES", lang_or("es")), "ES".into());
+    }
+    if has_word("brazil") || has_word("brasil") {
+        return (format!("{}-BR", lang_or("pt")), "BR".into());
+    }
+    if has_word("india") {
+        return (format!("{}-IN", lang_or("en")), "IN".into());
+    }
+    (String::new(), String::new())
+}
+
 /// A local, private user profile stored under `<data-dir>/profiles/<id>.json`.
 ///
 /// The profile deliberately does not store a calendar date: dates are generated dynamically
 /// at output time in the profile's locale (or the assignment's date format), unless a job
 /// supplies an explicit date override.
 ///
-/// Optional personalization fields (`about_me`, `style_guide`, `writing_preferences`) help
-/// pitch examples, framing, and formatting defaults to the learner without turning homeworky
-/// into a voice-cloning style corpus (which remains owned by `retonr`).
+/// Optional personalization fields (`location`, `about_me`, `personal_notes`,
+/// `learning_patterns`, `style_guide`, `writing_preferences`) help pitch examples,
+/// regional conventions, framing, and multi-year growth to the learner without turning
+/// homeworky into a voice-cloning style corpus (which remains owned by `retonr`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     /// Validated profile identifier (filename stem).
@@ -279,9 +398,12 @@ pub struct Profile {
     pub name: String,
     /// Current grade or education level.
     pub level: EducationLevel,
-    /// Primary language code (for example `"en"`, `"es"`, `"fr"`, `"ja"`).
+    /// Primary language code or name (for example `"en"`, `"English"`, `"es"`, `"fr"`, `"ja"`).
     pub language: String,
-    /// Locale tag (for example `"en-US"`, `"fr-FR"`, `"es-MX"`, `"ja-JP"`).
+    /// Human-readable location (for example `"Houston, TX, USA"`, `"Lyon, France"`, `"Osaka, Japan"`).
+    /// Used naturally for local spelling, units, dates, and relatable regional context.
+    pub location: Option<String>,
+    /// Locale tag (for example `"en-US"`, `"fr-FR"`, `"es-MX"`, `"ja-JP"`; inferred from `location` when blank).
     pub locale: String,
     /// Cultural conventions descriptor (for example `"US"`, `"France"`, `"Mexico"`, `"Japan"`).
     pub culture: String,
@@ -290,6 +412,12 @@ pub struct Profile {
     /// Optional learner bio and context ("a bit about you": background, interests, goals)
     /// used to personalize framing and examples; never copied verbatim into `output/`.
     pub about_me: Option<String>,
+    /// Conversational freeform notes where the learner talks casually about themselves, what they
+    /// enjoy, and their perspective so homeworky personalizes framing naturally over time.
+    pub personal_notes: Vec<String>,
+    /// Multi-year local growth ledger remembering recurring style/retune preferences and
+    /// completed courses/years so homeworky improves over semesters and years.
+    pub learning_patterns: Vec<String>,
     /// Optional default citation or formatting style guide (for example `"APA"`, `"MLA"`,
     /// `"Chicago"`, `"IEEE"`). Explicit assignment rules always take precedence.
     pub style_guide: Option<String>,
@@ -305,10 +433,13 @@ impl Default for Profile {
             name: String::new(),
             level: EducationLevel::Unspecified,
             language: String::new(),
+            location: None,
             locale: String::new(),
             culture: String::new(),
             course: None,
             about_me: None,
+            personal_notes: Vec::new(),
+            learning_patterns: Vec::new(),
             style_guide: None,
             writing_preferences: None,
         }
@@ -336,10 +467,24 @@ impl Profile {
             ("name".into(), JsonValue::string(&self.name)),
             ("level".into(), level_val),
             ("language".into(), JsonValue::string(&self.language)),
+            ("location".into(), opt_str(&self.location)),
             ("locale".into(), JsonValue::string(&self.locale)),
             ("culture".into(), JsonValue::string(&self.culture)),
             ("course".into(), opt_str(&self.course)),
             ("about_me".into(), opt_str(&self.about_me)),
+            (
+                "personal_notes".into(),
+                JsonValue::Array(self.personal_notes.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "learning_patterns".into(),
+                JsonValue::Array(
+                    self.learning_patterns
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
             ("style_guide".into(), opt_str(&self.style_guide)),
             (
                 "writing_preferences".into(),
@@ -367,10 +512,13 @@ impl Profile {
         let name = req_str(&val, "name")?;
         let level = opt_level(&val, "level")?;
         let language = opt_string_or_empty(&val, "language")?;
+        let location = opt_profile_str(&val, "location")?;
         let locale = opt_string_or_empty(&val, "locale")?;
         let culture = opt_string_or_empty(&val, "culture")?;
         let course = opt_profile_str(&val, "course")?;
         let about_me = opt_profile_str(&val, "about_me")?;
+        let personal_notes = opt_string_list(&val, "personal_notes")?;
+        let learning_patterns = opt_string_list(&val, "learning_patterns")?;
         let style_guide = opt_profile_str(&val, "style_guide")?;
         let writing_preferences = opt_profile_str(&val, "writing_preferences")?;
         Ok(Self {
@@ -378,20 +526,30 @@ impl Profile {
             name,
             level,
             language,
+            location,
             locale,
             culture,
             course,
             about_me,
+            personal_notes,
+            learning_patterns,
             style_guide,
             writing_preferences,
         })
     }
 
-    /// Formats a civil date dynamically for this profile's locale, honoring an optional
-    /// assignment-requested date format when provided.
+    /// Formats a civil date dynamically for this profile's locale (falling back to any
+    /// locale inferred from `location`), honoring an optional assignment date format.
     #[must_use]
     pub fn format_date(&self, date: CivilDate, assignment_format: Option<&str>) -> String {
-        format_civil_date(date, &self.locale, assignment_format)
+        let effective_locale = if self.locale.trim().is_empty() {
+            self.location
+                .as_deref()
+                .map_or_default(|loc| infer_locale_and_culture_from_location(loc, &self.language).0)
+        } else {
+            self.locale.clone()
+        };
+        format_civil_date(date, &effective_locale, assignment_format)
     }
 
     /// Creates a [`ProfileBind`] snapshot for a job without an assignment-stated level.
@@ -461,6 +619,39 @@ impl Profile {
             .as_deref()
             .map(sanitize_profile_note)
             .filter(|s| !s.is_empty());
+        let location = self
+            .location
+            .as_deref()
+            .map(sanitize_header_field)
+            .filter(|s| !s.is_empty());
+        let (inferred_locale, inferred_culture) = location.as_deref().map_or_else(
+            || (String::new(), String::new()),
+            |loc| infer_locale_and_culture_from_location(loc, &self.language),
+        );
+        let locale = if self.locale.trim().is_empty() {
+            inferred_locale
+        } else {
+            sanitize_header_field(&self.locale)
+        };
+        let culture = if self.culture.trim().is_empty() {
+            inferred_culture
+        } else {
+            sanitize_header_field(&self.culture)
+        };
+        let personal_notes: Vec<String> = self
+            .personal_notes
+            .iter()
+            .map(|n| sanitize_profile_note(n))
+            .filter(|s| !s.is_empty())
+            .take(MAX_PERSONAL_NOTES)
+            .collect();
+        let learning_patterns: Vec<String> = self
+            .learning_patterns
+            .iter()
+            .map(|n| sanitize_profile_note(n))
+            .filter(|s| !s.is_empty())
+            .take(MAX_LEARNING_PATTERNS)
+            .collect();
         ProfileBind {
             schema_version: PROFILE_SCHEMA_VERSION,
             profile_id: self.id.clone(),
@@ -470,11 +661,14 @@ impl Profile {
             level: self.level.clone(),
             assignment_level: assignment_level.filter(|l| !l.is_unspecified()),
             level_override: level_override.filter(|l| !l.is_unspecified()),
-            language: sanitize_header_field(&self.language),
-            locale: sanitize_header_field(&self.locale),
-            culture: sanitize_header_field(&self.culture),
+            language: normalize_language_input(&self.language),
+            location,
+            locale,
+            culture,
             course,
             about_me,
+            personal_notes,
+            learning_patterns,
             style_guide,
             writing_preferences,
         }
@@ -501,6 +695,25 @@ fn opt_profile_str(val: &JsonValue, field: &'static str) -> Result<Option<String
     match val.get(field) {
         Some(JsonValue::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
         None | Some(JsonValue::Null | JsonValue::String(_)) => Ok(None),
+        Some(_) => Err(ProfileError::InvalidField(field)),
+    }
+}
+
+fn opt_string_list(val: &JsonValue, field: &'static str) -> Result<Vec<String>, ProfileError> {
+    match val.get(field) {
+        None | Some(JsonValue::Null) => Ok(Vec::new()),
+        Some(JsonValue::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    let clean = sanitize_profile_note(s);
+                    if !clean.is_empty() {
+                        out.push(clean);
+                    }
+                }
+            }
+            Ok(out)
+        }
         Some(_) => Err(ProfileError::InvalidField(field)),
     }
 }
@@ -729,7 +942,9 @@ pub struct ProfileBind {
     pub level_override: Option<EducationLevel>,
     /// Profile language (optional).
     pub language: String,
-    /// Profile locale (optional).
+    /// Human-readable learner location (optional, e.g. `"Houston, TX, USA"`).
+    pub location: Option<String>,
+    /// Profile locale (optional; inferred from `location` when blank).
     pub locale: String,
     /// Profile culture (optional).
     pub culture: String,
@@ -737,6 +952,10 @@ pub struct ProfileBind {
     pub course: Option<String>,
     /// Optional learner bio/context for personalized framing (never copied into `output/`).
     pub about_me: Option<String>,
+    /// Conversational personal notes about interests, perspective, and learning style.
+    pub personal_notes: Vec<String>,
+    /// Multi-year remembered growth & preference patterns.
+    pub learning_patterns: Vec<String>,
     /// Optional default citation/style guide preference (assignment rubric takes precedence).
     pub style_guide: Option<String>,
     /// Optional concise writing preferences for drafting stages.
@@ -866,6 +1085,17 @@ impl ProfileBind {
         if !self.language.trim().is_empty() {
             shared_items.push(("language".into(), sanitize_header_field(&self.language)));
         }
+        if let Some(loc) = self.location.as_deref()
+            && !loc.trim().is_empty()
+        {
+            shared_items.push((
+                "location_context".into(),
+                format!(
+                    "{} (use for natural regional spelling, units, dates, and relatable examples when appropriate; do not force mentions)",
+                    sanitize_header_field(loc)
+                ),
+            ));
+        }
         if !self.locale.trim().is_empty() {
             shared_items.push(("locale".into(), sanitize_header_field(&self.locale)));
         }
@@ -892,16 +1122,40 @@ impl ProfileBind {
         {
             shared_items.push(("writing_preferences".into(), sanitize_profile_note(prefs)));
         }
+        let mut perspective_parts: Vec<String> = Vec::new();
         if let Some(about) = self.about_me.as_deref()
             && !about.trim().is_empty()
         {
+            perspective_parts.push(sanitize_profile_note(about));
+        }
+        for note in self.personal_notes.iter().take(8) {
+            let clean = sanitize_profile_note(note);
+            if !clean.is_empty() {
+                perspective_parts.push(clean);
+            }
+        }
+        if !perspective_parts.is_empty() {
             shared_items.push((
                 "about_you_framing_only".into(),
                 format!(
-                    "{} (do not repeat personal details verbatim in deliverable)",
-                    sanitize_profile_note(about)
+                    "{} (use naturally for perspective and examples; do not repeat personal details verbatim in deliverable)",
+                    perspective_parts.join(" | ")
                 ),
             ));
+        }
+        if !self.learning_patterns.is_empty() {
+            let joined = self
+                .learning_patterns
+                .iter()
+                .rev()
+                .take(8)
+                .rev()
+                .map(|p| sanitize_profile_note(p))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if !joined.is_empty() {
+                shared_items.push(("multi_year_growth_patterns".into(), joined));
+            }
         }
 
         RouteContextDisclosure {
@@ -956,10 +1210,24 @@ impl ProfileBind {
             ),
             ("level_override".into(), opt_level_val(&self.level_override)),
             ("language".into(), JsonValue::string(&self.language)),
+            ("location".into(), opt_str(&self.location)),
             ("locale".into(), JsonValue::string(&self.locale)),
             ("culture".into(), JsonValue::string(&self.culture)),
             ("course".into(), opt_str(&self.course)),
             ("about_me".into(), opt_str(&self.about_me)),
+            (
+                "personal_notes".into(),
+                JsonValue::Array(self.personal_notes.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "learning_patterns".into(),
+                JsonValue::Array(
+                    self.learning_patterns
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
             ("style_guide".into(), opt_str(&self.style_guide)),
             (
                 "writing_preferences".into(),
@@ -1004,10 +1272,13 @@ impl ProfileBind {
             Some(_) => return Err(ProfileError::InvalidField("level_override")),
         };
         let language = opt_string_or_empty(&val, "language")?;
+        let location = opt_profile_str(&val, "location")?;
         let locale = opt_string_or_empty(&val, "locale")?;
         let culture = opt_string_or_empty(&val, "culture")?;
         let course = opt_profile_str(&val, "course")?;
         let about_me = opt_profile_str(&val, "about_me")?;
+        let personal_notes = opt_string_list(&val, "personal_notes")?;
+        let learning_patterns = opt_string_list(&val, "learning_patterns")?;
         let style_guide = opt_profile_str(&val, "style_guide")?;
         let writing_preferences = opt_profile_str(&val, "writing_preferences")?;
         Ok(Self {
@@ -1020,10 +1291,13 @@ impl ProfileBind {
             assignment_level,
             level_override,
             language,
+            location,
             locale,
             culture,
             course,
             about_me,
+            personal_notes,
+            learning_patterns,
             style_guide,
             writing_preferences,
         })
@@ -1164,6 +1438,70 @@ impl ProfileStore {
             proposed,
             applied,
         })
+    }
+
+    /// Appends a conversational note about the learner (interests, worldview, perspective,
+    /// or favorite analogies) into `profiles/<id>.json` (deduplicated, bounded).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileError`] if the profile does not exist, the note is empty, or saving fails.
+    pub fn add_personal_note(&self, id: &str, note: &str) -> Result<Profile, ProfileError> {
+        let clean = sanitize_profile_note(note);
+        if clean.is_empty() {
+            return Err(ProfileError::InvalidField("personal_notes"));
+        }
+        let mut profile = self.load(id)?;
+        if !profile
+            .personal_notes
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&clean))
+        {
+            profile.personal_notes.push(clean);
+            if profile.personal_notes.len() > MAX_PERSONAL_NOTES {
+                let overflow = profile.personal_notes.len() - MAX_PERSONAL_NOTES;
+                profile.personal_notes.drain(0..overflow);
+            }
+            self.save(&profile)?;
+        }
+        Ok(profile)
+    }
+
+    /// Records a local multi-year growth or preference signal (for example recurring retune
+    /// style requests or completed courses/years) on the learner's profile so drafting improves
+    /// over semesters and years while staying transparent and clearable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileError`] if the profile does not exist or saving fails.
+    pub fn record_learning_pattern(&self, id: &str, signal: &str) -> Result<Profile, ProfileError> {
+        let clean = sanitize_profile_note(signal);
+        if clean.is_empty() {
+            return Err(ProfileError::InvalidField("learning_patterns"));
+        }
+        let mut profile = self.load(id)?;
+        profile
+            .learning_patterns
+            .retain(|existing| !existing.eq_ignore_ascii_case(&clean));
+        profile.learning_patterns.push(clean);
+        if profile.learning_patterns.len() > MAX_LEARNING_PATTERNS {
+            let overflow = profile.learning_patterns.len() - MAX_LEARNING_PATTERNS;
+            profile.learning_patterns.drain(0..overflow);
+        }
+        self.save(&profile)?;
+        Ok(profile)
+    }
+
+    /// Clears saved multi-year learning patterns from a local profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProfileError`] if the profile cannot be loaded or saved.
+    pub fn clear_learning_patterns(&self, id: &str) -> Result<Profile, ProfileError> {
+        let mut profile = self.load(id)?;
+        profile.learning_patterns.clear();
+        self.save(&profile)?;
+        Ok(profile)
     }
 }
 
@@ -1592,6 +1930,7 @@ mod tests {
             about_me: Some("High school debater interested in environmental policy.".into()),
             style_guide: Some("APA".into()),
             writing_preferences: Some("Direct thesis statements, active voice.".into()),
+            ..Profile::default()
         };
         store.save(&profile).expect("save profile");
         let loaded = store.load("alex").expect("load profile");
