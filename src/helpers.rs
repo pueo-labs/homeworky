@@ -1049,7 +1049,9 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("qcm")
         || folded.contains("choix multiple")
         || folded.contains("opcion multiple")
-        || text.contains("選択問題");
+        || folded.contains("auswahlaufgabe")
+        || text.contains("選択問題")
+        || text.contains("객관식");
 
     let compose_cues = folded.contains("write an essay")
         || folded.contains("write a paper")
@@ -1058,6 +1060,10 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("write one short paragraph")
         || folded.contains("word report")
         || folded.contains("word essay")
+        || folded.contains("word book report")
+        || folded.contains("word document-based")
+        || folded.contains("word policy brief")
+        || folded.contains("word methodological critique")
         || folded.contains("compose an essay")
         || folded.contains("compose a")
         || folded.contains("analytical essay")
@@ -1070,6 +1076,7 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("problem set")
         || folded.contains("white paper")
         || folded.contains("policy brief")
+        || folded.contains("methodological critique")
         || folded.contains("thesis statement")
         || folded.contains("essai argument")
         || folded.contains("redigez un essai")
@@ -1079,9 +1086,13 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("escriba un ensayo")
         || folded.contains("tarea de")
         || (folded.contains("demuestra") && folded.contains("teorema"))
+        || folded.contains("aufgabenblatt")
+        || folded.contains("quellenkritik")
         || text.contains("演習課題")
         || text.contains("証明問題")
-        || (folded.contains("essay") && (folded.contains("words") || folded.contains("pages")));
+        || text.contains("증명 문제")
+        || (folded.contains("essay") && (folded.contains("words") || folded.contains("pages")))
+        || (folded.contains("compare") && folded.contains("markdown table"));
 
     match (fill_cues, compose_cues) {
         (true, true) => Some(OutputMode::Both),

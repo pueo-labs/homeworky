@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use axum::Router;
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
 use homeworky::fun::FunTone;
 use homeworky::http::LoopbackEndpoint;
@@ -28,7 +29,7 @@ use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake
 use homeworky::passages::read_citation_support_summary;
 use homeworky::paths::{DataDir, validate_id};
 use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
-use homeworky::profile::{CivilDate, ProfileBind, ProfileStore};
+use homeworky::profile::{CivilDate, EducationLevel, ProfileBind, ProfileStore};
 use homeworky::quiz::{generate_quiz_bank, render_quiz_sheet};
 use homeworky::retention::{Config, now_epoch_secs, resolve_local_url};
 use homeworky::routes::{LocalOpenAiAdapter, SystemProbeEnv, detect_routes};
@@ -99,6 +100,10 @@ pub struct StartParams {
     pub prompt_text: String,
     /// Optional explicit date string for header/date formatting.
     pub explicit_date: Option<String>,
+    /// Optional existing local class context ID to attach (read-only; never creates or mutates classes).
+    pub course_id: Option<String>,
+    /// Optional per-job education level override (for example `"undergrad"`, `"10th grade honors"`).
+    pub level_override: Option<String>,
     /// When `true`, allows overwriting an existing `work/<job-id>/requirements.json`.
     #[serde(default)]
     pub overwrite: bool,
@@ -129,6 +134,9 @@ pub struct StartOutput {
     pub work_dir: String,
     /// Sibling permanent output folder path (`output/<job-id>/`).
     pub output_dir: String,
+    /// Attached local class context ID, if requested and bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_course: Option<String>,
     /// Detected output mode (`compose`, `fill`, `both`, or `missing`).
     pub output_mode: String,
     /// Number of extracted tasks.
@@ -174,6 +182,9 @@ pub struct StatusOutput {
     pub effective_level: Option<String>,
     /// Effective level source (`profile_default`, `job_override`, `assignment_stated`, `unspecified`).
     pub effective_level_source: Option<String>,
+    /// Attached local class context summary (`<course-id> (<title>)`), if bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_course: Option<String>,
     /// Completed pipeline stages whose durable artifacts exist on disk.
     pub completed_stages: Vec<String>,
     /// Whether `receipt.json` exists.
@@ -464,6 +475,14 @@ impl HomeworkyMcpServer {
             let profile = store
                 .load(&params.profile_id)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let level_override = match params.level_override.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let parsed = EducationLevel::parse(raw)
+                        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    (!parsed.is_unspecified()).then_some(parsed)
+                }
+                _ => None,
+            };
             let req = IntakeRequest {
                 job_id: params.job_id.clone(),
                 sources: vec![IntakeSource::PastedText {
@@ -471,11 +490,19 @@ impl HomeworkyMcpServer {
                     content: params.prompt_text,
                 }],
                 explicit_date: params.explicit_date,
-                level_override: None,
+                level_override,
                 today: CivilDate::today_utc(),
             };
             let res = run_intake(&data_dir, &profile, &req)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let attached_course = match params.course_id.as_deref().map(str::trim) {
+                Some(cid) if !cid.is_empty() => {
+                    let bind = attach_course_to_job(&data_dir, cid, &res.layout)
+                        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+                    Some(bind.course_id)
+                }
+                _ => None,
+            };
             let gaps: Vec<ElicitationGap> = res
                 .requirements
                 .open_gaps
@@ -494,6 +521,7 @@ impl HomeworkyMcpServer {
                 job_id: res.layout.job_id().to_owned(),
                 work_dir: res.layout.work_dir().to_string_lossy().into_owned(),
                 output_dir: res.layout.output_dir().to_string_lossy().into_owned(),
+                attached_course,
                 output_mode: res
                     .requirements
                     .output_mode
@@ -595,6 +623,8 @@ impl HomeworkyMcpServer {
             };
             let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
             let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
+            let attached_course = read_course_bind_summary(&layout)
+                .map(|cb| format!("{} ({})", cb.course_id, cb.course_title));
             let citation_support = read_citation_support_summary(&layout).map(|cs| {
                 let summary = cs.one_line_summary();
                 CitationSupportStatus {
@@ -633,6 +663,7 @@ impl HomeworkyMcpServer {
                 job_id: params.job_id,
                 effective_level,
                 effective_level_source,
+                attached_course,
                 completed_stages,
                 has_receipt: layout.receipt_path().is_file(),
                 stage_digests_present,

@@ -1,6 +1,7 @@
 import { ScrollView, AboutSlint } from "std-widgets.slint";
 import { StudioTheme } from "theme.slint";
 import { MdBlock, MarkdownView } from "markdown.slint";
+import { StudyBuddyCard } from "buddy.slint";
 
 export { MdBlock } from "markdown.slint";
 
@@ -307,6 +308,24 @@ export component MainWindow inherits Window {
     in-out property <string> pending-policy-route: "";
     in-out property <string> pending-policy-notice: "";
 
+    // Optional animated Study Buddy (0=Off, 1=Pip, 2=Byte, 3=Nibble, 4=Kitsune)
+    in-out property <int> study-buddy-id: 0;
+    in-out property <string> study-buddy-name: "";
+    in-out property <string> study-buddy-quip: "";
+
+    // Class Context Studio (workspace-mode == 4)
+    in-out property <int> selected-course-index: 0;
+    in-out property <string> course-edit-id: "";
+    in-out property <string> course-edit-title: "";
+    in-out property <string> course-edit-instructor: "";
+    in-out property <string> course-edit-term: "";
+    in-out property <string> course-edit-style: "";
+    in-out property <string> course-edit-notes: "";
+    in-out property <string> course-doc-path: "";
+    in-out property <int> course-doc-role-idx: 1;
+    in-out property <[string]> course-materials: [];
+    in-out property <[string]> course-history: [];
+
     // Quiet status message
     in-out property <string> status-message: "Ready";
 
@@ -351,6 +370,15 @@ export component MainWindow inherits Window {
     callback toggle-route(string);
     callback confirm-enable-route();
     callback cancel-enable-route();
+    callback set-study-buddy(int);
+    callback poke-study-buddy();
+    callback dismiss-study-buddy();
+    callback select-course(int);
+    callback new-course();
+    callback save-course();
+    callback browse-course-doc();
+    callback add-course-doc-path(string);
+    callback remember-active-job-in-course();
 
     background: StudioTheme.bg-root;
 
@@ -542,6 +570,15 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    if study-buddy-id != 0 : StudyBuddyCard {
+                        buddy-id: study-buddy-id;
+                        buddy-name: study-buddy-name;
+                        buddy-quip: study-buddy-quip;
+                        is-cooking: is-cooking;
+                        poked => { root.poke-study-buddy(); }
+                        dismissed => { root.dismiss-study-buddy(); }
+                    }
+
                     Rectangle { height: 1px; background: StudioTheme.border; }
 
                     // Quiet Bottom Utilities
@@ -578,6 +615,39 @@ export component MainWindow inherits Window {
                                     font-size: 10.5px;
                                     vertical-alignment: center;
                                     overflow: elide;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: workspace-mode == 4 ? StudioTheme.bg-selected
+                                      : cls-nav.has-hover ? StudioTheme.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Classes";
+                            cls-nav := TouchArea {
+                                clicked => {
+                                    workspace-mode = 4;
+                                    root.set-workspace-mode(4);
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: space-between;
+                                Text {
+                                    text: "Classes";
+                                    color: workspace-mode == 4 ? StudioTheme.fg-primary : StudioTheme.fg-secondary;
+                                    font-size: 12.5px;
+                                    font-weight: workspace-mode == 4 ? 600 : 500;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: available-courses.length + "";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
@@ -668,6 +738,7 @@ export component MainWindow inherits Window {
                                 text: workspace-mode == 0 ? active-job-title
                                     : workspace-mode == 1 ? "New Assignment"
                                     : workspace-mode == 2 ? "Profile & Style"
+                                    : workspace-mode == 4 ? "Class Context Library"
                                     : "Routes";
                                 color: StudioTheme.fg-primary;
                                 font-size: 15.5px;
@@ -678,7 +749,8 @@ export component MainWindow inherits Window {
                                 text: workspace-mode == 0 ? active-job-subtitle
                                     : workspace-mode == 1 ? "Drop homework files or paste a prompt to start drafting."
                                     : workspace-mode == 2 ? "Grade level, language, style guide, and background notes."
-                                    : "Local models and optional opted-in routes.";
+                                    : workspace-mode == 4 ? "Permanent per-class syllabi, textbooks, notes, and assignment continuity."
+                                    : "Local models, optional study buddy, and opted-in routes.";
                                 color: StudioTheme.fg-muted;
                                 font-size: 11.5px;
                                 overflow: elide;
@@ -1104,12 +1176,23 @@ export component MainWindow inherits Window {
                                     font-weight: 600;
                                     wrap: word-wrap;
                                 }
-                                if active-job-course-line != "" : Text {
-                                    text: active-job-course-line;
-                                    color: StudioTheme.accent;
-                                    font-size: 11.5px;
-                                    font-weight: 600;
-                                    wrap: word-wrap;
+                                if active-job-course-line != "" : HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: active-job-course-line;
+                                        color: StudioTheme.accent;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    StudioButton {
+                                        label: "Remember";
+                                        btn-height: 24px;
+                                        clicked => { root.remember-active-job-in-course(); }
+                                    }
                                 }
                                 if active-job-route-context != "" : Text {
                                     text: active-job-route-context;
@@ -2347,6 +2430,57 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Optional Study Buddy";
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Animated sidebar companion that reacts to stages (saved locally, off by default).";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 11px;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        alignment: end;
+                                        for bname[bidx] in ["Off", "Pip", "Byte", "Nibble", "Kitsune"] : Rectangle {
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: study-buddy-id == bidx ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                            border-width: 1px;
+                                            border-color: study-buddy-id == bidx ? StudioTheme.accent : StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: "Study buddy " + bname;
+                                            TouchArea {
+                                                clicked => {
+                                                    study-buddy-id = bidx;
+                                                    root.set-study-buddy(bidx);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 9px;
+                                                padding-right: 9px;
+                                                Text {
+                                                    text: bname;
+                                                    color: study-buddy-id == bidx ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                    font-size: 11.5px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -2459,6 +2593,249 @@ export component MainWindow inherits Window {
                                     color: StudioTheme.fg-muted;
                                     font-size: 11.5px;
                                     wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // MODE 4: CLASS CONTEXT LIBRARY STUDIO
+            // ================================================================
+            if workspace-mode == 4 : ScrollView {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding: 24px;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        width: 880px;
+                        spacing: 16px;
+                        alignment: start;
+
+                        // Saved Classes Sidebar Card
+                        Rectangle {
+                            width: 240px;
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                alignment: start;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Saved Classes";
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    StudioButton {
+                                        label: "+ New";
+                                        btn-height: 26px;
+                                        clicked => { root.new-course(); }
+                                    }
+                                }
+
+                                if available-courses.length == 0 : Text {
+                                    text: "No classes yet. Create one to share syllabi, textbooks, and notes across assignments.";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                for c[cidx] in available-courses : Rectangle {
+                                    height: 34px;
+                                    border-radius: 7px;
+                                    background: selected-course-index == cidx ? StudioTheme.bg-selected : transparent;
+                                    border-width: 1px;
+                                    border-color: selected-course-index == cidx ? StudioTheme.accent : StudioTheme.border;
+                                    accessible-role: button;
+                                    accessible-label: "Select class " + c.label;
+                                    TouchArea { clicked => { root.select-course(cidx); } }
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: c.label;
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 12px;
+                                            font-weight: selected-course-index == cidx ? 600 : 500;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Class Editor + Documents Card
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 10px;
+                            background: StudioTheme.bg-surface;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 12px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Class Metadata & Defaults";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Class ID"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-id; placeholder: "chem-201"; a11y-label: "Class identifier"; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 2;
+                                        spacing: 3px;
+                                        Text { text: "Class Title"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-title; placeholder: "Chemistry 201"; a11y-label: "Class title"; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Instructor"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-instructor; placeholder: "Dr. Patel"; a11y-label: "Instructor"; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Term"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-term; placeholder: "Fall 2026"; a11y-label: "Term"; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Default Style Guide"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                        StudioInput { box-height: 32px; text <=> course-edit-style; placeholder: "APA"; a11y-label: "Class default style guide"; }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    Text { text: "Class / Syllabus Notes (current assignment rubric always overrides)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                    StudioTextArea {
+                                        min-box-height: 52px;
+                                        text <=> course-edit-notes;
+                                        placeholder: "Unit focus, lab formatting conventions, or teacher expectations...";
+                                        a11y-label: "Class notes";
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: end;
+                                    StudioButton {
+                                        label: "Save Class";
+                                        primary: true;
+                                        btn-height: 32px;
+                                        clicked => { root.save-course(); }
+                                    }
+                                }
+
+                                Rectangle { height: 1px; background: StudioTheme.border; }
+
+                                Text {
+                                    text: "Class Materials (PDF, DOCX, ODT, Markdown, Text)";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    for rlabel[ridx] in ["Syllabus", "Textbook", "Notes", "Formulas", "Prior"] : Rectangle {
+                                        height: 24px;
+                                        border-radius: 5px;
+                                        background: course-doc-role-idx == ridx ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                        border-width: 1px;
+                                        border-color: course-doc-role-idx == ridx ? StudioTheme.accent : StudioTheme.border;
+                                        accessible-role: button;
+                                        accessible-label: "Document role " + rlabel;
+                                        TouchArea { clicked => { course-doc-role-idx = ridx; } }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text {
+                                                text: rlabel;
+                                                color: course-doc-role-idx == ridx ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    StudioInput {
+                                        horizontal-stretch: 1;
+                                        box-height: 30px;
+                                        text <=> course-doc-path;
+                                        placeholder: "Path to local textbook chapter, syllabus, or lecture notes...";
+                                        a11y-label: "Class document path";
+                                    }
+                                    StudioButton {
+                                        label: "Add Path";
+                                        btn-height: 30px;
+                                        clicked => { root.add-course-doc-path(course-doc-path); }
+                                    }
+                                    StudioButton {
+                                        label: "Browse...";
+                                        btn-height: 30px;
+                                        clicked => { root.browse-course-doc(); }
+                                    }
+                                }
+
+                                if course-materials.length == 0 : Text {
+                                    text: "No materials stored for this class yet.";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 11.5px;
+                                }
+                                for mat in course-materials : Text {
+                                    text: "- " + mat;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                if course-history.length > 0 : VerticalLayout {
+                                    spacing: 4px;
+                                    Rectangle { height: 1px; background: StudioTheme.border; }
+                                    Text {
+                                        text: "Remembered Prior Assignments";
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                    }
+                                    for h in course-history : Text {
+                                        text: "- " + h;
+                                        color: StudioTheme.fg-muted;
+                                        font-size: 11.5px;
+                                        wrap: word-wrap;
+                                    }
                                 }
                             }
                         }

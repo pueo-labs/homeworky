@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use homeworky::courses::{CourseContext, attach_course_to_job};
+use homeworky::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use homeworky::deliver::{
     PipelineRunOptions, VoiceOptions, run_full_pipeline_with_progress, run_retune,
 };
-use homeworky::fun::{FunTone, quiz_feedback_line, render_local_meme_card};
+use homeworky::fun::{BuddyMood, FunTone, StudyBuddy, quiz_feedback_line, render_local_meme_card};
 use homeworky::intake::{IntakeRequest, run_intake};
 use homeworky::paths::{DataDir, write_atomic};
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
@@ -32,12 +32,13 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
-    GuiJob, RouteSnapshot, StagedFile, build_intake_sources, classify_dropped_path,
-    copy_text_to_clipboard, export_job_docx, format_cents_usd, ingest_staged_readings,
-    load_courses, load_jobs, load_profiles, load_ui_prefs_from_config, open_folder_in_os,
-    pick_homework_files_native, probe_routes_snapshot, resolve_theme_mode, route_policy_notice,
-    save_question_answer, save_route_settings_to_config, save_ui_prefs_to_config, set_route_opt_in,
-    slice_study_guide, suggest_job_id, toggle_job_pin,
+    GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources,
+    classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
+    ingest_staged_readings, load_courses, load_jobs, load_profiles, load_study_buddy_from_config,
+    load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
+    probe_routes_snapshot, resolve_theme_mode, route_policy_notice, save_question_answer,
+    save_route_settings_to_config, save_study_buddy_to_config, save_ui_prefs_to_config,
+    set_route_opt_in, slice_study_guide, suggest_job_id, toggle_job_pin,
 };
 
 #[allow(missing_docs)]
@@ -65,6 +66,8 @@ pub struct GuiState {
     pub profiles: Vec<Profile>,
     /// Loaded local per-class context libraries (`<data-dir>/courses/`).
     pub courses: Vec<CourseContext>,
+    /// Selected class index in the Class Context Studio (`workspace-mode == 4`).
+    pub selected_course: usize,
     /// Selected profile index in the Profile & Style editor.
     pub selected_profile: usize,
     /// Pending level advancement awaiting explicit confirmation.
@@ -89,6 +92,10 @@ pub struct GuiState {
     pub quiz_index: usize,
     /// Active Quiz Me tone.
     pub tone: FunTone,
+    /// Optional animated Study Buddy character (`Off` by default).
+    pub study_buddy: StudyBuddy,
+    /// Number of clicks/pokes on the Study Buddy card to cycle quips.
+    pub buddy_clicks: usize,
     /// Consecutive correct answers in current Quiz Me session.
     pub combo: usize,
     /// Set of `(job_index, quiz_index)` already awarded combo credit.
@@ -112,6 +119,7 @@ impl GuiState {
         let courses = load_courses(&data_dir);
         let route_snapshot = probe_routes_snapshot(&data_dir);
         let (theme_mode, tone_idx) = load_ui_prefs_from_config(&data_dir);
+        let study_buddy = load_study_buddy_from_config(&data_dir);
         let tone = match tone_idx {
             0 => FunTone::Plain,
             2 => FunTone::Hype,
@@ -126,6 +134,7 @@ impl GuiState {
             selected_job,
             profiles,
             courses,
+            selected_course: 0,
             selected_profile: 0,
             pending_advance: None,
             pending_policy_route: None,
@@ -138,6 +147,8 @@ impl GuiState {
             expanded_disclosures: HashSet::new(),
             quiz_index: 0,
             tone,
+            study_buddy,
+            buddy_clicks: 0,
             combo: 0,
             scored_questions: HashSet::new(),
             tts_busy: Arc::new(AtomicBool::new(false)),
@@ -175,6 +186,7 @@ impl GuiState {
             .profiles
             .get(self.selected_profile)
             .map(|p| p.id.clone());
+        let prev_course_id = self.courses.get(self.selected_course).map(|c| c.id.clone());
 
         self.jobs = load_jobs(&self.data_dir);
         self.selected_job = prev_job_id
@@ -192,6 +204,10 @@ impl GuiState {
         self.selected_profile = prev_profile_id
             .as_deref()
             .and_then(|id| self.profiles.iter().position(|p| p.id == id))
+            .unwrap_or(0);
+        self.selected_course = prev_course_id
+            .as_deref()
+            .and_then(|id| self.courses.iter().position(|c| c.id == id))
             .unwrap_or(0);
     }
 
@@ -246,6 +262,39 @@ impl GuiState {
         self.sync_profiles_to_window(win);
         self.sync_courses_to_window(win);
         self.sync_routes_to_window(win);
+        self.sync_study_buddy_to_window(win);
+    }
+
+    /// Computes the current workspace mood for the optional Study Buddy.
+    #[must_use]
+    pub fn buddy_mood(&self, is_cooking: bool) -> BuddyMood {
+        if is_cooking {
+            return BuddyMood::Cooking;
+        }
+        let Some(job) = self.jobs.get(self.selected_job) else {
+            return BuddyMood::Idle;
+        };
+        if job.has_refusal {
+            BuddyMood::NeedsAttention
+        } else if job.open_questions.iter().any(|q| q.answer.is_none()) {
+            BuddyMood::WaitingOnQuestion
+        } else if job.completed_stages >= 9 {
+            BuddyMood::Delivered
+        } else {
+            BuddyMood::Idle
+        }
+    }
+
+    /// Syncs the optional Study Buddy avatar, title, and contextual quip to `MainWindow`.
+    pub fn sync_study_buddy_to_window(&self, win: &MainWindow) {
+        let mood = self.buddy_mood(win.get_is_cooking());
+        win.set_study_buddy_id(self.study_buddy.index());
+        win.set_study_buddy_name(SharedString::from(self.study_buddy.display_name()));
+        win.set_study_buddy_quip(SharedString::from(self.study_buddy.quip(
+            mood,
+            self.tone,
+            self.buddy_clicks,
+        )));
     }
 
     fn sync_courses_to_window(&self, win: &MainWindow) {
@@ -258,6 +307,43 @@ impl GuiState {
             })
             .collect();
         win.set_available_courses(ModelRc::new(VecModel::from(rows)));
+        self.sync_course_editor_to_window(win);
+    }
+
+    /// Syncs the selected class context fields, materials, and history to `MainWindow`.
+    pub fn sync_course_editor_to_window(&self, win: &MainWindow) {
+        win.set_selected_course_index(i32::try_from(self.selected_course).unwrap_or(0));
+        if let Some(course) = self.courses.get(self.selected_course) {
+            win.set_course_edit_id(SharedString::from(&course.id));
+            win.set_course_edit_title(SharedString::from(&course.title));
+            win.set_course_edit_instructor(SharedString::from(
+                course.instructor.as_deref().unwrap_or(""),
+            ));
+            win.set_course_edit_term(SharedString::from(course.term.as_deref().unwrap_or("")));
+            win.set_course_edit_style(SharedString::from(
+                course.default_style_guide.as_deref().unwrap_or(""),
+            ));
+            win.set_course_edit_notes(SharedString::from(
+                course.syllabus_notes.as_deref().unwrap_or(""),
+            ));
+            let mats: Vec<SharedString> = course
+                .materials
+                .iter()
+                .map(|m| {
+                    SharedString::from(format!("[{}] {} ({})", m.role.as_str(), m.title, m.id))
+                })
+                .collect();
+            win.set_course_materials(ModelRc::new(VecModel::from(mats)));
+            let hist: Vec<SharedString> = course
+                .history
+                .iter()
+                .map(|h| SharedString::from(format!("{} - {}", h.job_id, h.title)))
+                .collect();
+            win.set_course_history(ModelRc::new(VecModel::from(hist)));
+        } else {
+            win.set_course_materials(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+            win.set_course_history(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        }
     }
 
     fn sync_jobs_sidebar(&self, win: &MainWindow) {
@@ -642,6 +728,8 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_quiz_callbacks(win, state);
     wire_intake_and_cook_callbacks(win, state);
     wire_profile_callbacks(win, state);
+    wire_study_buddy_callbacks(win, state);
+    wire_course_studio_callbacks(win, state);
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -913,6 +1001,7 @@ fn wire_guide_and_question_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
             guard.expanded_disclosures.clear();
             if let Some(w) = weak.upgrade() {
                 guard.sync_active_job(&w);
+                guard.sync_study_buddy_to_window(&w);
             }
         });
     }
@@ -927,6 +1016,7 @@ fn wire_guide_and_question_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
             }
             if let Some(w) = weak.upgrade() {
                 guard.sync_active_job(&w);
+                guard.sync_study_buddy_to_window(&w);
             }
         });
     }
@@ -1142,6 +1232,7 @@ fn wire_quiz_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             let _ = save_ui_prefs_to_config(&guard.data_dir, None, Some(tone_idx));
             if let Some(w) = weak.upgrade() {
                 guard.sync_active_job(&w);
+                guard.sync_study_buddy_to_window(&w);
             }
         });
     }
@@ -1782,6 +1873,285 @@ fn wire_profile_advance_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>
             if let Some(w) = weak.upgrade() {
                 guard.sync_profiles_to_window(&w);
             }
+        });
+    }
+}
+
+fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_set_study_buddy(move |idx| {
+            let mut guard = lock_state(&st);
+            let buddy = StudyBuddy::from_index(idx);
+            guard.study_buddy = buddy;
+            guard.buddy_clicks = 0;
+            let status = match save_study_buddy_to_config(&guard.data_dir, buddy) {
+                Ok(()) if buddy == StudyBuddy::Off => "Study Buddy hidden.".into(),
+                Ok(()) => format!(
+                    "Study Buddy set to {} ({}).",
+                    buddy.display_name(),
+                    buddy.role_tagline()
+                ),
+                Err(err) => format!("Could not save Study Buddy: {err}"),
+            };
+            if let Some(w) = weak.upgrade() {
+                guard.sync_study_buddy_to_window(&w);
+                w.set_status_message(SharedString::from(status));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_poke_study_buddy(move || {
+            let mut guard = lock_state(&st);
+            guard.buddy_clicks = guard.buddy_clicks.saturating_add(1);
+            if let Some(w) = weak.upgrade() {
+                guard.sync_study_buddy_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_dismiss_study_buddy(move || {
+            let mut guard = lock_state(&st);
+            guard.study_buddy = StudyBuddy::Off;
+            let _ = save_study_buddy_to_config(&guard.data_dir, StudyBuddy::Off);
+            if let Some(w) = weak.upgrade() {
+                guard.sync_study_buddy_to_window(&w);
+                w.set_status_message(SharedString::from(
+                    "Study Buddy hidden. Re-enable anytime under Routes.",
+                ));
+            }
+        });
+    }
+}
+
+fn course_role_from_index(idx: i32) -> CourseMaterialRole {
+    match idx {
+        0 => CourseMaterialRole::Syllabus,
+        2 => CourseMaterialRole::LectureNotes,
+        3 => CourseMaterialRole::FormulaSheet,
+        4 => CourseMaterialRole::PriorWork,
+        _ => CourseMaterialRole::Textbook,
+    }
+}
+
+fn wire_course_studio_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_select_course(move |idx| {
+            let mut guard = lock_state(&st);
+            if let Ok(pos) = usize::try_from(idx)
+                && pos < guard.courses.len()
+            {
+                guard.selected_course = pos;
+                if let Some(w) = weak.upgrade() {
+                    guard.sync_course_editor_to_window(&w);
+                }
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_new_course(move || {
+            let mut guard = lock_state(&st);
+            let next_n = guard.courses.len() + 1;
+            guard.selected_course = guard.courses.len();
+            if let Some(w) = weak.upgrade() {
+                w.set_selected_course_index(-1);
+                w.set_course_edit_id(SharedString::from(format!("class-{next_n:02}")));
+                w.set_course_edit_title(SharedString::default());
+                w.set_course_edit_instructor(SharedString::default());
+                w.set_course_edit_term(SharedString::default());
+                w.set_course_edit_style(SharedString::default());
+                w.set_course_edit_notes(SharedString::default());
+                w.set_course_materials(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                w.set_course_history(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                w.set_status_message(SharedString::from(
+                    "Enter class details and click Save Class.",
+                ));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_save_course(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let mut guard = lock_state(&st);
+            let id = w.get_course_edit_id().trim().to_owned();
+            let title = w.get_course_edit_title().trim().to_owned();
+            if id.is_empty() || title.is_empty() {
+                w.set_status_message(SharedString::from(
+                    "Enter both a Class ID and Class Title before saving.",
+                ));
+                return;
+            }
+            let opt = |raw: SharedString| {
+                let s = raw.trim().to_owned();
+                if s.is_empty() { None } else { Some(s) }
+            };
+            let store = CourseStore::new(&guard.data_dir);
+            let mut ctx = store
+                .load(&id)
+                .unwrap_or_else(|_| CourseContext::new(&id, &title));
+            ctx.title = title;
+            ctx.instructor = opt(w.get_course_edit_instructor());
+            ctx.term = opt(w.get_course_edit_term());
+            ctx.default_style_guide = opt(w.get_course_edit_style());
+            ctx.syllabus_notes = opt(w.get_course_edit_notes());
+            let msg = match store.save(&ctx) {
+                Ok(_) => {
+                    guard.courses = load_courses(&guard.data_dir);
+                    if let Some(pos) = guard.courses.iter().position(|c| c.id == id) {
+                        guard.selected_course = pos;
+                    }
+                    format!("Saved class '{id}'.")
+                }
+                Err(err) => format!("Could not save class: {err}"),
+            };
+            guard.sync_courses_to_window(&w);
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+
+    wire_course_doc_callbacks(win, state);
+    wire_course_remember_callback(win, state);
+}
+
+fn wire_course_doc_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_add_course_doc_path(move |raw_path| {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let path_str = raw_path.trim().to_owned();
+            if path_str.is_empty() {
+                w.set_status_message(SharedString::from(
+                    "Enter or browse for a local document first.",
+                ));
+                return;
+            }
+            let course_id = w.get_course_edit_id().trim().to_owned();
+            if course_id.is_empty() {
+                w.set_status_message(SharedString::from("Save or select a class first."));
+                return;
+            }
+            let role = course_role_from_index(w.get_course_doc_role_idx());
+            let mut guard = lock_state(&st);
+            let msg = match add_document_to_course(
+                &guard.data_dir,
+                &course_id,
+                Path::new(&path_str),
+                role,
+            ) {
+                Ok(ok) => {
+                    guard.courses = load_courses(&guard.data_dir);
+                    if let Some(pos) = guard.courses.iter().position(|c| c.id == course_id) {
+                        guard.selected_course = pos;
+                    }
+                    w.set_course_doc_path(SharedString::default());
+                    ok
+                }
+                Err(err) => format!("Could not add class document: {err}"),
+            };
+            guard.sync_courses_to_window(&w);
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_browse_course_doc(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let course_id = w.get_course_edit_id().trim().to_owned();
+            if course_id.is_empty() {
+                w.set_status_message(SharedString::from("Save or select a class first."));
+                return;
+            }
+            let picked = pick_homework_files_native();
+            if picked.is_empty() {
+                return;
+            }
+            let role = course_role_from_index(w.get_course_doc_role_idx());
+            let mut guard = lock_state(&st);
+            let mut added = 0usize;
+            let mut last_err = None;
+            for path in picked {
+                match add_document_to_course(&guard.data_dir, &course_id, &path, role) {
+                    Ok(_) => added += 1,
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            guard.courses = load_courses(&guard.data_dir);
+            if let Some(pos) = guard.courses.iter().position(|c| c.id == course_id) {
+                guard.selected_course = pos;
+            }
+            guard.sync_courses_to_window(&w);
+            let msg = if let Some(err) = last_err {
+                format!("Added {added} document(s); note: {err}")
+            } else {
+                format!("Added {added} document(s) to class '{course_id}'.")
+            };
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+}
+
+fn wire_course_remember_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_remember_active_job_in_course(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let mut guard = lock_state(&st);
+            let Some(job) = guard.jobs.get(guard.selected_job) else {
+                w.set_status_message(SharedString::from("No assignment selected to remember."));
+                return;
+            };
+            let Some(course_id) = job.attached_course_id.clone() else {
+                w.set_status_message(SharedString::from(
+                    "Attach this assignment to a class first to remember it across future work.",
+                ));
+                return;
+            };
+            let job_id = job.job_id.clone();
+            let store = CourseStore::new(&guard.data_dir);
+            let msg = match guard
+                .data_dir
+                .job(&job_id)
+                .map_err(|e| e.to_string())
+                .and_then(|layout| {
+                    store
+                        .record_job_history(&course_id, &layout)
+                        .map_err(|e| e.to_string())
+                }) {
+                Ok(entry) => {
+                    guard.courses = load_courses(&guard.data_dir);
+                    guard.sync_courses_to_window(&w);
+                    format!("Remembered '{}' in class '{course_id}'.", entry.title)
+                }
+                Err(err) => format!("Could not remember job in class: {err}"),
+            };
+            w.set_status_message(SharedString::from(msg));
         });
     }
 }

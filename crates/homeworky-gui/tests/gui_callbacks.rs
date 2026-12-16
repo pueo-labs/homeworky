@@ -557,5 +557,69 @@ fn gui_class_context_chip_attaches_course_library_on_intake() {
     assert_eq!(sources.len(), 1);
     assert!(sources[0].title.contains("Chemistry Lab Guide"));
 
+    // Wave 27: Remember active job in its attached class + Class Studio create & add document.
+    win.invoke_remember_active_job_in_course();
+    assert!(
+        win.get_status_message().contains("Remembered"),
+        "expected remember status, got '{}'",
+        win.get_status_message()
+    );
+    assert_eq!(win.get_course_history().row_count(), 1);
+
+    win.invoke_new_course();
+    win.set_course_edit_id(SharedString::from("bio-101"));
+    win.set_course_edit_title(SharedString::from("Biology 101"));
+    win.set_course_edit_instructor(SharedString::from("Prof. Lin"));
+    win.set_course_edit_term(SharedString::from("Spring 2027"));
+    win.set_course_edit_style(SharedString::from("CSE"));
+    win.set_course_edit_notes(SharedString::from("Cite lab manual figures."));
+    win.invoke_save_course();
+    assert!(win.get_status_message().contains("Saved class 'bio-101'"));
+    assert_eq!(win.get_available_courses().row_count(), 2);
+
+    let notes_path = root.join("cell-notes.md");
+    fs::write(
+        &notes_path,
+        "# Cell Organelles\nMitochondria generate ATP.\n",
+    )
+    .expect("notes");
+    win.set_course_doc_role_idx(2); // LectureNotes
+    win.invoke_add_course_doc_path(SharedString::from(notes_path.to_string_lossy().as_ref()));
+    assert!(win.get_status_message().contains("Added"));
+    assert_eq!(win.get_course_materials().row_count(), 1);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_study_buddy_persists_pokes_and_dismisses() {
+    init_headless_platform();
+    let root = temp_root("study-buddy");
+    let data = DataDir::new(&root);
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    assert_eq!(win.get_study_buddy_id(), 0);
+    win.invoke_set_study_buddy(1); // Pip
+    assert_eq!(win.get_study_buddy_id(), 1);
+    assert_eq!(win.get_study_buddy_name().as_str(), "Pip");
+    assert_ne!(win.get_study_buddy_quip().as_str(), "");
+    win.invoke_poke_study_buddy();
+    assert_eq!(
+        homeworky_gui::workspace::load_study_buddy_from_config(&data),
+        homeworky::fun::StudyBuddy::Pip
+    );
+    win.invoke_set_study_buddy(4); // Kitsune
+    assert_eq!(win.get_study_buddy_name().as_str(), "Kitsune");
+    win.invoke_dismiss_study_buddy();
+    assert_eq!(win.get_study_buddy_id(), 0);
+    assert_eq!(
+        homeworky_gui::workspace::load_study_buddy_from_config(&data),
+        homeworky::fun::StudyBuddy::Off
+    );
+
     let _ = fs::remove_dir_all(&root);
 }

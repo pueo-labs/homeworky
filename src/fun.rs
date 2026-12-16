@@ -180,3 +180,230 @@ pub fn quick_lessons_opener(tone: FunTone, level: &EducationLevel) -> Option<Str
         }
     }
 }
+
+/// Optional, non-intrusive study companion character persisted locally in `config.json`.
+///
+/// Strictly optional (`Off` disables completely), never blocks or alters deliverables,
+/// and never phones home.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StudyBuddy {
+    /// Disabled (hidden).
+    #[default]
+    Off,
+    /// Minimalist owl in round specs: calm study strategist.
+    Pip,
+    /// Retro-modern CRT cube bot: deadpan pipeline telemetry companion.
+    Byte,
+    /// Chill tuxedo cat curled on a notebook: focus nudges without hype.
+    Nibble,
+    /// Geometric origami fox: sharp citation and proof watchdog.
+    Kitsune,
+}
+
+/// Live workspace state that the optional [`StudyBuddy`] reacts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuddyMood {
+    /// Ready for a new assignment drop or paste.
+    Idle,
+    /// Actively drafting/checking through Stages 2 through 9.
+    Cooking,
+    /// Waiting on one or more unanswered gaps in `questions.json`.
+    WaitingOnQuestion,
+    /// Deliverable is ready in `output/<job-id>/`.
+    Delivered,
+    /// Recorded refusal or error needs user review.
+    NeedsAttention,
+}
+
+impl StudyBuddy {
+    /// Canonical lowercase storage identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Pip => "pip",
+            Self::Byte => "byte",
+            Self::Nibble => "nibble",
+            Self::Kitsune => "kitsune",
+        }
+    }
+
+    /// Integer selector index matching the desktop GUI (`0=Off, 1=Pip, 2=Byte, 3=Nibble, 4=Kitsune`).
+    #[must_use]
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Pip => 1,
+            Self::Byte => 2,
+            Self::Nibble => 3,
+            Self::Kitsune => 4,
+        }
+    }
+
+    /// Converts a GUI selector index back to a [`StudyBuddy`].
+    #[must_use]
+    pub const fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Pip,
+            2 => Self::Byte,
+            3 => Self::Nibble,
+            4 => Self::Kitsune,
+            _ => Self::Off,
+        }
+    }
+
+    /// Parses a saved config string cleanly (unknown values default safely to `Off`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pip" | "owl" => Self::Pip,
+            "byte" | "bot" | "robot" => Self::Byte,
+            "nibble" | "cat" => Self::Nibble,
+            "kitsune" | "fox" => Self::Kitsune,
+            _ => Self::Off,
+        }
+    }
+
+    /// Short display name for UI labels.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Pip => "Pip",
+            Self::Byte => "Byte",
+            Self::Nibble => "Nibble",
+            Self::Kitsune => "Kitsune",
+        }
+    }
+
+    /// Short role subtitle.
+    #[must_use]
+    pub const fn role_tagline(self) -> &'static str {
+        match self {
+            Self::Off => "Hidden",
+            Self::Pip => "Owl strategist",
+            Self::Byte => "CRT cube bot",
+            Self::Nibble => "Focus cat",
+            Self::Kitsune => "Citation fox",
+        }
+    }
+
+    /// Compact 1-line ASCII badge for `homeworky-tui` footer (no emoji).
+    #[must_use]
+    pub const fn tui_badge(self, blink: bool) -> &'static str {
+        match (self, blink) {
+            (Self::Off, _) => "",
+            (Self::Pip, false) => "{o,o} Pip",
+            (Self::Pip, true) => "{-,-} Pip",
+            (Self::Byte, false) => "[o_o] Byte",
+            (Self::Byte, true) => "[-_-] Byte",
+            (Self::Nibble, false) => "=^.^= Nibble",
+            (Self::Nibble, true) => "=-.-= Nibble",
+            (Self::Kitsune, false) => "/^.^\\ Kitsune",
+            (Self::Kitsune, true) => "/-.-\\ Kitsune",
+        }
+    }
+
+    /// Returns a concise, genuinely helpful, non-annoying 1-line quip reacting to workspace state.
+    #[must_use]
+    pub fn quip(self, mood: BuddyMood, tone: FunTone, click_count: usize) -> &'static str {
+        if self == Self::Off {
+            return "";
+        }
+        if tone == FunTone::Plain {
+            return match mood {
+                BuddyMood::Idle => "Drop a file or paste a prompt to begin intake.",
+                BuddyMood::Cooking => "Running local pipeline stages in order.",
+                BuddyMood::WaitingOnQuestion => {
+                    "Open question waiting in Handoff & QA before finalizing."
+                }
+                BuddyMood::Delivered => "Draft ready in output/. Review claims and citations.",
+                BuddyMood::NeedsAttention => "Check Handoff & QA for status details.",
+            };
+        }
+
+        let lines: &[&str] = match (self, mood) {
+            (Self::Pip, BuddyMood::Idle) => &[
+                "Drop a PDF, DOCX, or prompt -- I will map the rubric before touching prose.",
+                "Pro tip: save class textbooks under Classes so every assignment cites them.",
+                "Read twice, plan once, check every claim. Ready whenever you are.",
+            ],
+            (Self::Pip, BuddyMood::Cooking) => &[
+                "Digesting sources into concept notes before drafting.",
+                "Cross-checking rubric criteria -- calm speed beats messy rewrites.",
+                "Keeping citations anchored and facts locked under the diff guard.",
+            ],
+            (Self::Pip, BuddyMood::WaitingOnQuestion) => &[
+                "One quick question in Handoff & QA -- answer it so I never guess.",
+                "Clarify the open gap in Handoff & QA and we lock the constraints.",
+            ],
+            (Self::Pip, BuddyMood::Delivered) => &[
+                "Draft delivered first. Inspect citations, tweak in your voice, own it.",
+                "Optional 2-minute Quick lessons waiting in Study Guide if you want a recap.",
+            ],
+            (Self::Pip, BuddyMood::NeedsAttention) => {
+                &["Stopped cleanly without silent switching -- check Handoff & QA."]
+            }
+            (Self::Byte, BuddyMood::Idle) => &[
+                "Local loopback standing by. Zero telemetry, zero cloud tax.",
+                "Drop a worksheet or brief. I keep the SHA-256 stage digests tidy.",
+                "Tip: enable local Ollama models and benchmark with eval --suite full-20.",
+            ],
+            (Self::Byte, BuddyMood::Cooking) => &[
+                "Scanning passages and compiling sections on local silicon.",
+                "Diff guard armed: zero silent changes to numbers, quotes, or [S1] tags.",
+                "Cooking Stages 2 through 9. Receipt logs every host and model.",
+            ],
+            (Self::Byte, BuddyMood::WaitingOnQuestion) => {
+                &["Input ambiguity detected. Resolve Q1 in Handoff & QA to proceed cleanly."]
+            }
+            (Self::Byte, BuddyMood::Delivered) => &[
+                "Build green. Deliverable written to permanent output/.",
+                "Export .docx or hit Retune for a one-line adjustment anytime.",
+            ],
+            (Self::Byte, BuddyMood::NeedsAttention) => {
+                &["Halt logged cleanly in receipt.json. Zero auto-reroute."]
+            }
+            (Self::Nibble, BuddyMood::Idle) => &[
+                "Drop your assignment here. Take a breath -- we will sort the rubric first.",
+                "Quiet workspace, sharp draft. Click New Assignment when ready.",
+                "You can attach a Class Context so I remember your course syllabus.",
+            ],
+            (Self::Nibble, BuddyMood::Cooking) => &[
+                "Purring along through outline, build, and QA checks.",
+                "Keeping the pace steady and cutting filler phrasing.",
+            ],
+            (Self::Nibble, BuddyMood::WaitingOnQuestion) => {
+                &["Tiny pause: answer the open question in Handoff & QA when you have a second."]
+            }
+            (Self::Nibble, BuddyMood::Delivered) => &[
+                "Fresh draft ready in output/. Give it a once-over in your own voice.",
+                "Remember this job in your Class library if the next week builds on it.",
+            ],
+            (Self::Nibble, BuddyMood::NeedsAttention) => {
+                &["Hit a snag -- check Handoff & QA for the exact reason."]
+            }
+            (Self::Kitsune, BuddyMood::Idle) => &[
+                "Bring sources and rubrics -- uncited claims never slip past ALCE.",
+                "Every primary source stays traceable down to its section locator.",
+                "Ready for math proofs, labs, essays, or multilingual problem sets.",
+            ],
+            (Self::Kitsune, BuddyMood::Cooking) => &[
+                "Auditing citations, units, and significant figures while drafting.",
+                "Checking that every claim maps to a real stored passage.",
+            ],
+            (Self::Kitsune, BuddyMood::WaitingOnQuestion) => {
+                &["Material gap flagged in Handoff & QA -- lock it down before finalizing."]
+            }
+            (Self::Kitsune, BuddyMood::Delivered) => &[
+                "Deliverable sealed in output/. Check the Citation Support card in Handoff.",
+                "Want sharper recall? Try Quiz Me -- strictly optional, zero streaks.",
+            ],
+            (Self::Kitsune, BuddyMood::NeedsAttention) => {
+                &["Boundary triggered cleanly -- inspect the audit trail in Handoff & QA."]
+            }
+            (Self::Off, _) => &[""],
+        };
+        lines[click_count % lines.len()]
+    }
+}

@@ -179,6 +179,108 @@ pub fn k_to_phd_eval_fixtures() -> Vec<EvalFixture> {
     ]
 }
 
+/// Returns the expanded 20-assignment 2026 benchmark library (`full-20`) spanning
+/// Kindergarten through `PhD` and Professional across 6 languages (`en-US`, `fr-FR`,
+/// `es-ES`, `ja-JP`, `de-DE`, `ko-KR`) and every homework archetype for local GPU model
+/// validation.
+#[must_use]
+pub fn full_20_eval_fixtures() -> Vec<EvalFixture> {
+    let mut fixtures = k_to_phd_eval_fixtures();
+    fixtures.extend([
+        EvalFixture {
+            id: "eval-g1-en-story-addition",
+            label: "Grade 1 (en-US) - Reading Retell, Two-Digit Addition & MCQ Worksheet",
+            level: EducationLevel::Grade(1),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/11-grade1-story-retell-and-addition-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g4-en-book-report",
+            label: "Grade 4 (en-US) - Book Report Theme & Direct Passage Evidence",
+            level: EducationLevel::Grade(4),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/12-grade4-book-report-and-theme-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g6-en-ratios-cells",
+            label: "Grade 6 (en-US) - Ratio Tables, Unit Rates MCQ & Cell Organelles",
+            level: EducationLevel::Grade(6),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/13-grade6-ratios-and-cell-organelles-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g9-en-ap-dbq",
+            label: "Grade 9 (en-US) - AP Human Geography DBQ on Urban Rail & Zoning",
+            level: EducationLevel::Grade(9),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/14-grade9-ap-human-geo-dbq-urbanization-en.md"),
+        },
+        EvalFixture {
+            id: "eval-q2-de-physik-geschichte",
+            label: "Gymnasium Q2 (de-DE) - Energy Conservation MCQ/Derivation & Source Critique",
+            level: EducationLevel::Custom("Gymnasium Q2".into()),
+            language: "de",
+            locale: "de-DE",
+            culture: "DE",
+            prompt: include_str!("../examples/15-gymnasium-q2-physik-geschichte-de.md"),
+        },
+        EvalFixture {
+            id: "eval-g11-en-bio-enzyme-lab",
+            label: "Grade 11 AP Bio (en-US) - Catalase Enzyme Kinetics Lab & Missing-Row Handling",
+            level: EducationLevel::Custom("11th grade AP Biology".into()),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/16-grade11-ap-bio-enzyme-kinetics-lab-en.md"),
+        },
+        EvalFixture {
+            id: "eval-hs2-ko-math-cs",
+            label: "High School Year 2 (ko-KR) - Geometric Series Proof, Big-O MCQ & Python Binary Search",
+            level: EducationLevel::Custom("\u{ace0}\u{b4f1}\u{d559}\u{ad50} 2\u{d559}\u{b144}".into()),
+            language: "ko",
+            locale: "ko-KR",
+            culture: "KR",
+            prompt: include_str!("../examples/17-korean-highschool-math-cs-ko.md"),
+        },
+        EvalFixture {
+            id: "eval-ug-en-econ-policy-brief",
+            label: "Undergraduate (en-US) - Municipal Transit Fare Subsidies Policy Brief",
+            level: EducationLevel::Undergraduate,
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/18-undergrad-economics-policy-brief-en.md"),
+        },
+        EvalFixture {
+            id: "eval-ms-en-ml-ablation",
+            label: "Masters (en-US) - Clinical ML Ablation & Data Leakage Methodological Critique",
+            level: EducationLevel::Masters,
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/19-masters-ml-ablation-reproducibility-en.md"),
+        },
+        EvalFixture {
+            id: "eval-pro-en-security-rfc",
+            label: "Professional (en-US) - Local-First Zero-Trust API Gateway Migration RFC",
+            level: EducationLevel::Professional("staff-engineer".into()),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/20-professional-security-architecture-rfc-en.md"),
+        },
+    ]);
+    fixtures
+}
+
 /// Pairwise verdict after position-debiased AB + BA judging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlindVerdict {

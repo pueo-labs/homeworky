@@ -16,7 +16,9 @@ use crate::checks::{
 };
 use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
-use crate::eval::{default_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite};
+use crate::eval::{
+    default_eval_fixtures, full_20_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite,
+};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::json::JsonValue;
@@ -1867,66 +1869,162 @@ fn run_read_cmd<W: Write, E: Write>(
     }
 }
 
+fn parse_eval_suite(suite: &str) -> Result<Vec<crate::eval::EvalFixture>, String> {
+    match suite {
+        "quick" | "default" => Ok(default_eval_fixtures()),
+        "k-to-phd" => Ok(k_to_phd_eval_fixtures()),
+        "full-20" | "full" => Ok(full_20_eval_fixtures()),
+        other => Err(format!(
+            "unknown --suite '{other}' (expected 'quick', 'k-to-phd', or 'full-20')"
+        )),
+    }
+}
+
+fn print_eval_fixture_list<W: Write>(
+    suite: &str,
+    fixtures: &[crate::eval::EvalFixture],
+    as_json: bool,
+    stdout: &mut W,
+) {
+    if as_json {
+        let items = fixtures
+            .iter()
+            .map(|f| {
+                JsonValue::Object(vec![
+                    ("id".into(), JsonValue::string(f.id)),
+                    ("label".into(), JsonValue::string(f.label)),
+                    ("level".into(), JsonValue::string(f.level.as_canonical())),
+                    ("language".into(), JsonValue::string(f.language)),
+                    ("locale".into(), JsonValue::string(f.locale)),
+                ])
+            })
+            .collect();
+        let doc = JsonValue::Object(vec![
+            ("suite".into(), JsonValue::string(suite)),
+            ("count".into(), JsonValue::u64(fixtures.len() as u64)),
+            ("fixtures".into(), JsonValue::Array(items)),
+        ]);
+        let _ = writeln!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(
+            stdout,
+            "Eval suite '{suite}' ({} fixture(s)):",
+            fixtures.len()
+        );
+        for f in fixtures {
+            let _ = writeln!(
+                stdout,
+                "- {} [{} | {}]: {}",
+                f.id,
+                f.level.as_canonical(),
+                f.locale,
+                f.label
+            );
+        }
+    }
+}
+
+struct EvalCliArgs {
+    local_url: Option<String>,
+    writer_model: Option<String>,
+    judge_model: Option<String>,
+    suite: String,
+    filter: Option<String>,
+    list_only: bool,
+    as_json: bool,
+    report_out: Option<PathBuf>,
+}
+
+fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
+    let mut parsed = EvalCliArgs {
+        local_url: None,
+        writer_model: None,
+        judge_model: None,
+        suite: "quick".to_owned(),
+        filter: None,
+        list_only: false,
+        as_json: false,
+        report_out: None,
+    };
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--json" => {
+                parsed.as_json = true;
+                idx += 1;
+            }
+            "--list" => {
+                parsed.list_only = true;
+                idx += 1;
+            }
+            flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out" | "--suite"
+            | "--filter") => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err(format!("missing value for {flag}"));
+                };
+                match flag {
+                    "--local-url" => parsed.local_url = Some(val.clone()),
+                    "--writer-model" => parsed.writer_model = Some(val.clone()),
+                    "--judge-model" => parsed.judge_model = Some(val.clone()),
+                    "--out" => parsed.report_out = Some(PathBuf::from(val)),
+                    "--filter" => parsed.filter = Some(val.clone()),
+                    _ => parsed.suite.clone_from(val),
+                }
+                idx += 2;
+            }
+            other => return Err(format!("unknown flag '{other}'")),
+        }
+    }
+    Ok(parsed)
+}
+
 fn run_eval_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
-    let mut local_url: Option<String> = None;
-    let mut writer_model: Option<String> = None;
-    let mut judge_model: Option<String> = None;
-    let mut suite = "quick".to_owned();
-    let mut as_json = false;
-    let mut report_out: Option<PathBuf> = None;
-    let mut idx = 0;
-
-    while idx < args.len() {
-        match args[idx].as_str() {
-            "--json" => {
-                as_json = true;
-                idx += 1;
-            }
-            flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out" | "--suite") => {
-                let Some(val) = args.get(idx + 1) else {
-                    let _ = writeln!(stderr, "error: missing value for {flag}");
-                    return 2;
-                };
-                match flag {
-                    "--local-url" => local_url = Some(val.clone()),
-                    "--writer-model" => writer_model = Some(val.clone()),
-                    "--judge-model" => judge_model = Some(val.clone()),
-                    "--out" => report_out = Some(PathBuf::from(val)),
-                    _ => suite.clone_from(val),
-                }
-                idx += 2;
-            }
-            other => {
-                let _ = writeln!(stderr, "error: unknown flag '{other}'");
-                return 2;
-            }
-        }
-    }
-
-    let Some(writer_model) = writer_model else {
-        let _ = writeln!(
-            stderr,
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd] [--local-url <url>] [--json] [--out <report.md>]"
-        );
-        return 2;
-    };
-    let fixtures = match suite.as_str() {
-        "quick" | "default" => default_eval_fixtures(),
-        "k-to-phd" | "full" => k_to_phd_eval_fixtures(),
-        other => {
-            let _ = writeln!(
-                stderr,
-                "error: unknown --suite '{other}' (expected 'quick' or 'k-to-phd')"
-            );
+    let opts = match parse_eval_cli_args(args) {
+        Ok(o) => o,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
             return 2;
         }
     };
-    let judge_model = judge_model.unwrap_or_else(|| writer_model.clone());
+
+    let mut fixtures = match parse_eval_suite(&opts.suite) {
+        Ok(f) => f,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 2;
+        }
+    };
+    if let Some(ref needle) = opts.filter {
+        let q = needle.to_ascii_lowercase();
+        fixtures.retain(|f| {
+            f.id.to_ascii_lowercase().contains(&q)
+                || f.label.to_ascii_lowercase().contains(&q)
+                || f.language.to_ascii_lowercase().contains(&q)
+                || f.locale.to_ascii_lowercase().contains(&q)
+        });
+    }
+    if opts.list_only {
+        print_eval_fixture_list(&opts.suite, &fixtures, opts.as_json, stdout);
+        return 0;
+    }
+
+    let Some(writer_model) = opts.writer_model else {
+        let _ = writeln!(
+            stderr,
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
+        );
+        return 2;
+    };
+    if fixtures.is_empty() {
+        let _ = writeln!(stderr, "error: no fixtures matched filter");
+        return 2;
+    }
+    let judge_model = opts.judge_model.unwrap_or_else(|| writer_model.clone());
     let config = match Config::load_or_default(data_dir) {
         Ok(c) => c,
         Err(err) => {
@@ -1934,7 +2032,7 @@ fn run_eval_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let resolved_url = resolve_local_url(local_url.as_deref(), &config);
+    let resolved_url = resolve_local_url(opts.local_url.as_deref(), &config);
     let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(180)) {
         Ok(a) => a,
         Err(err) => {
@@ -1951,12 +2049,12 @@ fn run_eval_cmd<W: Write, E: Write>(
         (&adapter, &judge_model),
     ) {
         Ok(report) => {
-            let rendered = if as_json {
+            let rendered = if opts.as_json {
                 report.to_json().to_pretty_string()
             } else {
                 report.render_markdown()
             };
-            if let Some(path) = report_out
+            if let Some(path) = opts.report_out
                 && let Err(err) = std::fs::write(&path, &rendered)
             {
                 let _ = writeln!(stderr, "error: failed to write report: {err}");
@@ -2006,7 +2104,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "read" => Some("usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"),
         "eval" => Some(
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd] [--local-url <url>] [--json] [--out <report.md>]",
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
         ),
         "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
         "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),

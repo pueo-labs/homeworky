@@ -42,6 +42,8 @@ pub struct GuiJob {
     pub effective_level_line: String,
     /// Attached per-class context library summary line (`course-bind.json`), if bound.
     pub course_bind_line: String,
+    /// Attached per-class identifier (`course-bind.json`), if bound.
+    pub attached_course_id: Option<String>,
     /// Transparency summary of job-relevant context shared with routes vs kept local.
     pub route_context_summary: String,
     /// Bound education level (`Unspecified` when blank or unbound).
@@ -289,12 +291,18 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
             },
         );
     let (adaptive_status_line, adaptive_decision_lines) = read_adaptive_summary(&layout);
-    let course_bind_line = read_course_bind_summary(&layout).map_or_else(String::new, |cb| {
-        format!(
-            "Class context: {} ({} doc(s), {} remembered job(s))",
-            cb.course_title, cb.attached_docs, cb.history_entries
-        )
-    });
+    let (attached_course_id, course_bind_line) = read_course_bind_summary(&layout).map_or_else(
+        || (None, String::new()),
+        |cb| {
+            (
+                Some(cb.course_id),
+                format!(
+                    "Class context: {} ({} doc(s), {} remembered job(s))",
+                    cb.course_title, cb.attached_docs, cb.history_entries
+                ),
+            )
+        },
+    );
     let open_questions =
         QuestionsFile::read_from_file(&layout.questions_path()).map_or_default(|qf| qf.questions);
     let quiz = reqs
@@ -309,6 +317,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         profile_badge,
         effective_level_line,
         course_bind_line,
+        attached_course_id,
         route_context_summary,
         level,
         completed_stages,
@@ -799,6 +808,86 @@ pub fn save_ui_prefs_to_config(
         );
     }
     config.save(data_dir).map_err(|e| e.to_string())
+}
+
+/// Loads the optional saved [`homeworky::fun::StudyBuddy`] from `<data-dir>/config.json` (default `Off`).
+#[must_use]
+pub fn load_study_buddy_from_config(data_dir: &DataDir) -> homeworky::fun::StudyBuddy {
+    Config::load_or_default(data_dir)
+        .ok()
+        .and_then(|c| c.study_buddy)
+        .map_or(homeworky::fun::StudyBuddy::Off, |raw| {
+            homeworky::fun::StudyBuddy::parse(&raw)
+        })
+}
+
+/// Persists the chosen optional [`homeworky::fun::StudyBuddy`] into `<data-dir>/config.json`.
+///
+/// # Errors
+///
+/// Returns an error string if saving `config.json` fails.
+pub fn save_study_buddy_to_config(
+    data_dir: &DataDir,
+    buddy: homeworky::fun::StudyBuddy,
+) -> Result<(), String> {
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    config.study_buddy = Some(buddy.as_str().to_owned());
+    config.save(data_dir).map_err(|e| e.to_string())
+}
+
+/// Copies or extracts a local document (`.md`, `.txt`, `.pdf`, `.docx`, `.odt`) into a
+/// permanent `<data-dir>/courses/<course-id>/materials/` library with SHA-256 deduplication.
+///
+/// # Errors
+///
+/// Returns an error string if the file is unreadable, unsupported, or cannot be saved.
+pub fn add_document_to_course(
+    data_dir: &DataDir,
+    course_id: &str,
+    path: &Path,
+    role: homeworky::courses::CourseMaterialRole,
+) -> Result<String, String> {
+    let store = CourseStore::new(data_dir);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or_default(str::to_ascii_lowercase);
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("class-doc");
+
+    if matches!(ext.as_str(), "pdf" | "docx" | "odt") {
+        let extracted =
+            extract_document(path, &ExtractOptions::default()).map_err(|e| e.to_string())?;
+        let text = extracted.text.unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(format!(
+                "Could not extract readable text from '{title}' (scanned or empty file)."
+            ));
+        }
+        let temp_path = std::env::temp_dir().join(format!(
+            "homeworky-course-doc-{}-{}.md",
+            std::process::id(),
+            homeworky::retention::now_epoch_secs()
+        ));
+        fs::write(&temp_path, text.as_bytes()).map_err(|e| e.to_string())?;
+        let res = store.add_material_file(course_id, &temp_path, Some(title), role);
+        let _ = fs::remove_file(&temp_path);
+        let mat = res.map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Added '{}' ({}) to class '{course_id}'.",
+            mat.title, mat.id
+        ))
+    } else {
+        let mat = store
+            .add_material_file(course_id, path, Some(title), role)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Added '{}' ({}) to class '{course_id}'.",
+            mat.title, mat.id
+        ))
+    }
 }
 
 /// Toggles retention pin protection on `work/<job-id>/` so 180-day pruning skips it.

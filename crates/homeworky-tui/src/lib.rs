@@ -13,7 +13,8 @@ use std::io;
 use std::time::Duration;
 
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
-use homeworky::fun::{FunTone, render_local_meme_card};
+use homeworky::courses::read_course_bind_summary;
+use homeworky::fun::{FunTone, StudyBuddy, render_local_meme_card};
 use homeworky::passages::read_citation_support_summary;
 use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, ProfileBind};
@@ -175,6 +176,8 @@ pub struct JobSummary {
     pub profile_badge: String,
     /// Detailed effective level, provenance source, and any conflict note.
     pub effective_level_detail: String,
+    /// Attached per-class context summary line, if bound.
+    pub course_bind_line: String,
     /// Summary of job-relevant context shared with routes versus kept local.
     pub route_context_summary: String,
     /// ALCE citation-support summary line (`notes/citation-support.json`).
@@ -216,6 +219,10 @@ pub struct TuiApp {
     pub quiz_index: usize,
     /// Fun tone dial for Quiz Me.
     pub tone: FunTone,
+    /// Optional Study Buddy badge displayed in the footer (`Off` by default).
+    pub study_buddy: StudyBuddy,
+    /// Animation frame tick for subtle ASCII buddy blink in the footer.
+    pub buddy_tick: u64,
     /// Read-only route inventory lines.
     pub route_lines: Vec<String>,
     /// Status banner message.
@@ -239,6 +246,10 @@ impl TuiApp {
             Some("unhinged") => FunTone::Unhinged,
             _ => FunTone::Chill,
         };
+        let study_buddy = config
+            .study_buddy
+            .as_deref()
+            .map_or(StudyBuddy::Off, StudyBuddy::parse);
         let jobs = scan_jobs(data_dir, tone);
         let inv = detect_routes(&SystemProbeEnv, &config, None, Duration::from_millis(400));
         let route_lines = inv
@@ -272,6 +283,8 @@ impl TuiApp {
             reveal_answer: false,
             quiz_index: 0,
             tone,
+            study_buddy,
+            buddy_tick: 0,
             route_lines,
             status_message,
         }
@@ -298,6 +311,7 @@ impl TuiApp {
                 }
                 .into(),
             );
+            config.study_buddy = Some(self.study_buddy.as_str().into());
             let _ = config.save(data_dir);
         }
     }
@@ -324,6 +338,12 @@ impl TuiApp {
         self.jobs.get(self.selected_job)
     }
 
+    fn switch_tab(&mut self, tab: ActiveTab) {
+        self.tab = tab;
+        self.scroll = 0;
+        self.reveal_answer = false;
+    }
+
     /// Handles one logical navigation key. Returns `true` when the user requests quit (`q`).
     pub fn handle_key(&mut self, key: char) -> bool {
         match key {
@@ -332,36 +352,12 @@ impl TuiApp {
                 self.theme = self.theme.next();
                 self.status_message = format!("Theme: {}", self.theme.label());
             }
-            '\t' => {
-                self.tab = self.tab.next();
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
-            '1' => {
-                self.tab = ActiveTab::Dashboard;
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
-            '2' => {
-                self.tab = ActiveTab::Deliverable;
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
-            '3' => {
-                self.tab = ActiveTab::StudyGuide;
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
-            '4' => {
-                self.tab = ActiveTab::QuizMe;
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
-            '5' => {
-                self.tab = ActiveTab::Routes;
-                self.scroll = 0;
-                self.reveal_answer = false;
-            }
+            '\t' => self.switch_tab(self.tab.next()),
+            '1' => self.switch_tab(ActiveTab::Dashboard),
+            '2' => self.switch_tab(ActiveTab::Deliverable),
+            '3' => self.switch_tab(ActiveTab::StudyGuide),
+            '4' => self.switch_tab(ActiveTab::QuizMe),
+            '5' => self.switch_tab(ActiveTab::Routes),
             'j' => {
                 if self.tab == ActiveTab::Dashboard && !self.jobs.is_empty() {
                     self.selected_job = (self.selected_job + 1) % self.jobs.len();
@@ -416,6 +412,18 @@ impl TuiApp {
                     FunTone::Unhinged => FunTone::Plain,
                 };
                 self.status_message = format!("Fun tone: {}", self.tone);
+            }
+            'b' | 'B' => {
+                self.study_buddy = StudyBuddy::from_index((self.study_buddy.index() + 1) % 5);
+                self.status_message = if self.study_buddy == StudyBuddy::Off {
+                    "Study Buddy: Off".into()
+                } else {
+                    format!(
+                        "Study Buddy: {} ({})",
+                        self.study_buddy.display_name(),
+                        self.study_buddy.role_tagline()
+                    )
+                };
             }
             _ => {}
         }
@@ -545,6 +553,10 @@ impl TuiApp {
             },
             |job| {
                 let mut extra = String::new();
+                if !job.course_bind_line.is_empty() {
+                    extra.push('\n');
+                    extra.push_str(&job.course_bind_line);
+                }
                 if !job.citation_support_line.is_empty() {
                     extra.push_str("\nCitation support: ");
                     extra.push_str(&job.citation_support_line);
@@ -737,17 +749,25 @@ impl TuiApp {
         border: Color,
         base: Style,
     ) {
-        let line = Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 " Keys: ",
                 Style::default().fg(accent).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "1-5/Tab views | j/k move | t theme | s guide size | Space reveal | n/p quiz | m tone | r reload | q quit  ",
+                "1-5/Tab views | j/k move | t theme | s guide | Space reveal | n/p quiz | m tone | b buddy | r reload | q quit  ",
                 Style::default().fg(muted),
             ),
-            Span::raw(&self.status_message),
-        ]);
+        ];
+        if self.study_buddy != StudyBuddy::Off {
+            let blink = self.buddy_tick.is_multiple_of(12) && self.buddy_tick > 0;
+            spans.push(Span::styled(
+                format!("[{}]  ", self.study_buddy.tui_badge(blink)),
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ));
+        }
+        spans.push(Span::raw(&self.status_message));
+        let line = Line::from(spans);
         let footer = Paragraph::new(line).style(base).block(
             Block::default()
                 .borders(Borders::ALL)
@@ -837,11 +857,18 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
     let citation_support_line =
         read_citation_support_summary(&layout).map_or_else(String::new, |cs| cs.one_line_summary());
     let adaptive_status_line = tui_adaptive_status_line(&layout);
+    let course_bind_line = read_course_bind_summary(&layout).map_or_else(String::new, |cb| {
+        format!(
+            "Class context: {} ({} doc(s), {} remembered job(s))",
+            cb.course_title, cb.attached_docs, cb.history_entries
+        )
+    });
     Some(JobSummary {
         job_id: id,
         title,
         profile_badge,
         effective_level_detail,
+        course_bind_line,
         route_context_summary,
         citation_support_line,
         adaptive_status_line,
@@ -962,6 +989,7 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
 
     let mut app = TuiApp::load(data_dir);
     loop {
+        app.buddy_tick = app.buddy_tick.wrapping_add(1);
         terminal.draw(|f| app.render(f))?;
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
@@ -980,7 +1008,7 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
                 }
                 KeyCode::Char(c) => {
                     let should_quit = app.handle_key(c);
-                    if matches!(c, 't' | 'T' | 'm') {
+                    if matches!(c, 't' | 'T' | 'm' | 'b' | 'B') {
                         app.save_prefs(data_dir);
                     }
                     should_quit

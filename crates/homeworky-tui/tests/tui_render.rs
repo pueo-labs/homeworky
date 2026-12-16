@@ -142,11 +142,23 @@ fn tui_persists_theme_and_tone_and_handles_navigation_keys() {
     let mut app = TuiApp::load(&data);
     assert!(!app.handle_key('t'));
     assert!(!app.handle_key('m'));
+    assert!(!app.handle_key('b'));
+    assert_eq!(app.study_buddy, homeworky::fun::StudyBuddy::Pip);
     app.save_prefs(&data);
 
     let reloaded = TuiApp::load(&data);
     assert_eq!(reloaded.theme, app.theme);
     assert_eq!(reloaded.tone, app.tone);
+    assert_eq!(reloaded.study_buddy, homeworky::fun::StudyBuddy::Pip);
+
+    let backend = TestBackend::new(140, 30);
+    let mut terminal = Terminal::new(backend).expect("test backend");
+    terminal.draw(|f| reloaded.render(f)).expect("draw buddy");
+    let rendered = format!("{:?}", terminal.backend().buffer());
+    assert!(
+        rendered.contains("{o,o} Pip"),
+        "expected Study Buddy badge in TUI footer"
+    );
 
     for nav in ['1', '2', '3', '4', '5', '\t', 'j', 'k'] {
         assert!(!app.handle_key(nav));

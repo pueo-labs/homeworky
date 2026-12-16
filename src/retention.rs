@@ -49,10 +49,12 @@ pub struct Config {
     pub paid_cap_per_run_cents: Option<u64>,
     /// User-set spend cap per week for metered routes, in US cents.
     pub paid_cap_per_week_cents: Option<u64>,
-    /// Optional saved UI theme (`light`, `dark`, `green`, `amber`).
+    /// Optional saved UI theme (`system`, `light`, `dark`, `green`, `amber`).
     pub ui_theme: Option<String>,
     /// Optional saved Quiz Me fun tone (`plain`, `chill`, `hype`, `unhinged`).
     pub fun_tone: Option<String>,
+    /// Optional animated helper character (`off`, `pip`, `byte`, `nibble`, `kitsune`).
+    pub study_buddy: Option<String>,
 }
 
 impl Default for Config {
@@ -67,6 +69,7 @@ impl Default for Config {
             paid_cap_per_week_cents: None,
             ui_theme: None,
             fun_tone: None,
+            study_buddy: None,
         }
     }
 }
@@ -98,6 +101,10 @@ impl Config {
             .fun_tone
             .as_deref()
             .map_or(JsonValue::Null, JsonValue::string);
+        let study_buddy = self
+            .study_buddy
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("retention_days".into(), JsonValue::u64(self.retention_days)),
@@ -111,6 +118,7 @@ impl Config {
             ("paid_cap_per_week_cents".into(), week_cap),
             ("ui_theme".into(), ui_theme),
             ("fun_tone".into(), fun_tone),
+            ("study_buddy".into(), study_buddy),
             (
                 "never_auto_delete".into(),
                 JsonValue::Array(
@@ -184,6 +192,11 @@ impl Config {
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
             Some(_) => return Err(RetentionError::InvalidMetadata("invalid fun_tone")),
         };
+        let study_buddy = match val.get("study_buddy") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid study_buddy")),
+        };
         Ok(Self {
             schema_version: version,
             retention_days,
@@ -194,6 +207,7 @@ impl Config {
             paid_cap_per_week_cents,
             ui_theme,
             fun_tone,
+            study_buddy,
         })
     }
 

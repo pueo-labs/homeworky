@@ -261,17 +261,25 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
 }
 
 async fn verify_start_and_answer_parity(server: &HomeworkyMcpServer, data: &DataDir) {
+    let course_store = homeworky::courses::CourseStore::new(data);
+    let mut civics = homeworky::courses::CourseContext::new("civics-10", "Civics 10");
+    civics.term = Some("Fall 2026".into());
+    course_store.save(&civics).expect("save civics course");
+
     let started = server
         .start(Parameters(StartParams {
             job_id: "rainwater-mcp".into(),
             profile_id: "student1".into(),
             prompt_text: "Title: Urban Rainwater Harvesting\n1. Explain how cisterns reduce runoff.\n2. Address installation cost trade-offs.\n".into(),
             explicit_date: Some("2026-12-07".into()),
+            course_id: Some("civics-10".into()),
+            level_override: None,
             overwrite: false,
         }))
         .await
         .expect("start")
         .0;
+    assert_eq!(started.attached_course.as_deref(), Some("civics-10"));
     assert!(!started.open_questions.is_empty());
     assert!(started.open_questions.iter().all(|q| !q.secret));
     let schema = started
@@ -290,11 +298,30 @@ async fn verify_start_and_answer_parity(server: &HomeworkyMcpServer, data: &Data
                 profile_id: "student1".into(),
                 prompt_text: "Overwrite attempt".into(),
                 explicit_date: None,
+                course_id: None,
+                level_override: None,
                 overwrite: false,
             }))
             .await
             .is_err()
     );
+
+    // Bounded-grant check: attaching an unknown course_id must fail without creating a course.
+    assert!(
+        server
+            .start(Parameters(StartParams {
+                job_id: "unknown-course-job".into(),
+                profile_id: "student1".into(),
+                prompt_text: "Write a 200 word note.".into(),
+                explicit_date: None,
+                course_id: Some("does-not-exist".into()),
+                level_override: Some("undergrad".into()),
+                overwrite: false,
+            }))
+            .await
+            .is_err()
+    );
+    assert!(course_store.load("does-not-exist").is_err());
 
     let q1 = started.open_questions[0].id.clone();
     let ans = server
@@ -353,6 +380,7 @@ async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_i
         st.effective_level_source.as_deref(),
         Some("profile default")
     );
+    assert_eq!(st.attached_course.as_deref(), Some("civics-10 (Civics 10)"));
     assert!(st.citation_support.is_some());
     assert_eq!(st.quick_lessons_lint_issues, Some(0));
 
