@@ -846,57 +846,100 @@ fn parse_count(raw: &str) -> Option<u64> {
     if value == 0 { None } else { Some(value) }
 }
 
-/// Extracts an explicitly labeled due date line if present.
+/// Extracts an explicitly labeled due date line if present (English, French, Spanish, Japanese).
 #[must_use]
 pub fn extract_due_date(text: &str) -> Option<String> {
+    const PREFIXES: &[&str] = &[
+        "due date:",
+        "due:",
+        "submit by:",
+        "deadline:",
+        "date limite:",
+        "a rendre le:",
+        "fecha limite:",
+        "entrega:",
+        "提出期限:",
+        "提出期限：",
+        "締切:",
+        "締切：",
+    ];
     for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        for prefix in ["due date:", "due:", "submit by:", "deadline:"] {
-            if let Some(rest) = lower.strip_prefix(prefix) {
-                let offset = trimmed.len() - rest.len();
-                let value = trimmed[offset..].trim();
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
-            }
+        if let Some(value) = strip_multilingual_label_prefix(line, PREFIXES)
+            && !is_blank_placeholder(&value)
+        {
+            return Some(value);
         }
     }
     None
 }
 
-/// Extracts explicitly labeled course and unit lines if present.
+/// Extracts explicitly labeled course and unit lines if present (English, French, Spanish, Japanese).
 #[must_use]
 pub fn extract_course_and_unit(text: &str) -> (Option<String>, Option<String>) {
+    const COURSE_PREFIXES: &[&str] = &[
+        "course:",
+        "class:",
+        "subject:",
+        "cours:",
+        "matiere:",
+        "curso:",
+        "asignatura:",
+        "科目:",
+        "科目：",
+        "授業:",
+        "授業：",
+    ];
+    const UNIT_PREFIXES: &[&str] = &[
+        "unit:",
+        "module:",
+        "chapter:",
+        "topic:",
+        "chapitre:",
+        "theme:",
+        "tema:",
+        "unidad:",
+        "単元:",
+        "単元：",
+    ];
     let mut course = None;
     let mut unit = None;
     for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if course.is_none() {
-            for prefix in ["course:", "class:", "subject:"] {
-                if let Some(rest) = lower.strip_prefix(prefix) {
-                    let offset = trimmed.len() - rest.len();
-                    let val = trimmed[offset..].trim();
-                    if !val.is_empty() && !is_blank_placeholder(val) {
-                        course = Some(val.to_owned());
-                    }
-                }
-            }
+        if course.is_none()
+            && let Some(val) = strip_multilingual_label_prefix(line, COURSE_PREFIXES)
+            && !is_blank_placeholder(&val)
+        {
+            course = Some(val);
         }
-        if unit.is_none() {
-            for prefix in ["unit:", "module:", "chapter:", "topic:"] {
-                if let Some(rest) = lower.strip_prefix(prefix) {
-                    let offset = trimmed.len() - rest.len();
-                    let val = trimmed[offset..].trim();
-                    if !val.is_empty() && !is_blank_placeholder(val) {
-                        unit = Some(val.to_owned());
-                    }
-                }
-            }
+        if unit.is_none()
+            && let Some(val) = strip_multilingual_label_prefix(line, UNIT_PREFIXES)
+            && !is_blank_placeholder(&val)
+        {
+            unit = Some(val);
         }
     }
     (course, unit)
+}
+
+fn strip_multilingual_label_prefix(line: &str, prefixes: &[&str]) -> Option<String> {
+    let trimmed = line.trim();
+    if let Some((head, tail)) = trimmed
+        .split_once(':')
+        .or_else(|| trimmed.split_once('\u{FF1A}'))
+    {
+        let head_folded = format!("{}:", fold_latin_diacritics(head.trim()));
+        let head_exact = format!("{}:", head.trim());
+        let head_fw = format!("{}\u{FF1A}", head.trim());
+        if prefixes
+            .iter()
+            .any(|p| *p == head_folded || *p == head_exact || *p == head_fw)
+        {
+            let val = tail.trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn is_blank_placeholder(val: &str) -> bool {
@@ -905,25 +948,30 @@ fn is_blank_placeholder(val: &str) -> bool {
 
 /// Extracts an explicitly stated grade or education level from the assignment text, if any.
 ///
-/// Explicit prefixed headers (`Level:`, `Grade:`, `Grade Level:`, `Expected Level:`) preserve
+/// Explicit prefixed headers (`Level:`, `Grade:`, `Grade Level:`, `Expected Level:`,
+/// French `Niveau:`, Spanish `Nivel:`, Japanese `学年:`/`レベル:`) preserve
 /// the assignment's exact wording via [`EducationLevel::parse`] unless left blank.
 #[must_use]
 pub fn extract_expected_level(text: &str) -> Option<EducationLevel> {
+    const LEVEL_PREFIXES: &[&str] = &[
+        "level:",
+        "grade:",
+        "grade level:",
+        "expected level:",
+        "niveau:",
+        "nivel:",
+        "学年:",
+        "学年：",
+        "レベル:",
+        "レベル：",
+    ];
     for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        for prefix in ["level:", "grade:", "grade level:", "expected level:"] {
-            if let Some(rest) = lower.strip_prefix(prefix) {
-                let offset = trimmed.len() - rest.len();
-                let val = trimmed[offset..].trim();
-                if !val.is_empty()
-                    && !is_blank_placeholder(val)
-                    && let Ok(lvl) = EducationLevel::parse(val)
-                    && !lvl.is_unspecified()
-                {
-                    return Some(lvl);
-                }
-            }
+        if let Some(val) = strip_multilingual_label_prefix(line, LEVEL_PREFIXES)
+            && !is_blank_placeholder(&val)
+            && let Ok(lvl) = EducationLevel::parse(&val)
+            && !lvl.is_unspecified()
+        {
+            return Some(lvl);
         }
     }
 

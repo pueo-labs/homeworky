@@ -667,12 +667,18 @@ pub fn format_passage_context(passages: &[PassageRef]) -> String {
     }
     let mut out = String::new();
     for p in passages {
+        let tier = if p.kind.is_independent_evidence() {
+            "primary"
+        } else {
+            "model-note; cite primary sources first"
+        };
         let _ = writeln!(
             out,
-            "- [{}] {} ({}, {}, version {}, {}): {}",
+            "- [{}] {} ({}, {}, {}, version {}, {}): {}",
             p.source_id,
             p.title,
             p.kind.as_str(),
+            tier,
             p.url_or_citation,
             p.artifact_version,
             p.locator,

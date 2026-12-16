@@ -55,18 +55,38 @@ impl WorkGenre {
             || combined.contains("chapter") && combined.contains("theme")
         {
             Self::BookReport
+        } else if combined.contains("literature review") || combined.contains("research paper") {
+            Self::ResearchPaper
+        } else if combined.contains("lab report")
+            || combined.contains("hypothesis")
+            || (combined.contains("density") && combined.contains("g/cm"))
+        {
+            Self::LabReport
         } else if reqs.output_mode == Some(OutputMode::Fill)
             || combined.contains("solve for")
             || combined.contains("equation")
             || combined.contains("algebra")
             || combined.contains("math")
             || combined.contains("worksheet")
+            || combined.contains("recurrence")
+            || combined.contains("récurrence")
+            || combined.contains("derivee")
+            || combined.contains("dérivée")
+            || combined.contains("bolzano")
+            || combined.contains("ecuacion")
+            || combined.contains("ecuación")
+            || combined.contains("teorema")
+            || combined.contains("prove ")
+            || combined.contains("induction")
+            || combined.contains("algorithm")
+            || combined.contains("python")
+            || combined.contains("数学")
+            || combined.contains("証明")
+            || combined.contains("帰納法")
+            || combined.contains("計算量")
+            || combined.contains("選択問題")
         {
             Self::MathSet
-        } else if combined.contains("lab report") || combined.contains("hypothesis") {
-            Self::LabReport
-        } else if combined.contains("literature review") || combined.contains("research paper") {
-            Self::ResearchPaper
         } else if combined.contains("white paper")
             || combined.contains("policy brief")
             || combined.contains("proposal")
@@ -543,6 +563,26 @@ fn build_lesson_one(
             "Optional self-explain: In one sentence, why does your chosen passage show the theme instead of just plot?".into(),
             "Because it reveals the character's turning point and connects that moment to the central idea of the book.".into(),
         ),
+        WorkGenre::LabReport => (
+            "Carry explicit units and significant figures through every lab calculation".into(),
+            format!("In '{}', every calculated measurement pairs its numerical result with units and rubric-required precision.", reqs.title),
+            format!("Rubric item {criterion_id} checks whether measured data, rounded outputs, and lab-guide explanations agree [{source_id}]."),
+            default_slip.unwrap_or_else(|| "Rounding intermediate steps too early or omitting units on final values.".into()),
+            "Worked calculation: For d = m / V, read as: density equals mass divided by volume, 12.60 g / 4.20 cm^3 gives 3.00 g/cm^3 (3 significant figures).".into(),
+            format!("Worked lab step (fresh numbers): Compute d = 18.4 g / 2.3 cm^3, read as: eighteen point four grams divided by two point three cubic centimeters, giving 8.0 g/cm^3, then tie the physical explanation in {section} directly to [{source_id}]."),
+            "Optional near-transfer check: If mass = 9.0 g and volume = 3.0 cm^3, read as: nine point zero grams divided by three point zero cubic centimeters, what is the density to 2 significant figures with units?".into(),
+            "3.0 g/cm^3 (keeping 2 significant figures and explicit units).".into(),
+        ),
+        WorkGenre::ResearchPaper => (
+            "Synthesize sources thematically and evaluate methodological validity".into(),
+            format!("A strong synthesis in '{}' compares competing methods and boundary conditions across studies rather than summarizing one paper per paragraph.", reqs.title),
+            format!("Rubric item {criterion_id} tests whether claims stay anchored to [{source_id}] while exposing conflicting experimental assumptions."),
+            default_slip.unwrap_or_else(|| "Listing prior studies chronologically without reconciling why their measurements disagree.".into()),
+            format!("Synthesis move: Group two conflicting measurements from [{source_id}] under one mechanism, then name the experimental variable separating them."),
+            format!("Synthesis walk-through: In {section}, contrast dry vs. realistic test conditions cited from [{source_id}], name the validity threat, and formulate one falsifiable follow-up hypothesis."),
+            "Optional self-explain: Which methodological difference explains the largest discrepancy across your cited studies?".into(),
+            format!("Comparing test conditions and controls cited in [{source_id}] separates laboratory upper bounds from realistic operating performance in {section}."),
+        ),
         _ => (
             "Anchor every claim to the prompt's core question and evidence".into(),
             format!("Your draft for '{}' works when each paragraph states a clear claim and backs it with cited evidence.", reqs.title),
@@ -581,6 +621,33 @@ fn build_lesson_two(
                 ),
             )
         }
+        WorkGenre::LabReport => (
+            "Tie physical explanations back to the lab guide and measured table".into(),
+            "Your explanation earns full weight when it links observed numbers to the physical mechanism named in the course reading.".into(),
+            "Separating raw measurements from physical reasoning prevents circular claims.".into(),
+            "Restating the calculated number without explaining the underlying physical cause.".into(),
+            format!(
+                "Two-line link: Quote the measured value from your table. Follow with the physical property cited in [{source_id}]."
+            ),
+            format!(
+                "In {section}, state both calculated values with units, then cite [{source_id}] directly to explain why the two samples differ."
+            ),
+        ),
+        WorkGenre::ResearchPaper => (
+            "State empirical limits and testable research gaps explicitly".into(),
+            format!(
+                "Naming unresolved empirical bounds makes '{}' rigorous and credible.",
+                reqs.title
+            ),
+            "Distinguishing established evidence from open questions prevents overclaiming.".into(),
+            "Treating a single-condition result as universal without noting scope limits.".into(),
+            format!(
+                "Two-line move: State the strongest validity threat in one line. Propose a measurable control or experiment grounded in [{source_id}] in the next."
+            ),
+            format!(
+                "In {section}, pair every methodological critique with one concrete experimental parameter grounded in [{source_id}]."
+            ),
+        ),
         _ => (
             "Engage the strongest counterargument or limit clearly".into(),
             format!(

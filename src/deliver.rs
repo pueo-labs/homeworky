@@ -1150,6 +1150,13 @@ where
     ) {
         return Err(handle_stage_error(layout, map_source_error(err)));
     }
+    // A+ Student study-first habit: deterministically distill `research/concept-notes.md`
+    // from stored sources before outlining or drafting (zero extra model calls).
+    if let Ok(sources) = read_source_records(&layout.sources_path())
+        && !sources.is_empty()
+    {
+        let _ = crate::student_workflow::build_concept_notes_from_sources(layout, reqs, &sources);
+    }
 
     progress(StageProgress {
         stage_number: 3,

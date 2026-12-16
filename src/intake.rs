@@ -692,11 +692,10 @@ fn resolve_authoritative_rubric(
         }
     }
 
-    if distinct.len() == 1 {
-        let (labels, criteria) = distinct.into_iter().next().expect("single rubric");
+    if let [(labels, criteria)] = distinct.as_slice() {
         let source_label = labels.join(", ");
-        let slot = build_rubric_slot(open_gaps, &criteria, Some(&source_label));
-        return (criteria, Some(source_label), slot);
+        let slot = build_rubric_slot(open_gaps, criteria, Some(&source_label));
+        return (criteria.clone(), Some(source_label), slot);
     }
 
     let choices: Vec<String> = distinct
@@ -1384,10 +1383,10 @@ fn build_length_slot(
             desc,
             Some("Quoted from explicit length specification.".into()),
         )
-    } else if output_mode == Some(OutputMode::Fill) && task_count > 0 {
+    } else if matches!(output_mode, Some(OutputMode::Fill | OutputMode::Both)) && task_count > 0 {
         BriefSlot::inferred(
-            format!("{task_count} worksheet items/questions to fill"),
-            Some("Worksheet fill length follows the number of items.".into()),
+            format!("{task_count} numbered worksheet/problem items to complete"),
+            Some("Length follows the exact numbered items rather than an essay word quota.".into()),
         )
     } else {
         push_gap(
