@@ -11,6 +11,9 @@ $ErrorActionPreference = "Stop"
 
 $Repo = "pueo-labs/homeworky"
 $Version = if ($env:HOMEWORKY_VERSION) { $env:HOMEWORKY_VERSION } else { "latest" }
+if ($Version -ne "latest" -and $Version -notmatch '^v[0-9A-Za-z._+-]+$') {
+    throw "HOMEWORKY_VERSION must be latest or a release tag like v0.2.0"
+}
 $InstallDir = if ($env:HOMEWORKY_INSTALL_DIR) {
     $env:HOMEWORKY_INSTALL_DIR
 } else {

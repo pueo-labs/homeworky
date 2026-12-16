@@ -857,12 +857,8 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
     let citation_support_line =
         read_citation_support_summary(&layout).map_or_else(String::new, |cs| cs.one_line_summary());
     let adaptive_status_line = tui_adaptive_status_line(&layout);
-    let course_bind_line = read_course_bind_summary(&layout).map_or_else(String::new, |cb| {
-        format!(
-            "Class context: {} ({} doc(s), {} remembered job(s))",
-            cb.course_title, cb.attached_docs, cb.history_entries
-        )
-    });
+    let course_bind_line =
+        read_course_bind_summary(&layout).map_or_else(String::new, |cb| cb.status_line());
     Some(JobSummary {
         job_id: id,
         title,

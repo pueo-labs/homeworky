@@ -291,21 +291,6 @@ fn apply_profile_set_flag(
                 "--location" => {
                     let clean = val.trim();
                     profile.location = (!clean.is_empty()).then(|| clean.to_owned());
-                    if !clean.is_empty()
-                        && profile.locale.trim().is_empty()
-                        && profile.culture.trim().is_empty()
-                    {
-                        let (loc, cult) = crate::profile::infer_locale_and_culture_from_location(
-                            clean,
-                            &profile.language,
-                        );
-                        if !loc.is_empty() {
-                            profile.locale = loc;
-                        }
-                        if !cult.is_empty() {
-                            profile.culture = cult;
-                        }
-                    }
                 }
                 "--locale" => val.clone_into(&mut profile.locale),
                 "--culture" => val.clone_into(&mut profile.culture),
@@ -407,6 +392,23 @@ fn run_profile_set<W: Write, E: Write>(
             return 2;
         }
         idx += 2;
+    }
+
+    // Infer only after every flag is applied, so `--location` before `--language`
+    // still uses the named language. An explicit locale or culture, or a locale
+    // already stored on the profile, is left unchanged.
+    if profile.locale.trim().is_empty()
+        && profile.culture.trim().is_empty()
+        && let Some(loc) = profile.location.as_deref()
+    {
+        let (inferred_locale, inferred_culture) =
+            crate::profile::infer_locale_and_culture_from_location(loc, &profile.language);
+        if !inferred_locale.is_empty() {
+            profile.locale = inferred_locale;
+        }
+        if !inferred_culture.is_empty() {
+            profile.culture = inferred_culture;
+        }
     }
 
     if !name_set {
@@ -2958,6 +2960,12 @@ fn run_course_create<W: Write, E: Write>(
                     let _ = writeln!(stderr, "error: missing value for {flag}");
                     return 2;
                 };
+                if flag != "--level"
+                    && let Err(msg) = check_no_control_chars(flag, val)
+                {
+                    let _ = writeln!(stderr, "error: {msg}");
+                    return 2;
+                }
                 match flag {
                     "--title" => {
                         course.title.clone_from(val);

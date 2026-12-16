@@ -76,8 +76,8 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 ## Quick Start (CLI)
 
 ```console
-homeworky profile set me --name "Alex Rivera" --level "10th grade honors" --locale en-US --style-guide APA
-homeworky course create chem-201 --title "Chemistry 201" --instructor "Dr. Patel" --term "Fall 2026"
+homeworky profile set me --name "Alex Rivera" --level "10th grade honors" --language English --location "Houston, TX, USA" --style-guide APA
+homeworky course create chem-201 --title "Chemistry 201" --instructor "Dr. Patel" --year 2026-2027 --term "Fall 2026"
 homeworky course add-doc chem-201 --file lab-guide.md --role textbook --title "Lab Guide"
 homeworky intake --job lab-1 --profile me --course chem-201 --file examples/05-grade10-density-lab-and-mcq-en.md
 homeworky plan --job lab-1 --write
@@ -105,7 +105,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Why homeworky & origin story | [docs/why.md](docs/why.md), [docs/origin.md](docs/origin.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
-| Roadmap (Waves 0 through 29 + future waves) | [ROADMAP.md](ROADMAP.md) |
+| Roadmap (Waves 0 through 30 + future waves) | [ROADMAP.md](ROADMAP.md) |
 | Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |
 | Release changelog & contributor rules | [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md) |

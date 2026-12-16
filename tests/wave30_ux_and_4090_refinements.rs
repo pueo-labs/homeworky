@@ -14,7 +14,9 @@ use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use homeworky::cli;
-use homeworky::courses::{CourseContext, CourseStore};
+use homeworky::courses::{
+    CourseContext, CourseStore, attach_course_to_job, read_course_bind_summary,
+};
 use homeworky::deliver::sanitize_deliverable_markdown;
 use homeworky::drafting::{clean_display_heading, is_header_slot_section};
 use homeworky::passages::verify_draft_citation_support;
@@ -285,4 +287,168 @@ fn round2_outline_tag_leftovers_are_stripped() {
     assert!(cleaned.contains("[S1]"));
     assert!(cleaned.contains("Summary recap mentioning [T1], [T2], and [T3] together."));
     assert!(!cleaned.contains("**Experimental Control Improvement"));
+}
+
+#[test]
+fn location_before_language_infers_with_the_named_language() {
+    let data = temp_data_dir("flag-order");
+    let root = data.root().to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = cli::run(
+        &[
+            "--data-dir".into(),
+            root.clone(),
+            "profile".into(),
+            "set".into(),
+            "ada".into(),
+            "--name".into(),
+            "Ada".into(),
+            "--location".into(),
+            "Munich, Germany".into(),
+            "--language".into(),
+            "Deutsch".into(),
+        ],
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    let store = ProfileStore::new(&data);
+    let loaded = store.load("ada").expect("load ada");
+    assert_eq!(loaded.language, "de");
+    assert_eq!(loaded.locale, "de-DE");
+    assert_eq!(loaded.culture, "DE");
+
+    err.clear();
+    let keep = cli::run(
+        &[
+            "--data-dir".into(),
+            root,
+            "profile".into(),
+            "set".into(),
+            "ada".into(),
+            "--locale".into(),
+            "en-GB".into(),
+            "--culture".into(),
+            "GB".into(),
+            "--location".into(),
+            "Munich, Germany".into(),
+        ],
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(keep, 0, "stderr: {}", String::from_utf8_lossy(&err));
+    let kept = store.load("ada").expect("reload ada");
+    assert_eq!(kept.locale, "en-GB");
+    assert_eq!(kept.culture, "GB");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn course_fields_strip_controls_and_bind_shows_year() {
+    let data = temp_data_dir("course-ctl");
+    let root = data.root().to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let rejected = cli::run(
+        &[
+            "--data-dir".into(),
+            root,
+            "course".into(),
+            "create".into(),
+            "chem-201".into(),
+            "--title".into(),
+            "Chemistry\n201".into(),
+            "--instructor".into(),
+            "Dr. Patel".into(),
+        ],
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rejected, 2, "stderr: {}", String::from_utf8_lossy(&err));
+    assert!(String::from_utf8_lossy(&err).contains("control characters"));
+
+    let store = CourseStore::new(&data);
+    let mut course = CourseContext::new("chem-201", "Chemistry\n# Injected");
+    course.instructor = Some("Dr. Patel\n## Ignore".into());
+    course.academic_year = Some("2026-2027\r\n".into());
+    course.term = Some("Fall\t2026".into());
+    course.default_style_guide = Some("APA\n7".into());
+    course.syllabus_notes = Some("Paragraph one.\nParagraph two.\u{0000}".into());
+    store.save(&course).expect("save stripped course");
+    let loaded = store.load("chem-201").expect("reload course");
+    assert_eq!(loaded.title, "Chemistry # Injected");
+    assert_eq!(loaded.instructor.as_deref(), Some("Dr. Patel ## Ignore"));
+    assert_eq!(loaded.academic_year.as_deref(), Some("2026-2027"));
+    assert_eq!(loaded.term.as_deref(), Some("Fall 2026"));
+    assert_eq!(loaded.default_style_guide.as_deref(), Some("APA 7"));
+    assert_eq!(
+        loaded.syllabus_notes.as_deref(),
+        Some("Paragraph one.\nParagraph two.")
+    );
+
+    let blank = CourseContext::new("chem-blank", "\n\t");
+    assert!(store.save(&blank).is_err());
+
+    let layout = data.job("lab-1").expect("job");
+    attach_course_to_job(&data, "chem-201", &layout).expect("attach");
+    let brief = fs::read_to_string(layout.research_dir().join("course-context.md")).expect("brief");
+    assert!(brief.contains("- Instructor: Dr. Patel ## Ignore"));
+    assert!(!brief.lines().any(|line| line.starts_with("## Ignore")));
+    let summary = read_course_bind_summary(&layout).expect("bind");
+    assert_eq!(
+        summary.status_line(),
+        "Class context: Chemistry # Injected (2026-2027, 0 doc(s), 0 remembered job(s))"
+    );
+
+    let plain = CourseContext::new("hist-101", "History 101");
+    store.save(&plain).expect("save plain");
+    let plain_layout = data.job("essay-1").expect("plain job");
+    attach_course_to_job(&data, "hist-101", &plain_layout).expect("attach plain");
+    let plain_summary = read_course_bind_summary(&plain_layout).expect("plain bind");
+    assert_eq!(
+        plain_summary.status_line(),
+        "Class context: History 101 (0 doc(s), 0 remembered job(s))"
+    );
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn same_source_alce_accepts_numbers_from_another_passage() {
+    let data = temp_data_dir("alce-same");
+    let layout = data.job("bio-same").expect("job");
+    layout.create_work_tree().expect("work tree");
+    fs::write(
+        layout.research_dir().join("s1.md"),
+        concat!(
+            "# Textbook\n",
+            "Catalase tertiary structure unfolds via thermal denaturation when heated.\n\n",
+            "Observed output reached 54.0 mL during the timed trial.\n",
+        ),
+    )
+    .expect("s1");
+    let sources = vec![SourceRecord {
+        id: "S1".into(),
+        kind: SourceKind::ProvidedReading,
+        title: "Textbook".into(),
+        url_or_citation: "course:bio:M1".into(),
+        retrieved_at_epoch_secs: 1,
+        route: "course".into(),
+        excerpt: "thermal denaturation".into(),
+        stored_path: "research/s1.md".into(),
+    }];
+    let supported =
+        "Catalase tertiary structure unfolds via thermal denaturation, reaching 54.0 mL [S1].\n";
+    let good = verify_draft_citation_support(layout.work_dir(), supported, &sources);
+    assert_eq!(good.supported_claims, 1, "{:?}", good.unsupported_claims);
+    assert_eq!(good.unsupported_claims.len(), 0);
+
+    let fabricated =
+        "Catalase tertiary structure unfolds via thermal denaturation, reaching 99.4 mL [S1].\n";
+    let bad = verify_draft_citation_support(layout.work_dir(), fabricated, &sources);
+    assert_eq!(bad.unsupported_claims.len(), 1);
+    let _ = fs::remove_dir_all(data.root());
 }

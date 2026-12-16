@@ -1102,8 +1102,9 @@ fn evaluate_claim_against_sources(
     let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
         && !contains_exception_or_negation_cue(&claim_lower);
 
-    // When a sentence synthesizes multiple cited sources (e.g. `[S1][S2]`), numeric figures
-    // may come from one cited source while the mechanism/concept comes from another.
+    // A number may sit in a different paragraph of the same cited source. When a sentence
+    // cites more than one source (for example `[S1][S2]`), it may also come from another
+    // cited source while the mechanism comes from this one. Uncited sources never count.
     let mut union_cited_nums: HashSet<String> = HashSet::new();
     if cited_ids.len() > 1 && !claim_numbers.is_empty() {
         for cid in cited_ids {
@@ -1147,18 +1148,19 @@ fn evaluate_claim_against_sources(
             continue;
         }
         if !claim_numbers.is_empty() {
-            let p_nums = extract_numeric_tokens(&best_p.text);
-            let found_in_best = claim_numbers.intersection(&p_nums).next().is_some();
+            let mut source_nums = HashSet::new();
+            for passage in passages {
+                source_nums.extend(extract_numeric_tokens(&passage.text));
+            }
+            let found_in_source = claim_numbers.intersection(&source_nums).next().is_some();
             let found_in_union = cited_ids.len() > 1
                 && claim_numbers
                     .intersection(&union_cited_nums)
                     .next()
                     .is_some();
-            if !found_in_best && !found_in_union {
-                best_reason = format!(
-                    "Cited [{cid}] passage '{}' does not contain numeric figures stated in claim.",
-                    best_p.locator()
-                );
+            if !found_in_source && !found_in_union {
+                best_reason =
+                    format!("Cited [{cid}] does not contain numeric figures stated in claim.");
                 continue;
             }
         }

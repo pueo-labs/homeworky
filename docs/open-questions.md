@@ -63,7 +63,7 @@ devvy has quota and route policy work in design (issue #42 and related). Recomme
 
 ## 15. Packaging surfaces and build order (resolved)
 
-Resolved across Waves 1 through 15: CLI (`homeworky`), portable Agent Skill (`skills/homeworky/SKILL.md`), Agent Plugins 1.0 (`homeworky-plugin/`), MCP `2026-07-28` server (`crates/homeworky-mcp` on `rmcp 3.12.1`), native TUI (`crates/homeworky-tui`), native desktop GUI (`crates/homeworky-gui` on Slint 1.19.1), pure-Rust document engine (`crates/homeworky-docs`), and isolated TLS metered route crate (`crates/homeworky-routes`) all share the single zero-dependency core engine. See [cli-and-surfaces.md](cli-and-surfaces.md).
+Resolved across Waves 1 through 15: CLI (`homeworky`), portable Agent Skill (`skills/homeworky/SKILL.md`), Agent Plugins 1.0 (`homeworky-plugin/`), MCP `2026-07-28` server (`crates/homeworky-mcp` on `rmcp 3.15.0`), native TUI (`crates/homeworky-tui`), native desktop GUI (`crates/homeworky-gui` on Slint 1.19.1), pure-Rust document engine (`crates/homeworky-docs`), and isolated TLS metered route crate (`crates/homeworky-routes`) all share the single zero-dependency core engine. See [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## 16. CI toolchain install (resolved)
 

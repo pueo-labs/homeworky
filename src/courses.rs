@@ -38,6 +38,67 @@ use crate::sources::{
 /// Current schema version for `<data-dir>/courses/<course-id>/course.json`.
 pub const COURSE_SCHEMA_VERSION: u64 = 1;
 
+const MAX_COURSE_TITLE_CHARS: usize = 200;
+const MAX_COURSE_INSTRUCTOR_CHARS: usize = 200;
+const MAX_COURSE_YEAR_CHARS: usize = 40;
+const MAX_COURSE_TERM_CHARS: usize = 80;
+const MAX_COURSE_STYLE_CHARS: usize = 80;
+const MAX_COURSE_NOTES_CHARS: usize = 4_000;
+const MAX_COURSE_MATERIAL_TITLE_CHARS: usize = 200;
+const MAX_COURSE_HISTORY_LINE_CHARS: usize = 200;
+
+/// Collapses a class field onto one line so it cannot inject Markdown headings.
+fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            pending_space = count > 0;
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= max_chars {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn nonempty_line(raw: &str, max_chars: usize) -> Option<String> {
+    let clean = sanitize_single_line(raw, max_chars);
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Keeps paragraph breaks in syllabus notes and drops every other control character.
+fn sanitize_course_notes(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        if count >= max_chars {
+            break;
+        }
+        if ch == '\n' || ch == '\t' || !(ch.is_control() || ch == '\u{2028}' || ch == '\u{2029}') {
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out.trim_matches(|c: char| c == '\n' || c == '\t' || c == ' ')
+        .to_owned()
+}
+
 /// Role of one document stored inside a local class context library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CourseMaterialRole {
@@ -343,7 +404,7 @@ impl CourseContext {
                     .collect()
             });
 
-        Ok(Self {
+        Self {
             schema_version: val
                 .get("schema_version")
                 .and_then(JsonValue::as_u64)
@@ -358,7 +419,69 @@ impl CourseContext {
             syllabus_notes: opt_str("syllabus_notes"),
             materials,
             history,
-        })
+        }
+        .sanitized()
+    }
+
+    /// Returns a copy safe to store and to interpolate into the class brief.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CourseError::InvalidFormat`] when the title is empty after cleaning.
+    fn sanitized(&self) -> Result<Self, CourseError> {
+        let title = sanitize_single_line(&self.title, MAX_COURSE_TITLE_CHARS);
+        if title.is_empty() {
+            return Err(CourseError::InvalidFormat("title is empty".into()));
+        }
+        let mut course = self.clone();
+        course.title = title;
+        course.instructor = course
+            .instructor
+            .as_deref()
+            .and_then(|value| nonempty_line(value, MAX_COURSE_INSTRUCTOR_CHARS));
+        course.academic_year = course
+            .academic_year
+            .as_deref()
+            .and_then(|value| nonempty_line(value, MAX_COURSE_YEAR_CHARS));
+        course.term = course
+            .term
+            .as_deref()
+            .and_then(|value| nonempty_line(value, MAX_COURSE_TERM_CHARS));
+        course.default_style_guide = course
+            .default_style_guide
+            .as_deref()
+            .and_then(|value| nonempty_line(value, MAX_COURSE_STYLE_CHARS));
+        course.syllabus_notes = course.syllabus_notes.as_deref().and_then(|value| {
+            let clean = sanitize_course_notes(value, MAX_COURSE_NOTES_CHARS);
+            (!clean.is_empty()).then_some(clean)
+        });
+        for mat in &mut course.materials {
+            let cleaned = sanitize_single_line(&mat.title, MAX_COURSE_MATERIAL_TITLE_CHARS);
+            mat.title = if cleaned.is_empty() {
+                mat.id.clone()
+            } else {
+                cleaned
+            };
+        }
+        for entry in &mut course.history {
+            let cleaned = sanitize_single_line(&entry.title, MAX_COURSE_HISTORY_LINE_CHARS);
+            entry.title = if cleaned.is_empty() {
+                entry.job_id.clone()
+            } else {
+                cleaned
+            };
+            entry.key_concepts = entry
+                .key_concepts
+                .iter()
+                .filter_map(|item| nonempty_line(item, MAX_COURSE_HISTORY_LINE_CHARS))
+                .collect();
+            entry.source_titles = entry
+                .source_titles
+                .iter()
+                .filter_map(|item| nonempty_line(item, MAX_COURSE_HISTORY_LINE_CHARS))
+                .collect();
+        }
+        Ok(course)
     }
 }
 
@@ -419,6 +542,7 @@ impl<'a> CourseStore<'a> {
     ///
     /// Returns [`CourseError`] on invalid ID or write failure.
     pub fn save(&self, course: &CourseContext) -> Result<PathBuf, CourseError> {
+        let course = course.sanitized()?;
         let dir = self.course_dir(&course.id)?;
         fs::create_dir_all(dir.join("materials"))?;
         let path = dir.join("course.json");
@@ -605,10 +729,32 @@ pub struct CourseBindSummary {
     pub course_id: String,
     /// Bound class title.
     pub course_title: String,
+    /// Academic year recorded on the class when the job was attached, if any.
+    pub academic_year: Option<String>,
     /// Count of class reference sources attached to this job.
     pub attached_docs: usize,
     /// Count of prior assignment history entries referenced.
     pub history_entries: usize,
+}
+
+impl CourseBindSummary {
+    /// One status line shared by the terminal UI and the desktop app.
+    ///
+    /// The year is included only when this bind recorded one, so older job files
+    /// keep the original wording.
+    #[must_use]
+    pub fn status_line(&self) -> String {
+        match self.academic_year.as_deref() {
+            Some(year) => format!(
+                "Class context: {} ({}, {} doc(s), {} remembered job(s))",
+                self.course_title, year, self.attached_docs, self.history_entries
+            ),
+            None => format!(
+                "Class context: {} ({} doc(s), {} remembered job(s))",
+                self.course_title, self.attached_docs, self.history_entries
+            ),
+        }
+    }
 }
 
 /// Reads `work/<job-id>/course-bind.json` if a class was attached to `layout`.
@@ -617,7 +763,15 @@ pub fn read_course_bind_summary(layout: &JobLayout) -> Option<CourseBindSummary>
     let raw = fs::read_to_string(layout.work_dir().join("course-bind.json")).ok()?;
     let val = parse_json(&raw).ok()?;
     let course_id = val.get("course_id")?.as_str()?.to_owned();
-    let course_title = val.get("course_title")?.as_str()?.to_owned();
+    let course_title =
+        sanitize_single_line(val.get("course_title")?.as_str()?, MAX_COURSE_TITLE_CHARS);
+    if course_title.is_empty() {
+        return None;
+    }
+    let academic_year = val
+        .get("academic_year")
+        .and_then(JsonValue::as_str)
+        .and_then(|year| nonempty_line(year, MAX_COURSE_YEAR_CHARS));
     let attached_docs = val
         .get("attached_docs")
         .and_then(JsonValue::as_u64)
@@ -631,6 +785,7 @@ pub fn read_course_bind_summary(layout: &JobLayout) -> Option<CourseBindSummary>
     Some(CourseBindSummary {
         course_id,
         course_title,
+        academic_year,
         attached_docs,
         history_entries,
     })
@@ -723,6 +878,13 @@ pub fn attach_course_to_job(
         ("schema_version".into(), JsonValue::u64(1)),
         ("course_id".into(), JsonValue::string(&course.id)),
         ("course_title".into(), JsonValue::string(&course.title)),
+        (
+            "academic_year".into(),
+            course
+                .academic_year
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
         (
             "attached_docs".into(),
             JsonValue::u64(course.materials.len() as u64),

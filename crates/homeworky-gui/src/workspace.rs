@@ -294,13 +294,8 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let (attached_course_id, course_bind_line) = read_course_bind_summary(&layout).map_or_else(
         || (None, String::new()),
         |cb| {
-            (
-                Some(cb.course_id),
-                format!(
-                    "Class context: {} ({} doc(s), {} remembered job(s))",
-                    cb.course_title, cb.attached_docs, cb.history_entries
-                ),
-            )
+            let line = cb.status_line();
+            (Some(cb.course_id), line)
         },
     );
     let open_questions =

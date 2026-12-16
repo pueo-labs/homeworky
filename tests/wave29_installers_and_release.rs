@@ -25,12 +25,15 @@ fn one_line_installers_verify_sha256_and_match_release_archives() {
     assert!(sh.contains("sha256sum"));
     assert!(sh.contains("shasum -a 256"));
     assert!(sh.contains("verify_sha256"));
+    assert!(sh.contains("validate_version"));
+    assert!(sh.contains("tr -d '0-9A-Za-z._+-'"));
     assert!(!sh.contains('\u{2014}') && !sh.contains('\u{2013}'));
 
     let ps1 = fs::read_to_string(root.join("install.ps1")).expect("read install.ps1");
     assert!(ps1.contains("homeworky-windows-x64"));
     assert!(ps1.contains("Get-FileHash -Algorithm SHA256"));
     assert!(ps1.contains("Expand-Archive"));
+    assert!(ps1.contains("^v[0-9A-Za-z._+-]+$"));
     assert!(!ps1.contains('\u{2014}') && !ps1.contains('\u{2013}'));
 }
 

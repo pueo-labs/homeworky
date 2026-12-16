@@ -25,6 +25,21 @@ need_cmd() {
     command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
 }
 
+validate_version() {
+    ver="$1"
+    if [ "$ver" = "latest" ]; then
+        return 0
+    fi
+    case "$ver" in
+        v*) ;;
+        *) fail "HOMEWORKY_VERSION must be latest or a release tag like v0.2.0" ;;
+    esac
+    rest="${ver#v}"
+    [ -n "$rest" ] || fail "HOMEWORKY_VERSION must be latest or a release tag like v0.2.0"
+    cleaned="$(printf '%s' "$rest" | tr -d '0-9A-Za-z._+-')"
+    [ -z "$cleaned" ] || fail "HOMEWORKY_VERSION must be latest or a release tag like v0.2.0"
+}
+
 detect_target() {
     os="$(uname -s)"
     arch="$(uname -m)"
@@ -77,6 +92,8 @@ main() {
     need_cmd curl
     need_cmd tar
     need_cmd awk
+    need_cmd tr
+    validate_version "$VERSION"
 
     target="$(detect_target)"
     base="homeworky-$target"

@@ -2,22 +2,13 @@
 
 All notable changes to `homeworky` are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-15
+
+Major feature, workflow, native desktop studio, multilingual eval library, and 3-OS release milestone (Waves 11 through 30).
 
 ### Added
 
 - **Human location, conversational notes, and academic-year class memory (Wave 30, `src/profile.rs`, `src/courses.rs`, `src/cli.rs`, `crates/homeworky-gui`, `docs/local-models.md`)**: plain location text such as `"Houston, TX, USA"` infers locale and culture when those fields are blank; `homeworky profile tell` stores local perspective notes; retune and `course remember` append a bounded learning-pattern ledger; classes carry an academic year (`--year`, Desktop Class Studio); and the local-model guide covers Ollama, LM Studio, Apple Silicon MLX, `llama.cpp`, vLLM, and `mistral.rs`.
-
-### Fixed
-
-- **Local-eval deliverable cleanup (`src/deliver.rs`, `src/drafting.rs`, `src/passages.rs`, `src/qa.rs`, `tests/wave30_ux_and_4090_refinements.rs`)**: Stage 9 now strips `[T1, T2]` heading tags, line-leading `[T1]` task prefixes, and bold heading repeats that still carry an outline tag; drops multilingual header-slot sections, fenced Markdown tables, and internal `Research synthesis (...)` bibliography lines; treats `staff-engineer` and `professional:staff-engineer` as the same level; extracts locator citations such as `[S1, p4]`; checks numeric claims across the union of `[S1][S2]`; and raises the Stage 5-8 completion floor to 2400 tokens so long local drafts are not cut off.
-
-## [0.2.0] - 2026-12-15
-
-Major feature, workflow, native desktop studio, multilingual eval library, and 3-OS release milestone (Waves 11 through 29).
-
-### Added
-
 - **One-line SHA-256-verified installers and automated 3-OS release publishing (`install.sh`, `install.ps1`, `.github/workflows/release.yml`, `tests/wave29_installers_and_release.rs`)**: added `install.sh` (macOS ARM64 & Linux x64) and `install.ps1` (Windows x64) installing `homeworky`, `homeworky-gui`, `homeworky-tui`, and `homeworky-mcp` with mandatory SHA-256 checksum verification prior to extraction, switched CI and release workflows to GitHub-hosted 3-OS runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) for public release, and added automated GitHub Release asset publishing on `v*` tags.
 - **20-assignment K-to-PhD & Professional multilingual eval library, optional animated Study Buddies, Desktop Class Context Studio, and MCP/TUI parity (`examples/01..20`, `src/eval.rs`, `src/fun.rs`, `crates/homeworky-gui/ui/buddy.slint`, `crates/homeworky-gui`, `crates/homeworky-mcp`, `crates/homeworky-tui`, `tests/wave27_library_buddies_and_parity.rs`)**: expanded the benchmark library to 20 assignments spanning Grades K through PhD & Professional in 6 languages (`en-US`, `fr-FR`, `es-ES`, `ja-JP`, `de-DE`, `ko-KR`) via `homeworky eval --suite full-20 [--filter <text>] [--list]`; added optional pure-Slint animated Study Buddies (`Off`, `Pip`, `Byte`, `Nibble`, `Kitsune`, persisted in `config.json` and shared with the TUI footer via `b`); added the full Desktop `Classes` studio with PDF/DOCX/ODT ingestion and 1-click `Remember`; and added read-only `course_id` / `level_override` support to MCP `start`/`status`.
 - **Study-first concept-notes wiring, source tiering, and multilingual polish (`src/deliver.rs`, `src/drafting.rs`, `src/passages.rs`, `src/helpers.rs`, `src/study_guide.rs`, `tests/wave26_pipeline_and_multilingual_polish.rs`)**: automatically distills `research/concept-notes.md` after Stage 2 and injects bounded `<concept_notes_data>` into Stages 3 and 4; distinguishes `[primary]` readings from `[model-note]` notes; extracts French, Spanish, and Japanese headers (ASCII `:` and full-width `：`); tailors `LabReport` and `ResearchPaper` Quick lessons; and removes the last non-test `.expect()` across all 6 crates.
@@ -34,6 +25,9 @@ Major feature, workflow, native desktop studio, multilingual eval library, and 3
 
 ### Fixed and Hardened
 
+- **Dependency refresh (`crates/homeworky-mcp`)**: bumped `rmcp` from 3.12.1 to 3.15.0 and refreshed `tokio` to 1.54.2 and `serde` to 1.0.230 within their existing ranges. The Rust toolchain stays on 1.100.1.
+- **Release-candidate hardening (`src/cli.rs`, `src/courses.rs`, `src/passages.rs`, `install.sh`, `install.ps1`, `tests/wave30_ux_and_4090_refinements.rs`)**: location inference now runs after every `profile set` flag so `--location` before `--language` still matches the named language, while an explicit locale or culture and any already saved locale stay put; class single-line fields are control-stripped and length-capped before they reach `course.json` or the class brief, and `course create` rejects control characters with exit 2; ALCE accepts a number that appears in any passage of a cited source and still rejects a number that appears in no cited source; installers accept only `latest` or a slash-free `v*` tag; and the class status line includes the academic year when the job bind recorded one.
+- **Local-eval deliverable cleanup (`src/deliver.rs`, `src/drafting.rs`, `src/passages.rs`, `src/qa.rs`, `tests/wave30_ux_and_4090_refinements.rs`)**: Stage 9 now strips `[T1, T2]` heading tags, line-leading `[T1]` task prefixes, and bold heading repeats that still carry an outline tag; drops multilingual header-slot sections, fenced Markdown tables, and internal `Research synthesis (...)` bibliography lines; treats `staff-engineer` and `professional:staff-engineer` as the same level; extracts locator citations such as `[S1, p4]`; checks numeric claims across the union of `[S1][S2]`; and raises the Stage 5-8 completion floor to 2400 tokens so long local drafts are not cut off.
 - **Live K-to-PhD multilingual pipeline refinements (`src/helpers.rs`, `src/drafting.rs`, `src/qa.rs`, `src/deliver.rs`, `tests/wave25_live_eval_refinements.rs`)**: preserved indented sub-questions, sort items, formulas, and `A)`..`E)` multiple-choice options during `extract_numbered_tasks`; added multilingual (French, Spanish, Japanese) and STEM cues to `detect_output_mode` while keeping genuinely ambiguous prompts `None`; injected verbatim mapped tasks and `<class_context_data>` into Stage 3/4/7 prompts; hardened `should_accept_qa_fix` to reject blank-worksheet (`___`), Teacher `Answer Key`, and dropped `## ` heading regressions; and upgraded `write_fill_deliverable` `answers.json` extraction to match dedicated per-task sections reliably and strip duplicate leading H1 titles.
 - **Retention identity and locking (`src/retention.rs`, issue #10)**: `prune_apply` verifies `meta.json` identity against directory names, coordinates `pin`/`refresh`/`prune` under per-job locks, and rechecks eligibility inside the lock before deletion.
 - **Intake rubric precedence and conflict detection (`src/intake.rs`, issue #11)**: separated `--example` prior samples from governing assignment instructions and surfaced order-independent contradictions as explicit open gaps.

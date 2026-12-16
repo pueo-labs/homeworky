@@ -52,6 +52,8 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
 
 - **Untrusted data boundaries**:
   - Untrusted assignment text, section titles, and source excerpts are kept out of system instructions and delimited as data.
+  - Class single-line fields (`title`, `instructor`, `academic_year`, `term`, `default_style_guide`, and material or history lines) are control-stripped, whitespace-collapsed, and length-capped before they are stored or interpolated into `research/course-context.md`. Syllabus notes keep newlines and tabs, drop other controls, and are capped. `homeworky course create` rejects control characters with exit 2.
+  - `install.sh` and `install.ps1` accept only `latest` or a slash-free release tag (`v` plus letters, digits, `.`, `_`, `+`, and `-`) so `HOMEWORKY_VERSION` cannot retarget the download path.
   - `ProvidedReading` records store only sanitized file basenames in `url_or_citation` (never leaking local user home paths into model prompts), and Fill mode `original.txt` copies only regular `source-*.txt` files (never `sources-manifest.json`).
   - HTML-escaping is applied to untrusted fields interpolated inside `<details><summary>Show answer</summary>...</details>` blocks in `study-guide.md` and `quiz` sheets.
   - Terminal stdout output strips ANSI/OSC control characters from untrusted intake/quiz/read-aloud strings.

@@ -34,7 +34,7 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Thin portable `skills/homeworky/SKILL.md` validated in CI, position-debiased AB/BA `homeworky eval` harness, live `$0` local multi-family evaluation ([docs/eval/wave8-local-eval.md](docs/eval/wave8-local-eval.md)), and multi-model survey ([docs/research/multi-model-survey.md](docs/research/multi-model-survey.md)).
 
 ### Wave 9: MCP `2026-07-28` server and Agent Plugins 1.0 (complete)
-- Isolated companion crate `crates/homeworky-mcp` (`rmcp 3.12.1`, stdio + loopback Streamable HTTP with `Host`/`Origin` checks, mandatory `server/discover`, SEP-2640 `skills/*`, no sampling/roots, bounded stateless job verbs sharing `questions.json`) and `homeworky-plugin/` with Claude Code and Cursor shims (`crates/homeworky-mcp/tests/mcp_conformance.rs`).
+- Isolated companion crate `crates/homeworky-mcp` (`rmcp 3.15.0`, stdio + loopback Streamable HTTP with `Host`/`Origin` checks, mandatory `server/discover`, SEP-2640 `skills/*`, no sampling/roots, bounded stateless job verbs sharing `questions.json`) and `homeworky-plugin/` with Claude Code and Cursor shims (`crates/homeworky-mcp/tests/mcp_conformance.rs`).
 
 ### Wave 10: Hardening, native TUI, and native Slint GUI (complete)
 - Parser/intake/lint fuzz stress tests and adversarial security regressions (`tests/wave10_hardening_fuzz_and_prune.rs`, `tests/security_and_bug_regressions.rs`), symlink-safe `prune --apply`, native TUI `crates/homeworky-tui` (`ratatui`), and Slint-vs-iced spike ([gui-spike.md](docs/research/gui-spike.md)) launching `crates/homeworky-gui` (Slint + `AccessKit`, zero Electron/webview).
@@ -92,12 +92,13 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 
 ### Wave 27: Concise documentation, one-line installers, public hosted 3-OS CI, and `v0.2.0` release (complete; Waves 28-29)
 - Tightened `README.md` with deep technical details housed cleanly in linked `docs/`, updated `ROADMAP.md`, `docs/architecture.md`, `docs/security.md`, `docs/cli-and-surfaces.md`, `docs/open-questions.md`, `docs/support-matrix.md`, and `SKILL.md`.
-- Shipped SHA-256-verified one-line installers (`install.sh` for macOS ARM64 & Linux x64, `install.ps1` for Windows x64), migrated all CI and release workflows to GitHub-hosted 3-OS runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) for public visibility, and published GitHub Release `v0.2.0` with native 3-OS binary bundles and checksums (`tests/wave29_installers_and_release.rs`).
+- Shipped SHA-256-verified one-line installers (`install.sh` for macOS ARM64 & Linux x64, `install.ps1` for Windows x64) and migrated all CI and release workflows to GitHub-hosted 3-OS runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) for public visibility. Tag `v0.2.0` runs the release workflow, which publishes native 3-OS binary bundles and checksums (`tests/wave29_installers_and_release.rs`).
 
 ### Wave 30: Human profiles, local-model guide, and deliverable cleanup (complete)
 - Plain location text (for example `"Houston, TX, USA"`) infers locale and culture when those fields are blank, `homeworky profile tell` stores conversational perspective notes, and a local learning-pattern ledger records retune preferences and remembered classes across academic years (`--year` on `homeworky course`, Desktop Class Studio).
 - Added [docs/local-models.md](docs/local-models.md) for Ollama, LM Studio, Apple Silicon MLX, `llama.cpp`, vLLM, and `mistral.rs`, plus a refreshed desktop mark and 2x3 screenshots.
 - Fixed Round 1 and Round 2 local-eval deliverable defects: multilingual header slots, `[T1, T2]` heading tags, line-leading task prefixes, bold heading repeats, fenced Markdown tables, internal research-synthesis bibliography lines, equivalent `staff-engineer` level comparison, locator citations (`[S1, p4]`), and multi-source ALCE numeric checks. Raised the Stage 5-8 completion floor to 2400 tokens (`tests/wave30_ux_and_4090_refinements.rs`).
+- Hardened profile flag order, class-field control characters, same-source ALCE numeric checks, and installer version tags (`tests/wave30_ux_and_4090_refinements.rs`, `tests/wave29_installers_and_release.rs`).
 
 ## Future and optional waves
 

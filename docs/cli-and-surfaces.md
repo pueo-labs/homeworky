@@ -18,7 +18,7 @@ Zero external runtime dependencies.
 | `stages` | Print the nine ordered pipeline stages (`intake` through `voice`). | None |
 | `profile list` | List all local profiles under `<data-dir>/profiles/`. | None |
 | `profile show <id>` | Show one local profile. | None |
-| `profile set <id>` | Create or update a local profile (free-text Unicode Level or blank/unspecified). A plain `--location` infers locale and culture when those fields are still blank. | `--name <name>`, `--level <text|unspecified>`, `--language <lang>`, `--location <place>`, `--locale <locale>`, `--culture <culture>`, `--course <course>`, `--style-guide <guide>`, `--writing-prefs <prefs>`, `--about <bio>`, `--note <note>` |
+| `profile set <id>` | Create or update a local profile (free-text Unicode Level or blank/unspecified). A plain `--location` infers locale and culture after the other flags on that command, and only when both fields are still blank. | `--name <name>`, `--level <text|unspecified>`, `--language <lang>`, `--location <place>`, `--locale <locale>`, `--culture <culture>`, `--course <course>`, `--style-guide <guide>`, `--writing-prefs <prefs>`, `--about <bio>`, `--note <note>` |
 | `profile tell <id> <message>` | Append one local conversational note about interests or perspective. | None |
 | `profile advance <id>` | Propose advancing a legacy grade/level profile (applies only after confirmation; never mutates custom text). | `--yes` |
 | `course list\|create\|show\|add-doc\|attach\|remember` | Manage permanent per-class context libraries under `<data-dir>/courses/<course-id>/` (syllabi, textbooks, lecture notes, formula sheets, academic year, and cross-assignment continuity). `remember` also records a short milestone on the bound profile. | `--title <title>`, `--instructor <name>`, `--year <year>`, `--term <term>`, `--style-guide <guide>`, `--notes <text>`, `--file <path>`, `--role <syllabus\|textbook\|lecture-notes\|formula-sheet\|rubric\|prior-work\|reference>`, `--job <id>` |
@@ -59,7 +59,7 @@ All commands and companion binaries resolve the local OpenAI-compatible loopback
 
 ## 3. MCP `2026-07-28` Server (`homeworky-mcp`)
 
-Built in `crates/homeworky-mcp` on `rmcp 3.12.1` (keeping the core `homeworky` crate zero external dependencies).
+Built in `crates/homeworky-mcp` on `rmcp 3.15.0` (keeping the core `homeworky` crate zero external dependencies).
 
 ### Transports
 
