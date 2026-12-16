@@ -1,0 +1,115 @@
+name: Release Packaging
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# No concurrency block on purpose. Runs are never cancelled.
+
+jobs:
+  package-linux:
+    name: package linux-x64
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Build native release binaries
+        run: cargo build --workspace --release --locked --bins
+      - name: Bundle archive and checksums
+        run: |
+          STAGE="dist/homeworky-linux-x64"
+          mkdir -p "$STAGE/assets"
+          cp target/release/homeworky target/release/homeworky-tui target/release/homeworky-mcp target/release/homeworky-gui "$STAGE/"
+          cp crates/homeworky-gui/assets/homeworky.desktop crates/homeworky-gui/assets/icon.png crates/homeworky-gui/assets/icon.svg "$STAGE/assets/"
+          cp LICENSE README.md "$STAGE/"
+          tar -C dist -czf dist/homeworky-linux-x64.tar.gz homeworky-linux-x64
+          (cd dist && sha256sum homeworky-linux-x64.tar.gz > homeworky-linux-x64.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homeworky-linux-x64
+          path: |
+            dist/homeworky-linux-x64.tar.gz
+            dist/homeworky-linux-x64.sha256
+          if-no-files-found: error
+
+  package-windows:
+    name: package windows-x64
+    runs-on: [self-hosted, Windows, X64, pueo-windows]
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        shell: pwsh
+        run: |
+          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+          if (Test-Path $cargoBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
+          }
+      - name: Install the pinned toolchain
+        shell: pwsh
+        run: rustup toolchain install --no-self-update
+      - name: Build native release binaries
+        shell: pwsh
+        run: cargo build --workspace --release --locked --bins
+      - name: Bundle zip archive and checksums
+        shell: pwsh
+        run: |
+          $stage = "dist\homeworky-windows-x64"
+          New-Item -ItemType Directory -Force "$stage\assets" | Out-Null
+          Copy-Item target\release\homeworky.exe, target\release\homeworky-tui.exe, target\release\homeworky-mcp.exe, target\release\homeworky-gui.exe $stage
+          Copy-Item crates\homeworky-gui\assets\icon.ico, crates\homeworky-gui\assets\icon.png "$stage\assets"
+          Copy-Item LICENSE, README.md $stage
+          Compress-Archive -Path $stage -DestinationPath "dist\homeworky-windows-x64.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist\homeworky-windows-x64.zip").Hash.ToLowerInvariant()
+          "$hash  homeworky-windows-x64.zip" | Set-Content -Encoding ascii "dist\homeworky-windows-x64.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homeworky-windows-x64
+          path: |
+            dist/homeworky-windows-x64.zip
+            dist/homeworky-windows-x64.sha256
+          if-no-files-found: error
+
+  package-macos:
+    name: package macos-arm64
+    runs-on: [self-hosted, macOS, ARM64, pueo-macos]
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Build native release binaries
+        run: cargo build --workspace --release --locked --bins
+      - name: Bundle archive and checksums
+        run: |
+          STAGE="dist/homeworky-macos-arm64"
+          mkdir -p "$STAGE/assets"
+          cp target/release/homeworky target/release/homeworky-tui target/release/homeworky-mcp target/release/homeworky-gui "$STAGE/"
+          cp crates/homeworky-gui/assets/icon.png crates/homeworky-gui/assets/icon.svg "$STAGE/assets/"
+          cp LICENSE README.md "$STAGE/"
+          tar -C dist -czf dist/homeworky-macos-arm64.tar.gz homeworky-macos-arm64
+          (cd dist && shasum -a 256 homeworky-macos-arm64.tar.gz > homeworky-macos-arm64.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homeworky-macos-arm64
+          path: |
+            dist/homeworky-macos-arm64.tar.gz
+            dist/homeworky-macos-arm64.sha256
+          if-no-files-found: error

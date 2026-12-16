@@ -40,7 +40,7 @@ The fuller write-up, including a short note on responsibility, is in [docs/why.m
 - No grade, passing score, or accuracy guarantee is made or implied. Rubric checks rank revisions only.
 - Provided "AS IS" under the [Apache-2.0 License](LICENSE) without warranties or liability of any kind. This is not legal advice.
 
-Status: implemented across Waves 1 through 22. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add pure-Rust PDF/DOCX/ODT extraction and `.docx` export (`crates/homeworky-docs`), isolated HTTPS/TLS metered routes with mandatory spend caps (`crates/homeworky-routes`), the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint with System, Light, and Dark themes, zero Electron or webview), alongside portable Agent Skills (`skills/homeworky/SKILL.md`) and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
+Status: implemented across Waves 1 through 25. Core `homeworky` engine and CLI stay zero external dependencies; companion workspace crates add pure-Rust PDF/DOCX/ODT extraction and `.docx` export (`crates/homeworky-docs`), isolated HTTPS/TLS metered routes with mandatory spend caps (`crates/homeworky-routes`), the MCP `2026-07-28` server (`crates/homeworky-mcp`), native terminal UI (`crates/homeworky-tui`), and pure native Windows/Linux/macOS desktop app (`crates/homeworky-gui` on Slint with System, Light, and Dark themes, zero Electron or webview), alongside the A+ Student agentic workflow, local per-class context library (`<data-dir>/courses/`), 10 Kindergarten-through-PhD multilingual examples (`examples/`), portable Agent Skills (`skills/homeworky/SKILL.md`), and Agent Plugins 1.0 (`homeworky-plugin/`). See [ROADMAP.md](ROADMAP.md) and the [support matrix and qualification pilot](docs/support-matrix.md).
 
 ## Interface
 
@@ -202,16 +202,20 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 | Release notes and changelog | [CHANGELOG.md](CHANGELOG.md) |
 | Why homeworky | [docs/why.md](docs/why.md) |
 | Origin story | [docs/origin.md](docs/origin.md) |
-| Plan in waves (Waves 0 through 16) | [ROADMAP.md](ROADMAP.md) |
+| Plan in waves (Waves 0 through 25) | [ROADMAP.md](ROADMAP.md) |
+| A+ Student agentic workflow design | [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md) |
+| 2026 Kindergarten-through-PhD multilingual examples (10 formats & topics) | [examples/README.md](examples/README.md) |
 | Intake and framing, stages, adapters, quota planner, QA, packaging surfaces, design bar | [docs/architecture.md](docs/architecture.md) |
-| Local profile, level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
-| Filled vs composed output, `output/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
+| Local profile, free-text level matching, locale and culture | [docs/profiles.md](docs/profiles.md) |
+| Filled vs composed output, `output/`, `courses/`, 180-day work retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Quick lessons, Quiz me, and the optional tutor extras | [docs/design/quick-lessons.md](docs/design/quick-lessons.md) |
 | Tutoring sources for Quick lessons | [docs/research/2026-12-06-tutoring-quick-lessons.md](docs/research/2026-12-06-tutoring-quick-lessons.md) |
 | Questions resolved and waiting on decisions | [docs/open-questions.md](docs/open-questions.md) |
 | Wave 2 adapter conformance measurements | [docs/research/adapter-conformance.md](docs/research/adapter-conformance.md) |
 | Wave 8 local blind A/B evaluation report | [docs/eval/wave8-local-eval.md](docs/eval/wave8-local-eval.md) |
+| Wave 17 local multi-model hardening report | [docs/eval/wave17-local-eval.md](docs/eval/wave17-local-eval.md) |
+| Wave 25 K-to-PhD multilingual local eval & refinements | [docs/eval/wave25-k-to-phd-local-eval.md](docs/eval/wave25-k-to-phd-local-eval.md) |
 | Wave 8 multi-model tool survey | [docs/research/multi-model-survey.md](docs/research/multi-model-survey.md) |
 | Wave 10 native GUI spike (Slint vs iced) | [docs/research/gui-spike.md](docs/research/gui-spike.md) |
 | Agent plugins, local routes, refusals, and GUI toolkit research | [docs/research/2026-12-06-agent-plugins.md](docs/research/2026-12-06-agent-plugins.md) |
@@ -224,16 +228,22 @@ The CLI is the reference surface. The skill is a thin wrapper over it and is val
 
 ```console
 cargo run -p homeworky --locked -- stages
-cargo run -p homeworky --locked -- profile set me --name "Alex Rivera" --level grade-10 --locale en-US
+cargo run -p homeworky --locked -- profile set me --name "Alex Rivera" --level "10th grade honors" --locale en-US --style-guide APA
+cargo run -p homeworky --locked -- course create chem-201 --title "Chemistry 201" --instructor "Dr. Patel" --term "Fall 2026"
+cargo run -p homeworky --locked -- course add-doc chem-201 --file lab-guide.md --role textbook --title "Lab Guide"
 cargo run -p homeworky --locked -- routes
-cargo run -p homeworky --locked -- intake --job essay-1 --profile me --file prompt.txt
-cargo run -p homeworky --locked -- plan --job essay-1 --write
-cargo run -p homeworky --locked -- run essay-1 --model gemma4:e2b --local-url http://127.0.0.1:11434
-cargo run -p homeworky --locked -- quiz essay-1 --sheet --tone chill
-cargo run -p homeworky --locked -- read essay-1 --2m --script
-cargo run -p homeworky --locked -- retune essay-1 --feedback "stronger counterargument"
+cargo run -p homeworky --locked -- intake --job lab-1 --profile me --course chem-201 --file examples/05-grade10-density-lab-and-mcq-en.md
+cargo run -p homeworky --locked -- workflow lab-1 --write-notes
+cargo run -p homeworky --locked -- plan --job lab-1 --write
+cargo run -p homeworky --locked -- run lab-1 --model qwen2.5:14b --judge-model ministral-3:8b --local-url http://127.0.0.1:11434
+cargo run -p homeworky --locked -- check lab-1
+cargo run -p homeworky --locked -- course remember chem-201 --job lab-1
+cargo run -p homeworky --locked -- eval --suite k-to-phd --writer-model qwen2.5:14b --judge-model ministral-3:8b
+cargo run -p homeworky --locked -- quiz lab-1 --sheet --tone chill
+cargo run -p homeworky --locked -- read lab-1 --2m --script
+cargo run -p homeworky --locked -- retune lab-1 --feedback "clarify the density explanation"
 cargo run -p homeworky --locked -- prune            # dry-run by default
-cargo run -p homeworky --locked -- prune --apply    # deletes old unpinned work/ only; never touches output/ or profiles/
+cargo run -p homeworky --locked -- prune --apply    # deletes old unpinned work/ only; never touches output/, profiles/, or courses/
 ```
 
 ### Agent-First Surfaces (Skills, Plugins 1.0, MCP 2026-07-28)

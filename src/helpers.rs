@@ -575,27 +575,40 @@ fn split_name_and_weight(head: &str) -> (String, Option<String>) {
     (head.to_owned(), None)
 }
 
-/// Extracts numbered tasks, problems, or explicit checklist requirements.
+/// Extracts numbered tasks, problems, or explicit checklist requirements, preserving
+/// indented sub-items, formulas, and multiple-choice options belonging to each task.
 #[must_use]
 pub fn extract_numbered_tasks(text: &str) -> Vec<RequirementTask> {
-    let mut tasks = Vec::new();
+    let mut tasks: Vec<RequirementTask> = Vec::new();
     let mut in_rubric_table = false;
+    let mut in_task = false;
 
     for raw in text.lines() {
         let trimmed = raw.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if trimmed.starts_with('#') {
-            in_rubric_table = lower.contains("rubric");
+        if trimmed.is_empty() {
+            in_task = false;
             continue;
         }
-        if lower == "rubric:" || lower == "rubric" {
+        if trimmed.starts_with('#') {
+            in_rubric_table = lower.contains("rubric");
+            in_task = false;
+            continue;
+        }
+        if lower == "rubric:"
+            || lower == "rubric"
+            || lower.starts_with("rubric ")
+            || lower.starts_with("checklist rubric")
+        {
             in_rubric_table = true;
+            in_task = false;
             continue;
         }
         if trimmed.starts_with('|') {
+            in_task = false;
             continue;
         }
-        if in_rubric_table && !trimmed.is_empty() {
+        if in_rubric_table {
             // Leave rubric block once we hit another clear section.
             if lower.starts_with("tasks")
                 || lower.starts_with("questions")
@@ -607,27 +620,53 @@ pub fn extract_numbered_tasks(text: &str) -> Vec<RequirementTask> {
             }
         }
 
-        let extracted = strip_number_prefix(trimmed)
-            .or_else(|| strip_problem_prefix(trimmed))
-            .or_else(|| trimmed.strip_prefix("- [ ] ").map(str::trim));
+        let is_indented = raw.starts_with("  ") || raw.starts_with('\t');
+        if !is_indented {
+            let extracted = strip_number_prefix(trimmed)
+                .or_else(|| strip_problem_prefix(trimmed))
+                .or_else(|| trimmed.strip_prefix("- [ ] ").map(str::trim));
 
-        if let Some(desc) = extracted
-            && !desc.is_empty()
+            if let Some(desc) = extracted
+                && !desc.is_empty()
+            {
+                let number = (tasks.len() + 1) as u64;
+                let optional = desc.to_ascii_lowercase().starts_with("(optional)")
+                    || desc.to_ascii_lowercase().starts_with("optional:");
+                tasks.push(RequirementTask {
+                    id: format!("T{number}"),
+                    number,
+                    description: desc.to_owned(),
+                    required: !optional,
+                    status: SlotStatus::Quoted,
+                });
+                in_task = true;
+                continue;
+            }
+        }
+
+        // Preserve indented sub-questions, formulas, excerpts, and A)/B)/C)/D) choices
+        // directly on the parent task so downstream outline, build, and QA stages see them.
+        if in_task
+            && (is_indented || looks_like_mcq_choice_line(trimmed))
+            && let Some(last) = tasks.last_mut()
+            && last.description.len() + trimmed.len() < 2_400
         {
-            let number = (tasks.len() + 1) as u64;
-            let optional = desc.to_ascii_lowercase().starts_with("(optional)")
-                || desc.to_ascii_lowercase().starts_with("optional:");
-            tasks.push(RequirementTask {
-                id: format!("T{number}"),
-                number,
-                description: desc.to_owned(),
-                required: !optional,
-                status: SlotStatus::Quoted,
-            });
+            last.description.push('\n');
+            last.description.push_str(trimmed);
+        } else {
+            in_task = false;
         }
     }
 
     tasks
+}
+
+fn looks_like_mcq_choice_line(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && matches!(bytes[0], b'A'..=b'E')
+        && matches!(bytes[1], b')' | b'.')
+        && bytes[2] == b' '
 }
 
 fn strip_number_prefix(line: &str) -> Option<&str> {
@@ -948,6 +987,7 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         !is_header_slot && line.contains("____")
     });
 
+    let folded = fold_latin_diacritics(&lower);
     let fill_cues = lower.contains("worksheet")
         || lower.contains("fill in the blank")
         || lower.contains("fill-in-the-blank")
@@ -956,12 +996,18 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || lower.contains("complete the table")
         || lower.contains("show your work on this sheet")
         || has_non_header_blanks
-        || lower.contains("answer: _");
+        || lower.contains("answer: _")
+        || folded.contains("multiple choice")
+        || folded.contains("qcm")
+        || folded.contains("choix multiple")
+        || folded.contains("opcion multiple")
+        || text.contains("選択問題");
 
-    let folded = fold_latin_diacritics(&lower);
     let compose_cues = folded.contains("write an essay")
         || folded.contains("write a paper")
         || folded.contains("write a report")
+        || folded.contains("write a paragraph")
+        || folded.contains("write one short paragraph")
         || folded.contains("word report")
         || folded.contains("word essay")
         || folded.contains("compose an essay")
@@ -973,13 +1019,20 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("book report")
         || folded.contains("literature review")
         || folded.contains("lab report")
+        || folded.contains("problem set")
         || folded.contains("white paper")
         || folded.contains("policy brief")
         || folded.contains("thesis statement")
         || folded.contains("essai argument")
         || folded.contains("redigez un essai")
+        || folded.contains("devoir de")
+        || folded.contains("demontrer par recurrence")
         || folded.contains("informe analitico")
         || folded.contains("escriba un ensayo")
+        || folded.contains("tarea de")
+        || (folded.contains("demuestra") && folded.contains("teorema"))
+        || text.contains("演習課題")
+        || text.contains("証明問題")
         || (folded.contains("essay") && (folded.contains("words") || folded.contains("pages")));
 
     match (fill_cues, compose_cues) {

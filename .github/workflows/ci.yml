@@ -61,3 +61,60 @@ jobs:
             "$VENV_DIR/bin/skills-ref" validate skills/homeworky
             "$VENV_DIR/bin/skills-ref" validate homeworky-plugin/skills/homeworky
           fi
+
+  windows-check:
+    name: windows (clippy, test)
+    # Private repository: the organization's self-hosted Windows runner only.
+    # Do not copy this label set into a public repository.
+    runs-on: [self-hosted, Windows, X64, pueo-windows]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        shell: pwsh
+        run: |
+          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+          if (Test-Path $cargoBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
+          }
+      - name: Install the pinned toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+          cargo --version
+      - name: Clippy
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        shell: pwsh
+        run: cargo test --workspace --locked
+      - name: Run the binary
+        shell: pwsh
+        run: cargo run -p homeworky --locked --quiet -- stages
+
+  macos-check:
+    name: macos (clippy, test)
+    # Private repository: the organization's self-hosted macOS ARM64 runners only.
+    # Do not copy this label set into a public repository.
+    runs-on: [self-hosted, macOS, ARM64, pueo-macos]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the runner's rustup on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+          cargo --version
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Run the binary
+        run: cargo run -p homeworky --locked --quiet -- stages

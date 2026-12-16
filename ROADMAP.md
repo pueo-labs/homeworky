@@ -152,13 +152,72 @@ Implemented in isolated companion workspace crates (keeping the core `homeworky`
 - **Isolated HTTPS/TLS metered route crate (`crates/homeworky-routes`, `unsafe_code = "forbid"`)**: direct `ureq 3.6` + `rustls` HTTPS execution for explicitly opted-in metered providers (`openrouter`, `openai-api`, `anthropic-api`, `gemini-api`, `xai-api`) with mandatory positive per-run and per-week USD spend caps, known integer-cent pricing enforcement, `max_redirects(0)`, environment-only API keys scrubbed from all errors, zero silent fallback, and `lint_quick_lessons`-guarded optional study-guide enrichment (`tests/metered_routes_security.rs`).
 - **Desktop Studio v2 (`crates/homeworky-gui`)**: wired `homeworky-docs` into drag-and-drop and native OS `Browse Files...` dialog (`rfd`, pure-Rust `xdg-portal` on Linux), three-role file staging (`Assignment` / `Reading` indexed into Stage 2 `sources.jsonl` / `Prior Example`), optional offline `tesseract` OCR toggle, `1/2 Versions` and `1/2 Loops` controls, one-click pure-Rust `Export .docx` (filling original `.docx`/`.odt` worksheet templates in Fill mode or composing `.docx` in Compose mode), sidebar search filter, retention `Pin` toggle, cited sources and receipt audit trail in `Handoff & QA`, keyboard shortcuts (`Ctrl+N`, `Ctrl+1..4`, `Escape`), persisted UI theme and Quiz tone shared with `homeworky-tui`, post-delivery lint-guarded study-guide enrichment, in-app Local Endpoint + USD Spend Cap controls with policy-confirmation opt-in route toggles, and embedded native OS window icon (`crates/homeworky-gui/tests/gui_smoke.rs`, `crates/homeworky-gui/tests/gui_callbacks.rs`; `83.10%` measured workspace line coverage).
 
-Remaining Wave 15 distribution items (require target hardware / code-signing credentials):
+Remaining Wave 15 distribution items (require code-signing credentials or live assistive-tech QA):
 
 - Signed and notarized multi-OS installers (`.msi`/NSIS `.exe`, macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`) and live NVDA / VoiceOver / Orca screen-reader and CJK IME passes.
 
 ## Wave 16 (maybe later): self-hostable local web app
 
 An optional web app the user can run themselves, still local and privacy-first: no homeworky-operated host, no account system, no telemetry. Same engine, same job folder, same receipts. This wave is not scheduled until the native surfaces are solid. A hosted service remains a non-goal.
+
+## Wave 17: Live multi-model pipeline hardening (complete)
+
+- Added `<think>`/`<thought>` reasoning-tag stripping and OpenAI array-content parsing (`src/routes.rs`, `crates/homeworky-routes`), deterministic Stage 7 QA fix acceptance gates (`should_accept_qa_fix`), placeholder header-slot filtering (`## Name: [Your Name]`, `## Date: [Date]`), improved rubric evidence matching, abbreviation-safe claim splitting, exact cited-vs-stored counts in `handoff.md`, and a 5-frame Windows desktop icon (`assets/icon.ico`).
+- Recorded live local `$0` evaluation measurements in [docs/eval/wave17-local-eval.md](docs/eval/wave17-local-eval.md).
+
+Exit: Met (`docs/eval/wave17-local-eval.md`, green CI on `main`).
+
+## Wave 18: Free-text Level field and effective-level transparency (complete)
+
+- Replaced the closed level gate with a free-text Unicode Level field (`src/profile.rs`, `src/intake.rs`, `crates/homeworky-gui`, `crates/homeworky-tui`, issue #16) preserving original wording (`"5th grader"`, `"PhD"`, `"first-year apprentice"`, multilingual labels, or blank/unspecified with zero silent Grade 10 fallback).
+- Added explicit precedence between saved profile default, assignment-stated level, and per-job override (`--level`), moved free-text profile fields into bounded `<profile_context_data>` user blocks, and added `RouteContextDisclosure`.
+
+Exit: Met (`tests/wave18_free_text_level.rs`, issue #16 closed).
+
+## Wave 19: Section/lexical passage retrieval, web-evidence boundary, and ALCE claim verification (complete)
+
+- Added zero-dependency SHA-256 digests and section/paragraph passage indexing (`src/passages.rs`, issue #18), relevance-ranked bounded passage delivery logged to `research/retrieved-passages.json` and `versions/provenance.json`, `SourceKind::SavedWebEvidence` and host-allowlisted `SourceKind::AuthorizedWebFetch` (`WebFetchPolicy`, off by default), and deterministic ALCE citation-support verification (`notes/citation-support.json`).
+
+Exit: Met (`tests/wave19_passages_and_alce.rs`, issue #18 closed).
+
+## Wave 20: Typed source-to-action authority boundary qualification (complete)
+
+- Formalized typed provenance roles (`ArtifactRole`) and trusted `ExecutionAuthorization` checks (`src/authority.rs`, `src/deliver.rs`, `docs/security.md`, issue #15) ensuring user-approved assignments govern deliverable constraints and quoted readings inform cited facts, while neither nor OCR/prior-example/derived intermediates can authorize routes, network scope, budget changes, profile mutations, tool launches, or submission; rechecks route authorization on restart/resume.
+
+Exit: Met (`tests/wave20_authority_boundary.rs`, issue #15 closed).
+
+## Wave 21: Adaptive next-step drafting, input-digest reuse, subject checks, and stop statuses (complete)
+
+- Added `StageDigestManifest` (`stage-digests.json`) proving SHA-256 input consistency before stage reuse on resume, `choose_next_adaptive_action` and `run_targeted_section_repair_pass` (`adaptive-decisions.jsonl`), `evaluate_clarification_need`, independent subject checks (`src/checks.rs`: exact arithmetic, equation/domain verification, units and significant figures, proof skeleton inspection, missing-table detection), and structured `StopStatus` handling preserving independently answerable parts without silent switching (`src/adaptive.rs`, `src/deliver.rs`, issue #17).
+
+Exit: Met (`tests/wave21_adaptive_and_checks.rs`, issue #17 closed).
+
+## Wave 22: System/Light/Dark Desktop Studio and cross-surface Wave 18-21 parity (complete)
+
+- Added `homeworky check`, `homeworky research --saved-web`, and shared citation-support / stage-digest / adaptive-decision reporting across CLI `status`, Desktop `Handoff & QA`, TUI Dashboard, and MCP `status`.
+- Upgraded `homeworky-gui` to **System | Light | Dark** themes with OS appearance detection, upgraded `MarkdownView` to render arbitrary-column Markdown tables, refreshed the 2x3 Light/Dark screenshot showcase in `README.md`, and clarified the responsibility and AS-IS disclaimers in `README.md` and `docs/why.md`.
+
+Exit: Met (`tests/wave22_surface_parity.rs`, green CI on `main`).
+
+## Wave 23: A+ Student agentic workflow and 2026 Kindergarten-through-PhD examples & evals (complete)
+
+- Encoded the 7-step A+ student workflow across 8 automatically classified assignment archetypes (`src/student_workflow.rs`, [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md)): `DecodeTask`, study-first `StudyAndDigest` (`research/concept-notes.md`), scaled `ScratchpadOrPlan`, `DraftInRegister`, `IndependentSelfCheck` (including multilingual `verify_multiple_choice_answer`), `TargetedRepair`, and `FinalPolishAndDeliver`, exposed via `homeworky workflow <job-id> [--write-notes] [--json]`.
+- Added 10 runnable 2026 examples in [examples/](examples/README.md) spanning Kindergarten through PhD in 4 languages (`en-US`, `fr-FR`, `es-ES`, `ja-JP`) across worksheets, multiple choice, math/algebra, science labs, formal proofs, coding/algorithms, and PhD literature reviews, wired into `homeworky eval --suite k-to-phd`.
+
+Exit: Met (`tests/wave23_student_workflow_and_evals.rs`, green CI on `main`).
+
+## Wave 24: Local per-class context library across assignments (complete)
+
+- Added permanent, prune-protected `<data-dir>/courses/<course-id>/` storage (`src/courses.rs`, `src/paths.rs`, `src/retention.rs`, `src/cli.rs`, `crates/homeworky-gui`) for syllabi, textbooks, lecture notes, formula sheets, and remembered prior-assignment continuity across assignments (`homeworky course list|create|show|add-doc|attach|remember`, `homeworky intake --course <id>`, GUI Class Context chips and Handoff badges) with strict cross-class isolation, SHA-256 deduplication, and current-assignment rubric precedence.
+
+Exit: Met (`tests/wave24_course_context_library.rs`, green CI on `main`).
+
+## Wave 25: Live local K-to-PhD eval refinements, 3-OS native CI, and release packaging (complete)
+
+- Ran live `$0` local Ollama evaluations across Kindergarten Fill worksheets, Grade 10 Chemistry lab + MCQ with attached `chem-201` class library, French Terminale Maths/NSI, and Japanese Koukou-2 Math/Info assignments, uncovering and fixing four real pipeline defects: multi-line task/sub-bullet/MCQ-choice extraction (`src/helpers.rs`), multilingual and STEM `detect_output_mode` cues, Fill-mode student-response drafting/QA prompts plus deterministic blank-worksheet / Answer Key regression guards (`src/drafting.rs`, `src/qa.rs`), and accurate per-task `answers.json` extraction with duplicate H1 removal (`src/deliver.rs`).
+- Added native Windows x64 (`pueo-windows`) and macOS ARM64 (`pueo-macos`) CI verification alongside Linux x64 (`pueo-linux`) in `.github/workflows/ci.yml` plus self-hosted 3-OS release packaging in `.github/workflows/release.yml`, and published before/after local eval evidence in [docs/eval/wave25-k-to-phd-local-eval.md](docs/eval/wave25-k-to-phd-local-eval.md).
+
+Exit: Met (`tests/wave25_live_eval_refinements.rs`, `docs/eval/wave25-k-to-phd-local-eval.md`, 3-OS self-hosted CI green on `main`).
 
 ## Not scheduled
 

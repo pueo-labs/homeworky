@@ -493,3 +493,69 @@ fn free_text_unicode_level_preserves_unsaved_draft_on_error_and_supports_job_ove
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gui_class_context_chip_attaches_course_library_on_intake() {
+    init_headless_platform();
+    let root = temp_root("course-chip");
+    let data = DataDir::new(&root);
+
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Custom("10th grade honors".into()),
+        language: "en".into(),
+        locale: "en-US".into(),
+        culture: "US".into(),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+
+    let store = homeworky::courses::CourseStore::new(&data);
+    let mut course = homeworky::courses::CourseContext::new("chem-201", "Chemistry 201");
+    course.instructor = Some("Dr. Patel".into());
+    course.term = Some("Fall 2026".into());
+    course.default_style_guide = Some("APA".into());
+    course.syllabus_notes = Some("Follow current rubric sig figs.".into());
+    store.save(&course).expect("save course");
+    let guide = root.join("guide.md");
+    fs::write(
+        &guide,
+        "# Lab Guide\nAluminum reference density is 2.7 g/cm^3.\n",
+    )
+    .expect("write guide");
+    store
+        .add_material_file(
+            "chem-201",
+            &guide,
+            Some("Chemistry Lab Guide"),
+            homeworky::courses::CourseMaterialRole::Textbook,
+        )
+        .expect("add material");
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+    assert_eq!(win.get_available_courses().row_count(), 1);
+    win.set_draft_course_id(SharedString::from("chem-201"));
+    assert_eq!(win.get_draft_course_id().as_str(), "chem-201");
+    win.set_draft_profile_id(SharedString::from("alex"));
+    win.set_draft_job_id(SharedString::from("density-gui-course"));
+    win.set_draft_prompt(SharedString::from(
+        "Title: Density Lab\nWrite a 200 word lab report.\n1. Compute aluminum density.\n",
+    ));
+    win.invoke_start_drafting(false);
+
+    assert!(
+        win.get_active_job_course_line().contains("Chemistry 201"),
+        "expected Chemistry 201 badge, got '{}'",
+        win.get_active_job_course_line()
+    );
+    let layout = data.job("density-gui-course").expect("job layout");
+    let sources = homeworky::sources::read_source_records(&layout.sources_path()).expect("sources");
+    assert_eq!(sources.len(), 1);
+    assert!(sources[0].title.contains("Chemistry Lab Guide"));
+
+    let _ = fs::remove_dir_all(&root);
+}

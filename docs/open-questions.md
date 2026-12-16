@@ -1,6 +1,6 @@
 # Open questions
 
-In priority order, each with its current status and recommendation. Waves 0 through 15 resolved the core architectural, surface, pure-Rust document format, and isolated TLS route questions; remaining open items cover future optional capabilities (vision intake, YouTube editor OAuth, and crate sharing with devvy).
+In priority order, each with its current status and recommendation. Waves 0 through 25 resolved the core architectural, surface, free-text level, passage-retrieval/ALCE, typed authority-boundary, adaptive check, A+ student workflow, per-class context library, pure-Rust document format, and isolated TLS route questions; remaining open items cover future optional capabilities (vision intake, YouTube editor OAuth, neural local TTS, and crate sharing with devvy).
 
 ## 1. License
 
@@ -39,7 +39,7 @@ Baseline shipped in Wave 7 (`src/read_aloud.rs`): local OS TTS (`say` on macOS, 
 
 ## 9. When the assignment's level and the profile disagree (resolved)
 
-Resolved in Wave 1 (`src/intake.rs`): intake flags the mismatch, pitches to the bound profile by default, and supports `--level <override>` per job without mutating the stored profile.
+Resolved in Waves 1 and 18 (`src/profile.rs`, `src/intake.rs`): free-text Unicode Level preserves original wording (or blank/unspecified with zero Grade 10 fallback), intake flags profile-vs-assignment mismatches transparently without mutating saved profiles, and `--level <override>` overrides a single job cleanly.
 
 ## 10. How a grade or level advances (resolved)
 
@@ -67,7 +67,7 @@ Resolved across Waves 1 through 15: CLI (`homeworky`), portable Agent Skill (`sk
 
 ## 16. CI toolchain install (resolved)
 
-Resolved in `.github/workflows/ci.yml`: uses the self-hosted Linux runner's shared `rustup` to install the toolchain pinned in `rust-toolchain.toml`.
+Resolved in `.github/workflows/ci.yml`: uses the organization's self-hosted Linux x64, Windows x64, and macOS ARM64 runners' shared `rustup` to install the toolchain pinned in `rust-toolchain.toml`, with zero hosted fallback.
 
 ## 17. Name (open)
 

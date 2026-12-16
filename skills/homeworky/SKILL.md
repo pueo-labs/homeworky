@@ -1,6 +1,6 @@
 ---
 name: homeworky
-description: Draft, research, refine, review, and study assignments, essays, book reports, lab reports, worksheets, and research papers using the local homeworky CLI pipeline; trigger when the user shares an assignment prompt, rubric, worksheet, brief, or study material, or asks for Quick lessons, Quiz me, or retuning a draft.
+description: Draft, research, refine, review, and study assignments, essays, book reports, lab reports, worksheets, problem sets, and research papers using the local homeworky CLI pipeline; trigger when the user shares an assignment prompt, rubric, worksheet, brief, class context, or study material, or asks for Quick lessons, Quiz me, or retuning a draft.
 license: Apache-2.0
 compatibility: requires homeworky binary on PATH
 ---
@@ -11,25 +11,31 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
 
 ## Workflow
 
-1. Check or create a local profile (`name`, `level`, `language`, `locale`, `culture`, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):
+1. Check or create a local profile (`name`, free-text `level`, `language`, `locale`, `culture`, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):
    - `homeworky profile list`
-   - `homeworky profile set <id> --name "<Name>" --level <grade-10|undergraduate|...> --locale <en-US> [--style-guide APA] [--writing-prefs "<prefs>"] [--about "<bio>"]`
-2. Inspect available local and opt-in routes (read-only, local-first):
+   - `homeworky profile set <id> --name "<Name>" --level "<10th grade honors|PhD|...>" --locale <en-US> [--style-guide APA] [--writing-prefs "<prefs>"] [--about "<bio>"]`
+2. Optionally set up or reuse a permanent per-class context library (`<data-dir>/courses/<course-id>/`) for syllabi, textbooks, lecture notes, formula sheets, and cross-assignment continuity:
+   - `homeworky course list` / `homeworky course create <course-id> --title "<Course>"`
+   - `homeworky course add-doc <course-id> --file <doc.md> --role <syllabus|textbook|lecture-notes|formula-sheet|reference>`
+3. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`
-3. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`):
-   - `homeworky intake --job <job-id> --profile <id> --file <prompt.txt> [--example <prior.txt>]`
+4. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`; bind a class library with `--course`):
+   - `homeworky intake --job <job-id> --profile <id> [--course <course-id>] --file <prompt.txt> [--example <prior.txt>] [--level "<override>"]`
    - Answer open questions via `homeworky answer <job-id> --id Q1 --value "<answer>"`
-4. Preview the quota plan (dry-run, zero calls) or check job status:
+   - Optionally inspect the A+ Student workflow plan and distill `research/concept-notes.md` via `homeworky workflow <job-id> --write-notes`
+5. Preview the quota plan (dry-run, zero calls) or check job status:
    - `homeworky plan --job <job-id> --write`
    - `homeworky status [<job-id>] [--json]`
-5. Run or resume Stages 2 through 9 (writes finished deliverable to `output/<job-id>/` first, then `study-guide.md` with Quick lessons and `handoff.md`):
+6. Run or resume Stages 2 through 9 (writes finished deliverable to `output/<job-id>/` first, then `study-guide.md` with Quick lessons and `handoff.md`):
    - `homeworky run <job-id> --model <model> [--local-url http://127.0.0.1:11434] [--judge-model <other-family-model>]`
    - `homeworky resume <job-id> --model <model>`
-6. Optional post-delivery actions (never delay or gate the deliverable):
+7. Verify and run optional post-delivery actions (never delay or gate the deliverable):
+   - `homeworky check <job-id>` (ALCE citation support) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>`
+   - `homeworky course remember <course-id> --job <job-id>`
    - `homeworky retune <job-id> --feedback "<one-line adjustment>"`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky read <job-id> [--2m | --15m | --full] [--script]`
-   - `homeworky eval --writer-model <model> --judge-model <other-family-model>`
+   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`
 
 ## Guardrails

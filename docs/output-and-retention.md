@@ -20,6 +20,7 @@ Next to the document, `output/` also holds a first-class `study-guide.md` and a 
 ```text
 <data-dir>/
   profiles/                 never auto-deleted
+  courses/<course-id>/      per-class syllabi, textbooks, notes, and history; never auto-deleted
   config.json               includes retention_days (default 180), caps, and enabled routes
   work/<job-id>/            working files; eligible for prune
   output/<job-id>/          finished deliverables; never auto-deleted
@@ -34,13 +35,11 @@ The default data directory follows the usual platform conventions (XDG on Linux)
 ## Pruning rules
 
 - Default retention for `work/` is 180 days, counted from the job's last write, and is configurable.
-- `output/`, `profiles/`, and the config file are never auto-deleted.
+- `output/`, `profiles/`, `courses/`, and the config file are never auto-deleted.
 - Nothing is deleted silently, including at startup. `homeworky prune` lists what would be removed and applies the deletions only with an explicit confirm (`--apply` or an interactive yes).
 - A job can pin its work folder (`homeworky pin`) so it is skipped until unpinned.
-- Prune never follows symlinks out of `work/`, and it refuses a path that would touch `output/` or `profiles/`.
+- Prune never follows symlinks out of `work/`, and it refuses a path that would touch `output/`, `profiles/`, or `courses/`.
 
 ## Formats
 
-How a filled or composed file is written, and whether that needs a library or a system tool, is an open question. No format crate is added until that is decided. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
-
-Compose jobs produce structured Markdown (`deliverable.md`) in `output/<job-id>/` with header, name, and date filled, plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` when `--docx` is passed (zero Cargo format crates). Fill jobs write `filled-draft.md`, structured `answers.json`, and `original.txt` (from user `source-*.txt` brief files only). Native DOCX, ODT, and PDF AcroForm form-field writers remain an open question.
+Core `homeworky` CLI stays zero external dependencies: Compose jobs produce structured Markdown (`deliverable.md`) in `output/<job-id>/` with header, name, and date filled, plus optional sandboxed `.docx` export via system `pandoc --sandbox --from=markdown-raw_html` when `--docx` is passed. Fill jobs write `filled-draft.md`, structured `answers.json` keyed per task, and `original.txt` (from user `source-*.txt` brief files only). Both-mode jobs write both sets cleanly. Companion workspace crate `crates/homeworky-docs` (`unsafe_code = "forbid"`, pure Rust) adds native `.pdf`/`.docx`/`.odt` text and rubric extraction, package-preserving DOCX `<w:sdt>`/legacy and ODT form fill-in, and pure-Rust `.docx` export wired directly into `homeworky-gui`. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).

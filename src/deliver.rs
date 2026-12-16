@@ -341,10 +341,11 @@ fn write_fill_deliverable(
     )?;
 
     // Structured answers.json keyed to task IDs.
+    let parsed_sections = parse_markdown_h2_sections(body);
     let mut answer_items = Vec::new();
-    for task in &reqs.tasks {
-        let snippet = extract_task_answer(body, &task.id)
-            .unwrap_or_else(|| body.lines().take(3).collect::<Vec<_>>().join(" "));
+    for (task_idx, task) in reqs.tasks.iter().enumerate() {
+        let snippet =
+            extract_task_answer_for_task(body, &parsed_sections, task, task_idx, reqs.tasks.len());
         answer_items.push(JsonValue::Object(vec![
             ("task_id".into(), JsonValue::string(&task.id)),
             ("prompt".into(), JsonValue::string(&task.description)),
@@ -384,7 +385,8 @@ fn write_fill_deliverable(
     let _ = writeln!(filled);
     let _ = writeln!(filled, "# {} (Filled Draft)", reqs.title);
     let _ = writeln!(filled);
-    filled.push_str(body.trim());
+    let clean_body = strip_leading_h1_title(body);
+    filled.push_str(&clean_body);
     let _ = writeln!(filled);
     let _ = writeln!(filled);
     let _ = writeln!(
@@ -397,12 +399,228 @@ fn write_fill_deliverable(
     Ok(path)
 }
 
-fn extract_task_answer(body: &str, task_id: &str) -> Option<String> {
+fn strip_leading_h1_title(body: &str) -> String {
+    let trimmed = body.trim();
+    let mut lines = trimmed.lines();
+    if let Some(first) = lines.next()
+        && first.trim().starts_with("# ")
+    {
+        return lines.collect::<Vec<_>>().join("\n").trim().to_owned();
+    }
+    trimmed.to_owned()
+}
+
+fn parse_markdown_h2_sections(body: &str) -> Vec<(String, String)> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut current_heading: Option<String> = None;
+    let mut current_lines: Vec<String> = Vec::new();
+
+    let flush = |sections: &mut Vec<(String, String)>,
+                 heading: &mut Option<String>,
+                 lines: &mut Vec<String>| {
+        if let Some(h) = heading.take() {
+            let clean = compact_answer_lines(lines);
+            sections.push((h, clean));
+            lines.clear();
+        }
+    };
+
+    for raw in body.lines() {
+        let trimmed = raw.trim();
+        if let Some(h) = trimmed.strip_prefix("## ") {
+            flush(&mut sections, &mut current_heading, &mut current_lines);
+            current_heading = Some(h.trim().to_owned());
+        } else if current_heading.is_some() {
+            current_lines.push(trimmed.to_owned());
+        }
+    }
+    flush(&mut sections, &mut current_heading, &mut current_lines);
+    sections
+}
+
+fn compact_answer_lines(lines: &[String]) -> String {
+    let joined = lines
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !is_rule_only(l))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    bound_chars(&joined, 600)
+}
+
+fn is_rule_only(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.len() >= 3
+        && trimmed
+            .bytes()
+            .all(|b| matches!(b, b'-' | b'*' | b'_' | b'='))
+}
+
+fn bound_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let prefix: String = text.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{}...", prefix.trim_end())
+    }
+}
+
+fn task_match_keywords(description: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "your",
+        "each",
+        "item",
+        "write",
+        "answer",
+        "show",
+        "work",
+        "using",
+        "what",
+        "which",
+        "following",
+    ];
+    let first_line = description.lines().next().unwrap_or(description);
+    first_line
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| w.chars().count() >= 3 && !STOP.contains(&w.as_str()))
+        .collect()
+}
+
+fn extract_task_answer_for_task(
+    body: &str,
+    sections: &[(String, String)],
+    task: &crate::schema::RequirementTask,
+    task_idx: usize,
+    total_tasks: usize,
+) -> String {
+    // 1. Direct section heading match by explicit task ID (`## ... [T1]`).
+    if let Some((_, content)) = sections
+        .iter()
+        .find(|(h, c)| !c.is_empty() && contains_whole_task_id(h, &task.id))
+    {
+        return content.clone();
+    }
+
+    // 2. Section heading keyword overlap against the task's prompt line (preferred over
+    //    a summary `## Conclusion` section whose body mentions multiple task IDs together).
+    if !sections.is_empty() {
+        let keywords = task_match_keywords(&task.description);
+        let first_label = task
+            .description
+            .lines()
+            .next()
+            .and_then(|l| l.split_once(':'))
+            .map(|(head, _)| head.trim().to_lowercase());
+        let mut best: Option<(usize, usize)> = None;
+        for (idx, (heading, content)) in sections.iter().enumerate() {
+            if content.is_empty() {
+                continue;
+            }
+            let h_lower = heading.to_lowercase();
+            let mut score = keywords
+                .iter()
+                .filter(|kw| h_lower.contains(kw.as_str()))
+                .count();
+            if let Some(ref lbl) = first_label
+                && lbl.chars().count() >= 3
+                && (h_lower.contains(lbl.as_str()) || lbl.contains(h_lower.as_str()))
+            {
+                score += 4;
+            }
+            if score > 0 && best.is_none_or(|(_, best_score)| score > best_score) {
+                best = Some((idx, score));
+            }
+        }
+        if let Some((best_idx, _)) = best {
+            return sections[best_idx].1.clone();
+        }
+
+        // 3. Dedicated section body match when this task ID appears in a section body.
+        if let Some((_, content)) = sections
+            .iter()
+            .find(|(_, c)| !c.is_empty() && contains_whole_task_id(c, &task.id))
+        {
+            return content.clone();
+        }
+
+        // 4. 1-to-1 section order correspondence when section count matches task count.
+        if sections.len() == total_tasks
+            && let Some((_, content)) = sections.get(task_idx)
+            && !content.is_empty()
+        {
+            return content.clone();
+        }
+    }
+
+    // 5. Direct line match by explicit task ID when no `## ` sections matched.
+    if let Some(snippet) = extract_task_answer_by_id(body, &task.id) {
+        return snippet;
+    }
+
+    // 5. Numbered item prefix match (`1. `, `1) `, `**1.`).
+    if let Some(snippet) = extract_numbered_line_answer(body, task.number) {
+        return snippet;
+    }
+
+    // 6. Clean substantive fallback (never returns bare horizontal rules `---`).
+    let clean_lines: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !is_rule_only(l))
+        .take(3)
+        .map(str::to_owned)
+        .collect();
+    compact_answer_lines(&clean_lines)
+}
+
+fn extract_task_answer_by_id(body: &str, task_id: &str) -> Option<String> {
     let lines: Vec<&str> = body.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
         if contains_whole_task_id(line, task_id) {
-            let chunk = lines[idx..lines.len().min(idx + 4)].join(" ");
-            return Some(chunk.trim().to_owned());
+            let chunk: Vec<String> = lines[idx..lines.len().min(idx + 5)]
+                .iter()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty() && !is_rule_only(l))
+                .collect();
+            let joined = compact_answer_lines(&chunk);
+            if !joined.is_empty() {
+                return Some(joined);
+            }
+        }
+    }
+    None
+}
+
+fn extract_numbered_line_answer(body: &str, number: u64) -> Option<String> {
+    let prefixes = [
+        format!("{number}. "),
+        format!("{number}) "),
+        format!("**{number}."),
+        format!("**{number})"),
+    ];
+    let lines: Vec<&str> = body.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if prefixes.iter().any(|p| trimmed.starts_with(p)) {
+            let chunk: Vec<String> = lines[idx..lines.len().min(idx + 4)]
+                .iter()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty() && !is_rule_only(l))
+                .collect();
+            let joined = compact_answer_lines(&chunk);
+            if !joined.is_empty() {
+                return Some(joined);
+            }
         }
     }
     None
