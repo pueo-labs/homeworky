@@ -55,7 +55,7 @@ cargo test --workspace --locked
 cargo run -p homeworky --locked --quiet -- stages
 ```
 
-Also validate `skills/homeworky` and `homeworky-plugin/skills/homeworky` with `skills-ref validate` (CI runs both on the self-hosted Linux runner) and maintain at least 80 percent line coverage for implemented Rust code.
+Also validate `skills/homeworky` and `homeworky-plugin/skills/homeworky` with `skills-ref validate` (CI runs both on the Linux CI runner) and maintain at least 80 percent line coverage for implemented Rust code.
 
 Toolchain: pinned in `rust-toolchain.toml`. Do not restate the version here.
 

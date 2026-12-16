@@ -17,18 +17,12 @@ permissions:
 jobs:
   check:
     name: fmt, clippy, test
-    # Private repository: the organization's self-hosted Linux runners only.
-    # Do not copy this label set into a public repository.
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        # The runner service starts without ~/.cargo/bin on PATH. The shared rustup lives
-        # there and jobs install the pinned toolchain through it. Nothing goes into _work/_tool.
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         # rust-toolchain.toml names the version and components.
         run: |
@@ -50,9 +44,6 @@ jobs:
           if command -v uvx >/dev/null 2>&1; then
             uvx --from "$SKILLS_REF_SRC" skills-ref validate skills/homeworky
             uvx --from "$SKILLS_REF_SRC" skills-ref validate homeworky-plugin/skills/homeworky
-          elif [ -x "$HOME/.local/bin/uvx" ]; then
-            "$HOME/.local/bin/uvx" --from "$SKILLS_REF_SRC" skills-ref validate skills/homeworky
-            "$HOME/.local/bin/uvx" --from "$SKILLS_REF_SRC" skills-ref validate homeworky-plugin/skills/homeworky
           else
             VENV_DIR="$(mktemp -d)"
             trap 'rm -rf "$VENV_DIR"' EXIT
@@ -64,21 +55,12 @@ jobs:
 
   windows-check:
     name: windows (clippy, test)
-    # Private repository: the organization's self-hosted Windows runner only.
-    # Do not copy this label set into a public repository.
-    runs-on: [self-hosted, Windows, X64, pueo-windows]
-    timeout-minutes: 30
+    runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        shell: pwsh
-        run: |
-          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) {
-            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
-          }
       - name: Install the pinned toolchain
         shell: pwsh
         run: |
@@ -97,16 +79,12 @@ jobs:
 
   macos-check:
     name: macos (clippy, test)
-    # Private repository: the organization's self-hosted macOS ARM64 runners only.
-    # Do not copy this label set into a public repository.
-    runs-on: [self-hosted, macOS, ARM64, pueo-macos]
-    timeout-minutes: 30
+    runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install --no-self-update

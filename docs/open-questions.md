@@ -67,11 +67,11 @@ Resolved across Waves 1 through 15: CLI (`homeworky`), portable Agent Skill (`sk
 
 ## 16. CI toolchain install (resolved)
 
-Resolved in `.github/workflows/ci.yml`: uses the organization's self-hosted Linux x64, Windows x64, and macOS ARM64 runners' shared `rustup` to install the toolchain pinned in `rust-toolchain.toml`, with zero hosted fallback.
+Resolved in `.github/workflows/ci.yml`: uses GitHub-hosted Linux x64 (`ubuntu-latest`), Windows x64 (`windows-latest`), and macOS ARM64 (`macos-latest`) runners for this public repository, installing the exact toolchain pinned in `rust-toolchain.toml`.
 
-## 17. Name (open)
+## 17. Name (resolved)
 
-The name is a working name; see the [name check](research/2026-12-05-name-check.md). Recommendation: keep it while private.
+Published publicly as `homeworky` (`pueo-labs/homeworky`); see the [name check](research/2026-12-05-name-check.md).
 
 ## 18. Default budget share per job (partially resolved)
 

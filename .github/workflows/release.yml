@@ -14,14 +14,12 @@ permissions:
 jobs:
   package-linux:
     name: package linux-x64
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         run: rustup toolchain install --no-self-update
       - name: Build native release binaries
@@ -45,19 +43,12 @@ jobs:
 
   package-windows:
     name: package windows-x64
-    runs-on: [self-hosted, Windows, X64, pueo-windows]
-    timeout-minutes: 35
+    runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        shell: pwsh
-        run: |
-          $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-          if (Test-Path $cargoBin) {
-            Add-Content -Path $env:GITHUB_PATH -Value $cargoBin
-          }
       - name: Install the pinned toolchain
         shell: pwsh
         run: rustup toolchain install --no-self-update
@@ -85,14 +76,12 @@ jobs:
 
   package-macos:
     name: package macos-arm64
-    runs-on: [self-hosted, macOS, ARM64, pueo-macos]
-    timeout-minutes: 35
+    runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put the runner's rustup on PATH
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         run: rustup toolchain install --no-self-update
       - name: Build native release binaries
@@ -113,3 +102,47 @@ jobs:
             dist/homeworky-macos-arm64.tar.gz
             dist/homeworky-macos-arm64.sha256
           if-no-files-found: error
+
+  publish-release:
+    name: publish github release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-linux, package-windows, package-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Verify downloaded archive checksums
+        run: |
+          (cd release-assets && sha256sum -c homeworky-linux-x64.sha256 homeworky-windows-x64.sha256 homeworky-macos-arm64.sha256)
+          cp install.sh install.ps1 release-assets/
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          {
+            printf '%s\n' "Native prebuilt release binaries for Linux (x64), Windows (x64), and macOS (ARM64), including \`homeworky\`, \`homeworky-gui\`, \`homeworky-tui\`, and \`homeworky-mcp\`."
+            printf '\n### Quick Install (SHA-256 verified)\n\n'
+            printf '**macOS (ARM64) & Linux (x64):**\n```sh\n'
+            printf 'curl -fsSL https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.sh | sh\n'
+            printf '```\n\n'
+            printf '**Windows (PowerShell, x64):**\n```powershell\n'
+            printf 'irm https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.ps1 | iex\n'
+            printf '```\n\n'
+            printf 'See [CHANGELOG.md](https://github.com/pueo-labs/homeworky/blob/main/CHANGELOG.md) for full details.\n'
+          } > "$NOTES_FILE"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "homeworky $TAG" --notes-file "$NOTES_FILE"
+          fi
