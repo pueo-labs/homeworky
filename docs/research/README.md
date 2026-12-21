@@ -32,6 +32,7 @@ The [agent-plugin note](2026-12-06-agent-plugins.md) also uses `[P]` (primary do
 | [Adapter conformance](adapter-conformance.md) | Wave 2 measured CLI flags, JSON envelopes, and `retonr 0.1.0` conformance against installed binaries. |
 | [Multi-model survey](multi-model-survey.md) | Wave 8 survey of multi-model drafting and blind-evaluation tooling prior to novelty claims. |
 | [GUI spike](gui-spike.md) | Wave 10 evaluation of Slint 1.19.1 vs iced 0.14.0 (accessibility, binary footprint, system fonts, license). |
+| [Methodology and benchmarks](methodology-and-benchmarks.md) | Waves 42-44 mathematical specs for Okapi BM25, `FActScore`/`VeriScore` atomic checks, psychometric stats, BKT mastery, and `LearnLM` audits. |
 
 
 ## Measured verification

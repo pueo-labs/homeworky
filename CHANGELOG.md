@@ -7,10 +7,13 @@ All notable changes to `homeworky` are documented in this file.
 ### Added
 - Strictly local vision-model intake (`src/vision.rs`, `homeworky intake --vision-model`, and desktop intake Vision Model input) supporting PNG, JPEG, and WEBP scans over loopback HTTP endpoints while keeping raw image files untouched in `brief/`.
 - Local offline neural speech synthesis via Piper (`src/read_aloud.rs`, `homeworky read --piper-model --piper-bin --out`) with `.onnx` regular-file and symlink validation plus environment-stripped `stdin` text piping.
-- Cross-surface Study Buddy tutor parity: interactive Study Buddy tutor controls in the terminal UI (`crates/homeworky-tui` Tab 3) and stateless session-only MCP `tutor` tool (`crates/homeworky-mcp`) that never reads or writes saved tutor notes.
+- Cross-surface Study Buddy tutor parity with Bayesian Knowledge Tracing mastery and pedagogy audits (`src/tutor.rs`, `crates/homeworky-tui` Tab 3, stateless session-only MCP `tutor` tool in `crates/homeworky-mcp`) featuring `BktSkillState`, `MasteryBand`, exponential forgetting-curve review scheduling, concept-anchored general tutoring with multilingual reasoning cues, and `LearnLM` 5-principle `PedagogicalAudit`.
+- Okapi BM25 passage retrieval (`k1=1.2, b=0.75`), `FActScore`/`VeriScore` atomic claim decomposition and selective verifiability filtering, normalized exhaustive numeric grounding, bidirectional negation and directional antonym checks (`increase`/`decrease`, `allow`/`prohibit`, `before`/`after`), Stage 8 directional polish guards, and content-coherent `StageDigestManifest` source hashing (`src/passages.rs`, `src/qa.rs`, `src/adaptive.rs`).
+- Psychometric evaluation statistics (`src/stats.rs`, `src/eval.rs`, `src/drafting.rs`): exact two-sided binomial sign-test `p`-values, Wilson 95% score intervals, Cohen's kappa, nominal and ordinal Krippendorff's alpha, `JudgeBiasDiagnostics` (primacy and verbosity bias rates), word-budget-calibrated `score_candidate_deterministic`, and position-consistent-only pairwise section judging.
+- Formal methodology and limitations specification ([docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md)).
 
 ### Changed
-- Audited workspace test coverage (`83.83%` lines, `80.29%` regions, `81.96%` functions), regenerated and verified all 6 desktop screenshots, and synchronized support matrix, CLI, security, architecture, roadmap, README, and skill docs.
+- Audited workspace test coverage (`84.22%` lines, `80.73%` regions, `82.53%` functions), regenerated and verified all 6 desktop screenshots, and synchronized support matrix, CLI, security, architecture, methodology, roadmap, README, and skill docs.
 
 ## [0.3.0] - 2026-12-21
 

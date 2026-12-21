@@ -4,7 +4,7 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
-## Completed waves (Waves 0 through 40)
+## Completed waves (Waves 0 through 45)
 
 ### Wave 0: Foundations (complete)
 - Repository setup, Apache-2.0 license, architecture/non-goals/research notes, zero-dependency Rust CLI naming the nine stages, and CI checks (`fmt`, `clippy`, `test`).
@@ -130,6 +130,20 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 
 ### Wave 40: Workspace coverage audit, refreshed screenshots, hardening, and docs sync (complete)
 - Verified workspace Rust line coverage via `cargo llvm-cov --workspace --locked`, regenerated all six 1280x800 desktop PNGs against live engine data, ran cross-crate security/dash audits, and updated `docs/support-matrix.md`, `docs/open-questions.md`, `docs/security.md`, `docs/cli-and-surfaces.md`, `README.md`, and `SKILL.md`.
+
+### Wave 42: Okapi BM25 retrieval, atomic `FActScore`/`VeriScore` verification, and coherent digests (complete)
+- Upgraded `src/passages.rs` from unweighted set matching to Robertson-Zaragoza Okapi BM25 (`k1=1.2, b=0.75`) with document-length normalization and `2.0x` heading weight, added `decompose_atomic_claims` (`FActScore`), selective `is_verifiable_claim` (`VeriScore`), normalized exhaustive numeric grounding, bidirectional negation, and directional antonym checks (`increase`/`decrease`, `allow`/`prohibit`, `before`/`after`).
+- Added `check_polish_directional_preservation` and atomic precision/recall telemetry in `src/qa.rs`, plus stored-source content hashing inside `StageDigestManifest::compute` (`src/adaptive.rs`, `tests/wave42_bm25_factscore_and_invariants.rs`).
+
+### Wave 43: Psychometric evaluation statistics and debiased section judging (complete)
+- Added `src/stats.rs` computing exact two-sided binomial sign-test `p`-values, Wilson 95% score intervals, Cohen's kappa, nominal/ordinal Krippendorff's alpha, and `JudgeBiasDiagnostics` wired into `EvalReport` (`src/eval.rs`).
+- Upgraded Stage 4 candidate selection (`src/drafting.rs`) with `score_candidate_deterministic` (budget adherence + stock-phrasing penalties replacing raw length rewards) and position-consistent-only AB/BA judge credit (`tests/wave43_psychometrics_and_debiased_judging.rs`).
+
+### Wave 44: Bayesian Knowledge Tracing, spaced review, and `LearnLM` pedagogy audit (complete)
+- Added `BktSkillState`, `MasteryBand`, exponential forgetting-curve review scheduling, concept-anchored general tutoring with multilingual reasoning cues, and deterministic 5-principle `PedagogicalAudit` in `src/tutor.rs`, surfaced in `homeworky-tui` and stateless MCP `tutor` (`tests/wave44_bkt_cognitive_tutor_and_learnlm.rs`).
+
+### Wave 45: Methodology specification, final audit, and `v0.4.0` readiness (complete)
+- Published [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md), ran final workspace security/dash/coverage checks, and synchronized documentation, skills, and release notes for `v0.4.0`.
 
 ## Future and optional waves
 

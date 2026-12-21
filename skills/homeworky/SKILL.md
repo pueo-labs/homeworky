@@ -31,12 +31,12 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky run <job-id> --model <model> [--local-url http://127.0.0.1:11434] [--judge-model <other-family-model>]`
    - `homeworky resume <job-id> --model <model>`
 7. Verify and run optional post-delivery actions (never delay or gate the deliverable):
-   - `homeworky check <job-id>` (ALCE citation support) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>`
+   - `homeworky check <job-id>` (ALCE + atomic `FActScore`/`VeriScore` citation support) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>`
    - `homeworky research --job <job-id> --saved-web <path> [url] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>]` (optional dated web evidence)
    - `homeworky course remember <course-id> --job <job-id>`
    - `homeworky retune <job-id> --feedback "<one-line adjustment>"`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
-   - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor; memory stays session-only unless approved in `tutor-notes/`)
+   - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor with in-session BKT mastery and `LearnLM` pedagogy checks; memory stays session-only unless approved in `tutor-notes/`)
    - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`
    - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`

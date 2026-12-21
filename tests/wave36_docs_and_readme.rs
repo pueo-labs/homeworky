@@ -77,6 +77,7 @@ fn skills_are_identical_and_primary_docs_avoid_em_or_en_dashes() {
         "docs/support-matrix.md",
         "docs/open-questions.md",
         "docs/design/quick-lessons.md",
+        "docs/research/methodology-and-benchmarks.md",
         "skills/homeworky/SKILL.md",
         "homeworky-plugin/skills/homeworky/SKILL.md",
     ] {

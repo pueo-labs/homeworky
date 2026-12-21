@@ -15,5 +15,6 @@
 - [Non-goals](non-goals.md): privacy, credentials, money, and scope boundaries.
 - [Open questions](open-questions.md): resolved decisions and remaining future items.
 - [Local evaluation reports](eval/wave25-k-to-phd-local-eval.md): [Wave 8](eval/wave8-local-eval.md), [Wave 17](eval/wave17-local-eval.md), and [Wave 25](eval/wave25-k-to-phd-local-eval.md) `$0` local Ollama results.
-- [Research notes](research/README.md): cited sources, adapter conformance, multi-model survey, and GUI spike.
+- [Methodology and benchmarks](research/methodology-and-benchmarks.md): Okapi BM25 retrieval, `FActScore`/`VeriScore` atomic verification, `src/stats.rs` psychometric tests, debiased judging, BKT mastery, and `LearnLM` pedagogy audits.
+- [Research notes](research/README.md): cited sources, adapter conformance, multi-model survey, methodology note, and GUI spike.
 - [Changelog](../CHANGELOG.md) and [AGENTS.md](../AGENTS.md): release history and contributor invariants.
