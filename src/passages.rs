@@ -473,12 +473,21 @@ pub fn load_source_full_text(work_dir: &Path, rec: &SourceRecord) -> String {
     rec.excerpt.clone()
 }
 
+#[derive(Clone)]
+struct CandidateFeatures {
+    pref: PassageRef,
+    body_tf: HashMap<String, usize>,
+    heading_tf: HashMap<String, usize>,
+    doc_len: usize,
+}
+
 /// Retrieves the highest-relevance passages across `sources` strictly within `char_budget`,
-/// using section/lexical scoring over the full stored source artifacts.
+/// using Okapi BM25 section/lexical scoring over the full stored source artifacts.
 ///
 /// When `include_model_research` is `false`, `SourceKind::ModelResearch` notes are excluded so
 /// only independent primary sources (books, transcripts, saved/fetched web evidence) participate.
 #[must_use]
+#[allow(clippy::cast_precision_loss)]
 pub fn retrieve_relevant_passages(
     work_dir: &Path,
     sources: &[SourceRecord],
@@ -493,9 +502,11 @@ pub fn retrieve_relevant_passages(
     let query_tokens = extract_query_tokens(query);
     let query_bigrams = extract_bigrams(&query_tokens);
     let query_numbers = extract_numeric_tokens(query);
+    let unique_query_terms = dedup_terms_in_order(&query_tokens);
 
-    let mut all_candidates: Vec<(PassageRef, HashSet<String>, HashSet<String>)> = Vec::new();
+    let mut all_candidates: Vec<CandidateFeatures> = Vec::new();
     let mut doc_freq: HashMap<String, usize> = HashMap::new();
+    let mut total_body_len = 0usize;
 
     for rec in sources {
         if !include_model_research && rec.kind == SourceKind::ModelResearch {
@@ -503,14 +514,14 @@ pub fn retrieve_relevant_passages(
         }
         let full_text = load_source_full_text(work_dir, rec);
         let (artifact_version, artifact_digest) = artifact_version_and_digest(full_text.as_bytes());
-        let chunks = split_document_passages(&full_text, DEFAULT_PASSAGE_CHARS);
-        for chunk in chunks {
-            let body_tokens: HashSet<String> =
-                extract_query_tokens(&chunk.text).into_iter().collect();
-            let heading_tokens: HashSet<String> = extract_query_tokens(&chunk.section_path)
-                .into_iter()
-                .collect();
-            for tok in body_tokens.union(&heading_tokens) {
+        for chunk in split_document_passages(&full_text, DEFAULT_PASSAGE_CHARS) {
+            let body_list = extract_query_tokens(&chunk.text);
+            let doc_len = body_list.len();
+            total_body_len = total_body_len.saturating_add(doc_len);
+            let body_tf = build_term_freq(&body_list);
+            let heading_tf = build_term_freq(&extract_query_tokens(&chunk.section_path));
+            let distinct: HashSet<&String> = body_tf.keys().chain(heading_tf.keys()).collect();
+            for tok in distinct {
                 *doc_freq.entry(tok.clone()).or_insert(0) += 1;
             }
             let pref = PassageRef {
@@ -526,25 +537,30 @@ pub fn retrieve_relevant_passages(
                 text: chunk.text,
                 relevance_score: 0,
             };
-            all_candidates.push((pref, body_tokens, heading_tokens));
+            all_candidates.push(CandidateFeatures {
+                pref,
+                body_tf,
+                heading_tf,
+                doc_len,
+            });
         }
     }
 
     let total_docs = all_candidates.len().max(1);
+    let avgdl = (total_body_len as f64 / total_docs as f64).max(1.0);
     let mut scored: Vec<PassageRef> = all_candidates
         .into_iter()
-        .map(|(mut pref, body_tokens, heading_tokens)| {
-            pref.relevance_score = score_passage(
-                &pref,
-                &body_tokens,
-                &heading_tokens,
-                &query_tokens,
+        .map(|mut feat| {
+            feat.pref.relevance_score = score_passage_bm25(
+                &feat,
+                &unique_query_terms,
                 &query_bigrams,
                 &query_numbers,
                 &doc_freq,
                 total_docs,
+                avgdl,
             );
-            pref
+            feat.pref
         })
         .collect();
 
@@ -558,54 +574,83 @@ pub fn retrieve_relevant_passages(
     select_within_budget(scored, char_budget)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn score_passage(
-    pref: &PassageRef,
-    body_tokens: &HashSet<String>,
-    heading_tokens: &HashSet<String>,
-    query_tokens: &[String],
+fn dedup_terms_in_order(tokens: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for tok in tokens {
+        if seen.insert(tok.clone()) {
+            out.push(tok.clone());
+        }
+    }
+    out
+}
+
+fn build_term_freq(tokens: &[String]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for tok in tokens {
+        *counts.entry(tok.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn score_passage_bm25(
+    feat: &CandidateFeatures,
+    query_terms: &[String],
     query_bigrams: &[(String, String)],
     query_numbers: &HashSet<String>,
     doc_freq: &HashMap<String, usize>,
     total_docs: usize,
+    avgdl: f64,
 ) -> u64 {
-    let mut score = 0_u64;
-    let mut unique_hits = HashSet::new();
-    for tok in query_tokens {
-        let df = doc_freq.get(tok).copied().unwrap_or(1).max(1);
-        // Integer IDF-like rarity boost: rarer terms across the corpus carry higher weight.
-        let rarity = ((total_docs * 10) / df).clamp(2, 40) as u64;
-        if body_tokens.contains(tok) && unique_hits.insert(tok.clone()) {
-            score = score.saturating_add(rarity);
+    const BM25_K1: f64 = 1.2;
+    const BM25_B: f64 = 0.75;
+
+    let n = total_docs.max(1) as f64;
+    let dl = feat.doc_len as f64;
+    let mut score = 0.0_f64;
+    let mut matched_any = false;
+
+    for tok in query_terms {
+        let df = doc_freq.get(tok).copied().unwrap_or(0) as f64;
+        let idf = (((n - df + 0.5) / (df + 0.5)) + 1.0).ln().max(0.0);
+        if let Some(&tf_raw) = feat.body_tf.get(tok) {
+            matched_any = true;
+            let tf = tf_raw as f64;
+            let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avgdl);
+            score += idf * (tf * (BM25_K1 + 1.0)) / denom.max(f64::EPSILON);
         }
-        if heading_tokens.contains(tok) {
-            score = score.saturating_add(rarity.saturating_mul(2));
+        if let Some(&htf_raw) = feat.heading_tf.get(tok) {
+            matched_any = true;
+            let htf = htf_raw as f64;
+            let h_norm = (htf * (BM25_K1 + 1.0)) / (htf + BM25_K1);
+            score += 2.0 * idf * h_norm;
         }
     }
 
-    let lower_all = format!("{} {}", pref.locator, pref.text).to_ascii_lowercase();
+    let lower_all = format!("{} {}", feat.pref.locator, feat.pref.text).to_ascii_lowercase();
     for (a, b) in query_bigrams {
-        let phrase = format!("{a} {b}");
-        if lower_all.contains(&phrase) {
-            score = score.saturating_add(12);
+        if lower_all.contains(&format!("{a} {b}")) {
+            score += 1.5;
         }
     }
     if !query_numbers.is_empty() {
-        let passage_nums = extract_numeric_tokens(&pref.text);
-        let num_matches = query_numbers.intersection(&passage_nums).count() as u64;
-        score = score.saturating_add(num_matches.saturating_mul(10));
+        let passage_nums = extract_numeric_tokens(&feat.pref.text);
+        let num_matches = query_numbers.intersection(&passage_nums).count() as f64;
+        score += num_matches * 1.25;
     }
-
-    // Boost passages containing explicit exception/condition language when query terms matched.
-    if !unique_hits.is_empty() && contains_exception_cue(&lower_all) {
-        score = score.saturating_add(8);
+    if matched_any && contains_exception_cue(&lower_all) {
+        score += 1.0;
     }
-
-    // Primary independent evidence slightly outranks generated ModelResearch on ties.
-    if pref.kind.is_independent_evidence() && score > 0 {
-        score = score.saturating_add(3);
+    if feat.pref.kind.is_independent_evidence() && score > 0.0 {
+        score += 0.5;
     }
-    score
+    (score * 100.0).round().max(0.0) as u64
 }
 
 fn select_within_budget(scored: Vec<PassageRef>, char_budget: usize) -> Vec<PassageRef> {
@@ -1080,6 +1125,14 @@ pub struct CitationSupportReport {
     pub independent_evidence_cited: Vec<String>,
     /// Distinct independent web evidence IDs (`SavedWebEvidence` or `AuthorizedWebFetch`) cited.
     pub independent_web_evidence_cited: Vec<String>,
+    /// Total atomic sub-claims decomposed from all prose sentences (`FActScore`).
+    pub total_atomic_claims: usize,
+    /// Verifiable atomic sub-claims selected by `VeriScore`-style filtering.
+    pub verifiable_atomic_claims: usize,
+    /// Cited atomic sub-claims resolved against known `sources.jsonl` entries.
+    pub cited_atomic_claims: usize,
+    /// Atomic sub-claims genuinely entailed by their cited source passages.
+    pub supported_atomic_claims: usize,
 }
 
 impl CitationSupportReport {
@@ -1088,6 +1141,28 @@ impl CitationSupportReport {
     #[must_use]
     pub fn all_cited_claims_supported(&self) -> bool {
         self.unsupported_claims.is_empty() && self.unknown_citation_claims.is_empty()
+    }
+
+    /// Atomic claim precision across all cited atomic sub-claims (`1.0` when none are cited).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn atomic_precision(&self) -> f64 {
+        if self.cited_atomic_claims == 0 {
+            1.0
+        } else {
+            self.supported_atomic_claims as f64 / self.cited_atomic_claims as f64
+        }
+    }
+
+    /// Atomic citation recall across all verifiable sub-claims (`1.0` when none are verifiable).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn citation_recall(&self) -> f64 {
+        if self.verifiable_atomic_claims == 0 {
+            1.0
+        } else {
+            self.supported_atomic_claims as f64 / self.verifiable_atomic_claims as f64
+        }
     }
 
     /// Converts this full report into a compact cross-surface [`CitationSupportSummary`].
@@ -1280,9 +1355,9 @@ pub fn read_citation_support_summary(layout: &JobLayout) -> Option<CitationSuppo
     })
 }
 
-/// Audits every claim sentence in `draft` against the actual stored passages of `sources`,
-/// separating syntactic `[S<n>]` citation presence from genuine claim support and independent
-/// evidence coverage.
+/// Audits every claim sentence and decomposed atomic sub-claim in `draft` against stored
+/// passages of `sources`, separating syntactic `[S<n>]` citation presence from atomic
+/// claim entailment, selective `VeriScore` claim filtering, and independent evidence coverage.
 #[must_use]
 pub fn verify_draft_citation_support(
     work_dir: &Path,
@@ -1298,101 +1373,142 @@ pub fn verify_draft_citation_support(
         })
         .collect();
 
-    let mut total_claims = 0usize;
-    let mut syntactically_cited_claims = 0usize;
-    let mut supported_claims = 0usize;
-    let mut unsupported_claims = Vec::new();
-    let mut unknown_citation_claims = Vec::new();
-    let mut model_note_only_claims = Vec::new();
-    let mut uncited_claims = Vec::new();
-    let mut independent_set = HashSet::new();
-    let mut independent_web_set = HashSet::new();
-
+    let mut state = SupportAuditState::default();
     for sentence in split_draft_sentences(draft) {
-        total_claims += 1;
-        let cited_ids = extract_cited_source_ids(&sentence);
-        if cited_ids.is_empty() {
-            if looks_factual_claim(&sentence) {
-                uncited_claims.push(ClaimAudit {
-                    sentence,
-                    cited_ids,
-                    status: ClaimSupportStatus::UncitedFactualClaim,
-                    matched_locator: None,
-                    detail: "Factual claim has no [S<n>] citation.".into(),
-                });
-            }
-            continue;
-        }
-
-        let unknown: Vec<String> = cited_ids
-            .iter()
-            .filter(|id| !source_map.contains_key(id.as_str()))
-            .cloned()
-            .collect();
-        if !unknown.is_empty() {
-            unknown_citation_claims.push(ClaimAudit {
-                sentence,
-                cited_ids: unknown.clone(),
-                status: ClaimSupportStatus::UnknownSourceId,
-                matched_locator: None,
-                detail: format!("Unknown source ID(s): {}", unknown.join(", ")),
-            });
-            continue;
-        }
-
-        syntactically_cited_claims += 1;
-        let only_model_notes = cited_ids
-            .iter()
-            .all(|id| source_map[id.as_str()].0.kind == SourceKind::ModelResearch);
-        if only_model_notes {
-            model_note_only_claims.push(ClaimAudit {
-                sentence: sentence.clone(),
-                cited_ids: cited_ids.clone(),
-                status: ClaimSupportStatus::ModelNoteOnly,
-                matched_locator: None,
-                detail: "Cites only generated model research notes, not independent primary or web evidence.".into(),
-            });
-        }
-
-        let stripped = strip_citation_tags(&sentence);
-        match evaluate_claim_against_sources(&stripped, &cited_ids, &source_map) {
-            Ok((matched_id, _locator)) => {
-                supported_claims += 1;
-                let kind = source_map[matched_id.as_str()].0.kind;
-                if kind.is_independent_evidence() {
-                    independent_set.insert(matched_id.clone());
-                }
-                if kind.is_independent_web_evidence() {
-                    independent_web_set.insert(matched_id);
-                }
-            }
-            Err(reason) => {
-                unsupported_claims.push(ClaimAudit {
-                    sentence,
-                    cited_ids,
-                    status: ClaimSupportStatus::UnsupportedClaim,
-                    matched_locator: None,
-                    detail: reason,
-                });
-            }
-        }
+        audit_sentence_claims(sentence, &source_map, &mut state);
     }
 
-    let mut independent_evidence_cited: Vec<String> = independent_set.into_iter().collect();
+    let mut independent_evidence_cited: Vec<String> = state.independent_set.into_iter().collect();
     independent_evidence_cited.sort();
-    let mut independent_web_evidence_cited: Vec<String> = independent_web_set.into_iter().collect();
+    let mut independent_web_evidence_cited: Vec<String> =
+        state.independent_web_set.into_iter().collect();
     independent_web_evidence_cited.sort();
 
     CitationSupportReport {
-        total_claims,
-        syntactically_cited_claims,
-        supported_claims,
-        unsupported_claims,
-        unknown_citation_claims,
-        model_note_only_claims,
-        uncited_claims,
+        total_claims: state.total,
+        syntactically_cited_claims: state.syntactically_cited,
+        supported_claims: state.supported,
+        unsupported_claims: state.unsupported,
+        unknown_citation_claims: state.unknown_citation,
+        model_note_only_claims: state.model_note_only,
+        uncited_claims: state.uncited,
         independent_evidence_cited,
         independent_web_evidence_cited,
+        total_atomic_claims: state.atomic_total,
+        verifiable_atomic_claims: state.atomic_verifiable,
+        cited_atomic_claims: state.atomic_cited,
+        supported_atomic_claims: state.atomic_supported,
+    }
+}
+
+#[derive(Default)]
+struct SupportAuditState {
+    total: usize,
+    syntactically_cited: usize,
+    supported: usize,
+    atomic_total: usize,
+    atomic_verifiable: usize,
+    atomic_cited: usize,
+    atomic_supported: usize,
+    unsupported: Vec<ClaimAudit>,
+    unknown_citation: Vec<ClaimAudit>,
+    model_note_only: Vec<ClaimAudit>,
+    uncited: Vec<ClaimAudit>,
+    independent_set: HashSet<String>,
+    independent_web_set: HashSet<String>,
+}
+
+fn audit_sentence_claims(
+    sentence: String,
+    source_map: &HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)>,
+    state: &mut SupportAuditState,
+) {
+    state.total += 1;
+    let atoms = decompose_atomic_claims(&sentence);
+    state.atomic_total += atoms.len();
+    let cited_ids = extract_cited_source_ids(&sentence);
+
+    if cited_ids.is_empty() {
+        let verifiable_n = atoms.iter().filter(|a| is_verifiable_claim(a)).count();
+        state.atomic_verifiable += verifiable_n;
+        if verifiable_n > 0 && looks_factual_claim(&sentence) {
+            state.uncited.push(ClaimAudit {
+                sentence,
+                cited_ids,
+                status: ClaimSupportStatus::UncitedFactualClaim,
+                matched_locator: None,
+                detail: "Factual claim has no [S<n>] citation.".into(),
+            });
+        }
+        return;
+    }
+
+    let unknown: Vec<String> = cited_ids
+        .iter()
+        .filter(|id| !source_map.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        state.atomic_verifiable += atoms.len();
+        state.unknown_citation.push(ClaimAudit {
+            sentence,
+            cited_ids: unknown.clone(),
+            status: ClaimSupportStatus::UnknownSourceId,
+            matched_locator: None,
+            detail: format!("Unknown source ID(s): {}", unknown.join(", ")),
+        });
+        return;
+    }
+
+    state.syntactically_cited += 1;
+    if cited_ids
+        .iter()
+        .all(|id| source_map[id.as_str()].0.kind == SourceKind::ModelResearch)
+    {
+        state.model_note_only.push(ClaimAudit {
+            sentence: sentence.clone(),
+            cited_ids: cited_ids.clone(),
+            status: ClaimSupportStatus::ModelNoteOnly,
+            matched_locator: None,
+            detail:
+                "Cites only generated model research notes, not independent primary or web evidence."
+                    .into(),
+        });
+    }
+
+    let mut first_failure: Option<String> = None;
+    for atom in &atoms {
+        state.atomic_cited += 1;
+        state.atomic_verifiable += 1;
+        let own = extract_cited_source_ids(atom);
+        let atom_cited = if own.is_empty() { &cited_ids } else { &own };
+        let stripped = strip_citation_tags(atom);
+        match evaluate_claim_against_sources(&stripped, atom_cited, source_map) {
+            Ok((matched_id, _)) => {
+                state.atomic_supported += 1;
+                let kind = source_map[matched_id.as_str()].0.kind;
+                if kind.is_independent_evidence() {
+                    state.independent_set.insert(matched_id.clone());
+                }
+                if kind.is_independent_web_evidence() {
+                    state.independent_web_set.insert(matched_id);
+                }
+            }
+            Err(reason) if first_failure.is_none() => first_failure = Some(reason),
+            Err(_) => {}
+        }
+    }
+
+    if let Some(reason) = first_failure {
+        state.unsupported.push(ClaimAudit {
+            sentence,
+            cited_ids,
+            status: ClaimSupportStatus::UnsupportedClaim,
+            matched_locator: None,
+            detail: reason,
+        });
+    } else {
+        state.supported += 1;
     }
 }
 
@@ -1407,9 +1523,6 @@ fn evaluate_claim_against_sources(
     let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
         && !contains_exception_or_negation_cue(&claim_lower);
 
-    // A number may sit in a different paragraph of the same cited source. When a sentence
-    // cites more than one source (for example `[S1][S2]`), it may also come from another
-    // cited source while the mechanism comes from this one. Uncited sources never count.
     let mut union_cited_nums: HashSet<String> = HashSet::new();
     if cited_ids.len() > 1 && !claim_numbers.is_empty() {
         for cid in cited_ids {
@@ -1426,22 +1539,7 @@ fn evaluate_claim_against_sources(
         let Some((_, passages)) = source_map.get(cid.as_str()) else {
             continue;
         };
-        let mut best_for_source: Option<(usize, &IndexedPassage)> = None;
-        for p in passages {
-            let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
-                .into_iter()
-                .chain(extract_query_tokens(&p.section_path))
-                .collect();
-            let hits = claim_tokens
-                .iter()
-                .filter(|t| p_tokens.contains(*t))
-                .count();
-            if best_for_source.is_none_or(|(best_h, _)| hits > best_h) {
-                best_for_source = Some((hits, p));
-            }
-        }
-
-        let Some((hits, best_p)) = best_for_source else {
+        let Some((hits, best_p)) = best_matching_passage(passages, &claim_tokens) else {
             continue;
         };
         let min_needed = claim_tokens.len().min(2);
@@ -1452,25 +1550,30 @@ fn evaluate_claim_against_sources(
             );
             continue;
         }
-        if !claim_numbers.is_empty() {
-            let mut source_nums = HashSet::new();
-            for passage in passages {
-                source_nums.extend(extract_numeric_tokens(&passage.text));
-            }
-            let found_in_source = claim_numbers.intersection(&source_nums).next().is_some();
-            let found_in_union = cited_ids.len() > 1
-                && claim_numbers
-                    .intersection(&union_cited_nums)
-                    .next()
-                    .is_some();
-            if !found_in_source && !found_in_union {
-                best_reason =
-                    format!("Cited [{cid}] does not contain numeric figures stated in claim.");
-                continue;
-            }
+        if let Some(reason) = verify_source_numeric_grounding(
+            cid,
+            &claim_numbers,
+            passages,
+            cited_ids,
+            &union_cited_nums,
+        ) {
+            best_reason = reason;
+            continue;
         }
         let passage_lower = best_p.text.to_ascii_lowercase();
         if let Some(reason) = find_negation_contradiction(
+            cid,
+            &claim_lower,
+            &passage_lower,
+            best_p,
+            passages,
+            &claim_tokens,
+            min_needed,
+        ) {
+            best_reason = reason;
+            continue;
+        }
+        if let Some(reason) = find_directional_contradiction(
             cid,
             &claim_lower,
             &passage_lower,
@@ -1547,34 +1650,192 @@ fn find_negation_contradiction(
     claim_tokens: &[String],
     min_needed: usize,
 ) -> Option<String> {
-    let claim_has_negation = contains_exception_or_negation_cue(claim_lower)
-        || contains_explicit_negation_finding(claim_lower);
-    if claim_has_negation || !contains_explicit_negation_finding(passage_lower) {
+    let claim_explicit_neg = contains_explicit_negation_finding(claim_lower);
+    let claim_has_neg = contains_exception_or_negation_cue(claim_lower) || claim_explicit_neg;
+    let passage_has_neg = contains_explicit_negation_finding(passage_lower)
+        || contains_exception_or_negation_cue(passage_lower);
+
+    if !claim_has_neg && contains_explicit_negation_finding(passage_lower) {
+        let has_non_negated_match = passages.iter().any(|p| {
+            let p_lower = p.text.to_ascii_lowercase();
+            !contains_explicit_negation_finding(&p_lower)
+                && passage_token_hits(p, claim_tokens) >= min_needed
+        });
+        if !has_non_negated_match {
+            return Some(format!(
+                "Claim asserts a positive finding contradicted by negation in [{cid}] ({}).",
+                best_p.locator()
+            ));
+        }
+    }
+
+    if claim_explicit_neg && !passage_has_neg {
+        let has_negated_match = passages.iter().any(|p| {
+            let p_lower = p.text.to_ascii_lowercase();
+            (contains_explicit_negation_finding(&p_lower)
+                || contains_exception_or_negation_cue(&p_lower))
+                && passage_token_hits(p, claim_tokens) >= min_needed
+        });
+        if !has_negated_match {
+            return Some(format!(
+                "Claim asserts a negative finding contradicted by affirmative evidence in [{cid}] ({}).",
+                best_p.locator()
+            ));
+        }
+    }
+    None
+}
+
+fn passage_token_hits(p: &IndexedPassage, claim_tokens: &[String]) -> usize {
+    let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
+        .into_iter()
+        .chain(extract_query_tokens(&p.section_path))
+        .collect();
+    claim_tokens
+        .iter()
+        .filter(|t| p_tokens.contains(*t))
+        .count()
+}
+
+fn best_matching_passage<'a>(
+    passages: &'a [IndexedPassage],
+    claim_tokens: &[String],
+) -> Option<(usize, &'a IndexedPassage)> {
+    let mut best: Option<(usize, &'a IndexedPassage)> = None;
+    for p in passages {
+        let hits = passage_token_hits(p, claim_tokens);
+        if best.is_none_or(|(best_h, _)| hits > best_h) {
+            best = Some((hits, p));
+        }
+    }
+    best
+}
+
+fn verify_source_numeric_grounding(
+    cid: &str,
+    claim_numbers: &HashSet<String>,
+    passages: &[IndexedPassage],
+    cited_ids: &[String],
+    union_cited_nums: &HashSet<String>,
+) -> Option<String> {
+    if claim_numbers.is_empty() {
         return None;
     }
-    let has_non_negated_match = passages.iter().any(|p| {
-        let p_lower = p.text.to_ascii_lowercase();
-        if contains_explicit_negation_finding(&p_lower) {
-            return false;
-        }
-        let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
-            .into_iter()
-            .chain(extract_query_tokens(&p.section_path))
-            .collect();
-        claim_tokens
-            .iter()
-            .filter(|t| p_tokens.contains(*t))
-            .count()
-            >= min_needed
-    });
-    if has_non_negated_match {
+    let mut source_nums = HashSet::new();
+    for passage in passages {
+        source_nums.extend(extract_numeric_tokens(&passage.text));
+    }
+    let mut missing: Vec<String> = claim_numbers
+        .iter()
+        .filter(|n| {
+            !(source_nums.contains(*n) || cited_ids.len() > 1 && union_cited_nums.contains(*n))
+        })
+        .cloned()
+        .collect();
+    if missing.is_empty() {
         None
     } else {
+        missing.sort();
         Some(format!(
-            "Claim asserts a positive finding contradicted by negation in [{cid}] ({}).",
-            best_p.locator()
+            "Cited [{cid}] does not support numeric figure(s): {}.",
+            missing.join(", ")
         ))
     }
+}
+
+fn find_directional_contradiction(
+    cid: &str,
+    claim_lower: &str,
+    passage_lower: &str,
+    best_p: &IndexedPassage,
+    passages: &[IndexedPassage],
+    claim_tokens: &[String],
+    min_needed: usize,
+) -> Option<String> {
+    const PAIRS: &[(&[&str], &[&str])] = &[
+        (
+            &[
+                "increase",
+                "increased",
+                "increases",
+                "increasing",
+                "rose",
+                "risen",
+                "grew",
+                "higher",
+                "greater",
+            ],
+            &[
+                "decrease",
+                "decreased",
+                "decreases",
+                "decreasing",
+                "fell",
+                "fallen",
+                "dropped",
+                "declined",
+                "declining",
+                "lower",
+                "fewer",
+                "reduced",
+            ],
+        ),
+        (
+            &["allowed", "allows", "permitted", "permits", "legal"],
+            &["prohibited", "prohibits", "banned", "forbidden", "illegal"],
+        ),
+        (
+            &["before", "prior", "preceded", "precedes"],
+            &["after", "subsequent"],
+        ),
+    ];
+
+    if contains_explicit_negation_finding(claim_lower)
+        || contains_explicit_negation_finding(passage_lower)
+    {
+        return None;
+    }
+    let claim_words: HashSet<&str> = claim_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let best_words: HashSet<&str> = passage_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    for (side_a, side_b) in PAIRS {
+        let claim_a = side_a.iter().any(|w| claim_words.contains(w));
+        let claim_b = side_b.iter().any(|w| claim_words.contains(w));
+        let best_a = side_a.iter().any(|w| best_words.contains(w));
+        let best_b = side_b.iter().any(|w| best_words.contains(w));
+
+        let (want, opp) = if claim_a && !claim_b && best_b && !best_a {
+            (*side_a, *side_b)
+        } else if claim_b && !claim_a && best_a && !best_b {
+            (*side_b, *side_a)
+        } else {
+            continue;
+        };
+
+        let matching_support = passages.iter().any(|p| {
+            passage_token_hits(p, claim_tokens) >= min_needed && {
+                let p_low = p.text.to_ascii_lowercase();
+                let words: HashSet<&str> = p_low
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .collect();
+                want.iter().any(|w| words.contains(w)) && !opp.iter().any(|w| words.contains(w))
+            }
+        });
+        if !matching_support {
+            return Some(format!(
+                "Claim reverses directional or comparative relation relative to [{cid}] ({}).",
+                best_p.locator()
+            ));
+        }
+    }
+    None
 }
 
 fn split_draft_sentences(draft: &str) -> Vec<String> {
@@ -1638,13 +1899,220 @@ fn ends_with_common_abbrev(s: &str) -> bool {
     .any(|abbr| lower.ends_with(abbr))
 }
 
+/// Splits a multi-clause sentence into minimal verifiable atomic sub-claims (`FActScore`),
+/// re-attaching sentence-level `[S<n>]` citation tags onto split clauses that lack their own.
+#[must_use]
+pub fn decompose_atomic_claims(sentence: &str) -> Vec<String> {
+    let trimmed = sentence.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let sent_cites = extract_cited_source_ids(trimmed);
+    let mut cite_suffix = String::new();
+    for id in &sent_cites {
+        cite_suffix.push('[');
+        cite_suffix.push_str(id);
+        cite_suffix.push(']');
+    }
+
+    let body = trimmed.trim_end_matches(['.', '!', '?']).trim();
+    let clauses = split_clause_delimiters(body);
+    if clauses.len() <= 1 {
+        return vec![trimmed.to_owned()];
+    }
+
+    let mut out = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        let c = clause.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';'));
+        if c.split_whitespace().count() < 3 && !c.chars().any(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        if extract_cited_source_ids(c).is_empty() && !cite_suffix.is_empty() {
+            out.push(format!("{c} {cite_suffix}."));
+        } else {
+            out.push(format!("{c}."));
+        }
+    }
+    if out.is_empty() {
+        vec![trimmed.to_owned()]
+    } else {
+        out
+    }
+}
+
+fn split_clause_delimiters(body: &str) -> Vec<String> {
+    const CONJUNCTIONS: &[&str] = &[
+        ", whereas ",
+        ", while ",
+        ", although ",
+        ", however, ",
+        ", but ",
+    ];
+
+    let mut parts = Vec::new();
+    let mut current_start = 0usize;
+    let bytes = body.as_bytes();
+    let lower = body.to_ascii_lowercase();
+    let mut in_bracket = false;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            in_bracket = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b']' {
+            in_bracket = false;
+            i += 1;
+            continue;
+        }
+        if !in_bracket && body.is_char_boundary(i) {
+            if bytes[i] == b';' {
+                parts.push(body[current_start..i].to_owned());
+                i += 1;
+                current_start = i;
+                continue;
+            }
+            if let Some(delim) = CONJUNCTIONS.iter().find(|d| lower[i..].starts_with(**d)) {
+                parts.push(body[current_start..i].to_owned());
+                i += delim.len();
+                current_start = i;
+                continue;
+            }
+            if lower[i..].starts_with(", and ") && rhs_is_independent_clause(&lower[i + 6..]) {
+                parts.push(body[current_start..i].to_owned());
+                i += 6;
+                current_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    parts.push(body[current_start..].to_owned());
+    parts
+}
+
+fn rhs_is_independent_clause(rhs_lower: &str) -> bool {
+    const VERB_CUES: &[&str] = &[
+        "is",
+        "are",
+        "was",
+        "were",
+        "has",
+        "have",
+        "had",
+        "shows",
+        "showed",
+        "found",
+        "increased",
+        "decreased",
+        "rose",
+        "fell",
+        "declined",
+        "grew",
+        "dropped",
+        "reached",
+        "requires",
+        "prohibits",
+        "causes",
+        "led",
+        "discovered",
+        "built",
+        "wrote",
+        "shipped",
+        "published",
+        "remained",
+    ];
+
+    let words: Vec<&str> = rhs_lower.split_whitespace().collect();
+    if words.len() < 4 {
+        return false;
+    }
+    if rhs_lower.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    words.iter().any(|w| {
+        let clean = w.trim_matches(|c: char| !c.is_alphanumeric());
+        VERB_CUES.contains(&clean)
+    })
+}
+
+/// Returns `true` when `claim` contains an objectively verifiable factual, quantitative,
+/// rule/exception, or source-cited proposition (`VeriScore`-style selectivity).
+#[must_use]
+pub fn is_verifiable_claim(claim: &str) -> bool {
+    const META_OPENERS: &[&str] = &[
+        "in this section",
+        "this essay",
+        "this report",
+        "this paper",
+        "overall,",
+        "in summary,",
+        "to summarize,",
+        "to begin,",
+        "in conclusion,",
+    ];
+    const VERIFIABLE_CUES: &[&str] = &[
+        "percent",
+        "study",
+        "report",
+        "experiment",
+        "trial",
+        "data",
+        "evidence",
+        "except",
+        "prohibited",
+        "forbidden",
+        "permitted",
+        "allowed",
+        "requires",
+        "required",
+        "increased",
+        "decreased",
+        "rose",
+        "fell",
+        "declined",
+        "dropped",
+        "grew",
+        "reduced",
+        "causes",
+        "caused",
+        "shows",
+        "showed",
+        "found",
+        "measured",
+        "observed",
+        "detected",
+        "discovered",
+        "published",
+        "shipped",
+        "released",
+        "equals",
+        "contains",
+        "born",
+        "founded",
+        "unless",
+        "only when",
+    ];
+
+    let stripped = strip_citation_tags(claim);
+    let trimmed = stripped.trim();
+    if trimmed.split_whitespace().count() < 3 {
+        return false;
+    }
+    if !extract_cited_source_ids(claim).is_empty() || trimmed.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if META_OPENERS.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    VERIFIABLE_CUES.iter().any(|cue| lower.contains(cue))
+}
+
 fn looks_factual_claim(sentence: &str) -> bool {
-    sentence.chars().any(|c| c.is_ascii_digit())
-        || sentence.to_ascii_lowercase().contains("percent")
-        || sentence.to_ascii_lowercase().contains("study")
-        || sentence.to_ascii_lowercase().contains("report")
-        || sentence.to_ascii_lowercase().contains("except")
-        || sentence.to_ascii_lowercase().contains("prohibited")
+    is_verifiable_claim(sentence)
 }
 
 fn strip_citation_tags(sentence: &str) -> String {
@@ -1691,6 +2159,20 @@ fn extract_bigrams(tokens: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
+fn normalize_num_token(raw: &str) -> String {
+    let no_commas = raw.replace(',', "");
+    if let Some((whole, frac)) = no_commas.split_once('.') {
+        let trimmed_frac = frac.trim_end_matches('0');
+        if trimmed_frac.is_empty() {
+            whole.to_owned()
+        } else {
+            format!("{whole}.{trimmed_frac}")
+        }
+    } else {
+        no_commas
+    }
+}
+
 fn extract_numeric_tokens(text: &str) -> HashSet<String> {
     let mut nums = HashSet::new();
     let mut current = String::new();
@@ -1698,21 +2180,17 @@ fn extract_numeric_tokens(text: &str) -> HashSet<String> {
         if ch.is_ascii_digit() || ((ch == '.' || ch == ',') && !current.is_empty()) {
             current.push(ch);
         } else if !current.is_empty() {
-            let clean = current
-                .trim_matches(|c| c == '.' || c == ',')
-                .replace(',', "");
+            let clean = current.trim_matches(|c| c == '.' || c == ',');
             if !clean.is_empty() && clean.chars().any(|c| c.is_ascii_digit()) {
-                nums.insert(clean);
+                nums.insert(normalize_num_token(clean));
             }
             current.clear();
         }
     }
     if !current.is_empty() {
-        let clean = current
-            .trim_matches(|c| c == '.' || c == ',')
-            .replace(',', "");
+        let clean = current.trim_matches(|c| c == '.' || c == ',');
         if !clean.is_empty() && clean.chars().any(|c| c.is_ascii_digit()) {
-            nums.insert(clean);
+            nums.insert(normalize_num_token(clean));
         }
     }
     nums

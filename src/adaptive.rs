@@ -69,6 +69,7 @@ impl StageDigestManifest {
             rubric_material.push('|');
         }
         let sources_raw = fs::read(layout.sources_path()).unwrap_or_default();
+        let sources_digest = compute_coherent_sources_digest(layout, &sources_raw);
         let profile_raw = fs::read(layout.profile_bind_path()).unwrap_or_default();
         let draft_digest = fs::read(layout.draft_dir().join("full-draft.md"))
             .ok()
@@ -78,7 +79,7 @@ impl StageDigestManifest {
         Self {
             requirements_core_digest: format!("sha256:{}", sha256_hex(core_material.as_bytes())),
             rubric_digest: format!("sha256:{}", sha256_hex(rubric_material.as_bytes())),
-            sources_digest: format!("sha256:{}", sha256_hex(&sources_raw)),
+            sources_digest,
             profile_digest: format!("sha256:{}", sha256_hex(&profile_raw)),
             draft_digest,
         }
@@ -153,6 +154,46 @@ impl StageDigestManifest {
         )?;
         Ok(())
     }
+}
+
+fn compute_coherent_sources_digest(layout: &JobLayout, sources_raw: &[u8]) -> String {
+    const MAX_STORED_HASH_BYTES: u64 = 16 * 1024 * 1024;
+    let manifest_hex = sha256_hex(sources_raw);
+    let mut records = read_source_records(&layout.sources_path()).unwrap_or_default();
+    if records.is_empty() {
+        return format!("sha256:{manifest_hex}");
+    }
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut composite = format!("manifest:{manifest_hex}");
+    for rec in records {
+        let rel = Path::new(&rec.stored_path);
+        let safe_rel = !rel.is_absolute()
+            && rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+        let content_hex = if safe_rel {
+            let full = layout.work_dir().join(rel);
+            if let Ok(meta) = fs::symlink_metadata(&full)
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.len() <= MAX_STORED_HASH_BYTES
+                && let Ok(bytes) = fs::read(&full)
+            {
+                sha256_hex(&bytes)
+            } else {
+                String::from("missing")
+            }
+        } else {
+            String::from("unsafe")
+        };
+        composite.push('|');
+        composite.push_str(&rec.id);
+        composite.push(':');
+        composite.push_str(&rec.stored_path);
+        composite.push('=');
+        composite.push_str(&content_hex);
+    }
+    format!("sha256:{}", sha256_hex(composite.as_bytes()))
 }
 
 /// Decision whether a durable stage artifact can be safely reused or must re-run.

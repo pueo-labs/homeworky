@@ -1122,6 +1122,30 @@ fn write_citation_support_artifact(
             JsonValue::u64(audit.supported_claims as u64),
         ),
         (
+            "total_atomic_claims".into(),
+            JsonValue::u64(audit.total_atomic_claims as u64),
+        ),
+        (
+            "verifiable_atomic_claims".into(),
+            JsonValue::u64(audit.verifiable_atomic_claims as u64),
+        ),
+        (
+            "cited_atomic_claims".into(),
+            JsonValue::u64(audit.cited_atomic_claims as u64),
+        ),
+        (
+            "supported_atomic_claims".into(),
+            JsonValue::u64(audit.supported_atomic_claims as u64),
+        ),
+        (
+            "atomic_precision".into(),
+            JsonValue::f64(audit.atomic_precision()),
+        ),
+        (
+            "citation_recall".into(),
+            JsonValue::f64(audit.citation_recall()),
+        ),
+        (
             "all_cited_claims_supported".into(),
             JsonValue::Bool(audit.all_cited_claims_supported()),
         ),
@@ -1647,6 +1671,7 @@ pub fn verify_polish_claim_preservation(
     }
 
     check_polish_negation_preservation(before, after, &mut violations);
+    check_polish_directional_preservation(before, after, &mut violations);
     check_polish_qualifier_preservation(before, after, &mut violations);
     check_polish_citation_binding(before, after, &mut violations);
     check_polish_alce_non_regression(before, after, work_dir, sources, &mut violations);
@@ -1718,6 +1743,42 @@ fn check_polish_negation_preservation(before: &str, after: &str, violations: &mu
         violations.push(format!(
             "polish altered negation or polarity (before={neg_before:?}, after={neg_after:?})"
         ));
+    }
+}
+
+fn check_polish_directional_preservation(before: &str, after: &str, violations: &mut Vec<String>) {
+    let count_buckets = |text: &str| -> [usize; 6] {
+        let mut buckets = [0usize; 6];
+        for raw in text.split(|c: char| !c.is_alphanumeric()) {
+            let tok = raw.to_ascii_lowercase();
+            match tok.as_str() {
+                "increase" | "increased" | "increases" | "increasing" | "rose" | "risen"
+                | "grew" | "higher" | "greater" => buckets[0] += 1,
+                "decrease" | "decreased" | "decreases" | "decreasing" | "fell" | "fallen"
+                | "dropped" | "declined" | "declining" | "lower" | "fewer" | "reduced" => {
+                    buckets[1] += 1;
+                }
+                "allowed" | "allows" | "permitted" | "permits" | "legal" => buckets[2] += 1,
+                "prohibited" | "prohibits" | "banned" | "forbidden" | "illegal" => buckets[3] += 1,
+                "before" | "prior" | "preceded" | "precedes" => buckets[4] += 1,
+                "after" | "subsequent" => buckets[5] += 1,
+                _ => {}
+            }
+        }
+        buckets
+    };
+
+    let b = count_buckets(before);
+    let a = count_buckets(after);
+    for (idx_pos, idx_neg, label) in [
+        (0, 1, "increase/decrease"),
+        (2, 3, "permit/forbid"),
+        (4, 5, "before/after"),
+    ] {
+        if b[idx_pos] != a[idx_pos] && b[idx_neg] != a[idx_neg] {
+            violations.push(format!("polish altered directional {label} relation"));
+            return;
+        }
     }
 }
 
