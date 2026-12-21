@@ -1025,6 +1025,8 @@ pub fn run_qa_stage(
     let support_audit =
         crate::passages::verify_draft_citation_support(layout.work_dir(), &draft, &sources);
     write_citation_support_artifact(layout, &support_audit)?;
+    let coherence_report = crate::coherence::audit_document_coherence(&draft);
+    let _ = crate::coherence::write_coherence_report(layout, &coherence_report);
 
     let mut report = build_deterministic_qa_report(
         layout.job_id(),

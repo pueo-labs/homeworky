@@ -9,6 +9,7 @@ pub mod adaptive;
 pub mod authority;
 pub mod checks;
 pub mod cli;
+pub mod coherence;
 pub mod courses;
 pub mod deliver;
 pub mod drafting;
