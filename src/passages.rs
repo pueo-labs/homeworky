@@ -610,6 +610,7 @@ fn score_passage_bm25(
 ) -> u64 {
     const BM25_K1: f64 = 1.2;
     const BM25_B: f64 = 0.75;
+    const BM25_PLUS_DELTA: f64 = 0.5;
 
     let n = total_docs.max(1) as f64;
     let dl = feat.doc_len as f64;
@@ -623,7 +624,7 @@ fn score_passage_bm25(
             matched_any = true;
             let tf = tf_raw as f64;
             let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avgdl);
-            score += idf * (tf * (BM25_K1 + 1.0)) / denom.max(f64::EPSILON);
+            score += idf * (((tf * (BM25_K1 + 1.0)) / denom.max(f64::EPSILON)) + BM25_PLUS_DELTA);
         }
         if let Some(&htf_raw) = feat.heading_tf.get(tok) {
             matched_any = true;
@@ -653,7 +654,104 @@ fn score_passage_bm25(
     (score * 100.0).round().max(0.0) as u64
 }
 
+/// Reranks candidate indices by Maximal Marginal Relevance
+/// (`lambda * rel - (1 - lambda) * max_sim`), balancing relevance against Jaccard redundancy.
+#[must_use]
+pub fn mmr_rerank_indices<S: std::hash::BuildHasher>(
+    relevance: &[f64],
+    token_sets: &[HashSet<String, S>],
+    lambda: f64,
+) -> Vec<usize> {
+    let n = relevance.len().min(token_sets.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let lam = lambda.clamp(0.0, 1.0);
+    let max_rel = relevance
+        .iter()
+        .take(n)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .fold(0.0_f64, f64::max)
+        .max(f64::EPSILON);
+    let norm_rel: Vec<f64> = relevance
+        .iter()
+        .take(n)
+        .map(|&v| {
+            if v.is_finite() && v > 0.0 {
+                v / max_rel
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    let mut used = vec![false; n];
+    let mut selected = Vec::with_capacity(n);
+    while selected.len() < n {
+        let mut best_idx: Option<usize> = None;
+        let mut best_score = f64::NEG_INFINITY;
+        for idx in 0..n {
+            if used[idx] {
+                continue;
+            }
+            let max_sim = selected
+                .iter()
+                .map(|&s_idx| jaccard_similarity(&token_sets[idx], &token_sets[s_idx]))
+                .fold(0.0_f64, f64::max);
+            let mmr = if selected.is_empty() {
+                norm_rel[idx]
+            } else {
+                lam * norm_rel[idx] - (1.0 - lam) * max_sim
+            };
+            let better = best_idx.is_none_or(|b| {
+                mmr > best_score + 1e-12
+                    || ((mmr - best_score).abs() <= 1e-12
+                        && (norm_rel[idx] > norm_rel[b] + 1e-12
+                            || ((norm_rel[idx] - norm_rel[b]).abs() <= 1e-12 && idx < b)))
+            });
+            if better {
+                best_idx = Some(idx);
+                best_score = mmr;
+            }
+        }
+        if let Some(idx) = best_idx {
+            used[idx] = true;
+            selected.push(idx);
+        } else {
+            break;
+        }
+    }
+    selected
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn jaccard_similarity<S: std::hash::BuildHasher>(
+    a: &HashSet<String, S>,
+    b: &HashSet<String, S>,
+) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count();
+    let union = a.len() + b.len() - inter;
+    if union == 0 {
+        0.0
+    } else {
+        (inter as f64) / (union as f64)
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
 fn select_within_budget(scored: Vec<PassageRef>, char_budget: usize) -> Vec<PassageRef> {
+    const MMR_LAMBDA: f64 = 0.75;
+
+    let max_all_rel = scored
+        .iter()
+        .map(|p| p.relevance_score)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
     let mut selected = Vec::new();
     let mut used_chars = 0usize;
     let mut per_source_count: HashMap<String, usize> = HashMap::new();
@@ -672,21 +770,52 @@ fn select_within_budget(scored: Vec<PassageRef>, char_budget: usize) -> Vec<Pass
                     .or_insert(0) += 1;
                 selected.push(clipped);
             }
-        } else {
+        } else if p.relevance_score > 0 {
             deferred.push(p);
         }
     }
 
-    // Pass 2: fill remaining budget with next highest-relevance passages across all sources.
-    for p in deferred {
-        if p.relevance_score == 0 && !selected.is_empty() {
+    // Pass 2: greedily fill remaining budget via Maximal Marginal Relevance (MMR).
+    let mut selected_tokens: Vec<HashSet<String>> = selected
+        .iter()
+        .map(|p| extract_query_tokens(&p.text).into_iter().collect())
+        .collect();
+    let mut cand_tokens: Vec<HashSet<String>> = deferred
+        .iter()
+        .map(|p| extract_query_tokens(&p.text).into_iter().collect())
+        .collect();
+
+    while !deferred.is_empty() {
+        let remaining_budget = char_budget.saturating_sub(used_chars);
+        let mut best_idx: Option<usize> = None;
+        let mut best_mmr = f64::NEG_INFINITY;
+        for (idx, p) in deferred.iter().enumerate() {
+            if formatted_passage_len(p) > remaining_budget {
+                continue;
+            }
+            let rel = (p.relevance_score as f64) / max_all_rel;
+            let max_sim = selected_tokens
+                .iter()
+                .map(|st| jaccard_similarity(&cand_tokens[idx], st))
+                .fold(0.0_f64, f64::max);
+            let mmr = MMR_LAMBDA * rel - (1.0 - MMR_LAMBDA) * max_sim;
+            if best_idx.is_none_or(|b| {
+                mmr > best_mmr + 1e-12
+                    || ((mmr - best_mmr).abs() <= 1e-12
+                        && p.relevance_score > deferred[b].relevance_score)
+            }) {
+                best_idx = Some(idx);
+                best_mmr = mmr;
+            }
+        }
+        let Some(pick) = best_idx else {
             break;
-        }
-        let cost = formatted_passage_len(&p);
-        if used_chars + cost <= char_budget {
-            used_chars += cost;
-            selected.push(p);
-        }
+        };
+        let p = deferred.remove(pick);
+        let tok = cand_tokens.remove(pick);
+        used_chars += formatted_passage_len(&p);
+        selected_tokens.push(tok);
+        selected.push(p);
     }
     selected
 }
@@ -707,7 +836,6 @@ fn clip_passage_if_needed(mut p: PassageRef, remaining_budget: usize) -> Passage
     p
 }
 
-/// Renders retrieved passages for inclusion in Stage 2 research or Stage 4 section drafting
 /// Renders retrieved passages for inclusion in Stage 2 research or Stage 4 section drafting
 /// prompts, preserving source ID, kind, locator, artifact version, and exact passage text.
 #[must_use]
@@ -1519,16 +1647,21 @@ fn evaluate_claim_against_sources(
 ) -> Result<(String, String), String> {
     let claim_tokens = extract_query_tokens(claim_text);
     let claim_numbers = extract_numeric_tokens(claim_text);
+    let claim_quantities = extract_si_quantities(claim_text);
     let claim_lower = claim_text.to_ascii_lowercase();
     let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
         && !contains_exception_or_negation_cue(&claim_lower);
 
     let mut union_cited_nums: HashSet<String> = HashSet::new();
+    let mut union_cited_quantities: Vec<(crate::checks::ExactRat, String)> = Vec::new();
     if cited_ids.len() > 1 && !claim_numbers.is_empty() {
         for cid in cited_ids {
             if let Some((_, passages)) = source_map.get(cid.as_str()) {
                 for p in passages {
                     union_cited_nums.extend(extract_numeric_tokens(&p.text));
+                    for (_, qv, qu) in extract_si_quantities(&p.text) {
+                        union_cited_quantities.push((qv, qu));
+                    }
                 }
             }
         }
@@ -1553,9 +1686,11 @@ fn evaluate_claim_against_sources(
         if let Some(reason) = verify_source_numeric_grounding(
             cid,
             &claim_numbers,
+            &claim_quantities,
             passages,
             cited_ids,
             &union_cited_nums,
+            &union_cited_quantities,
         ) {
             best_reason = reason;
             continue;
@@ -1764,24 +1899,102 @@ fn best_matching_passage<'a>(
     best
 }
 
+/// Extracts normalized numeric-plus-SI-unit pairs (`(norm_key, ExactRat, unit)`) from text.
+#[must_use]
+pub fn extract_si_quantities(text: &str) -> Vec<(String, crate::checks::ExactRat, String)> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut out = Vec::new();
+    for pair in tokens.windows(2) {
+        let raw_num = pair[0];
+        if raw_num.ends_with(['.', ';', '!', '?']) {
+            continue;
+        }
+        let clean_num = raw_num
+            .trim_start_matches(['(', '['])
+            .trim_end_matches([',', ':', ')']);
+        if clean_num.is_empty() || !clean_num.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let clean_unit = trim_unit_punct(pair[1]);
+        if clean_unit.is_empty() {
+            continue;
+        }
+        if let Some(val) = crate::checks::ExactRat::parse(clean_num)
+            && crate::checks::parse_si_unit(clean_unit).is_some()
+        {
+            out.push((normalize_num_token(clean_num), val, clean_unit.to_owned()));
+        }
+    }
+    out
+}
+
+fn trim_unit_punct(raw: &str) -> &str {
+    let mut s = raw
+        .trim_start_matches(['(', '['])
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', '%', ']']);
+    while s.ends_with(')') && s.matches(')').count() > s.matches('(').count() {
+        s = &s[..s.len() - 1];
+    }
+    s
+}
+
+fn is_si_unit_grounded(
+    num_key: &str,
+    claim_quantities: &[(String, crate::checks::ExactRat, String)],
+    source_quantities: &[(crate::checks::ExactRat, String)],
+    union_quantities: &[(crate::checks::ExactRat, String)],
+    allow_union: bool,
+) -> bool {
+    let candidates = claim_quantities.iter().filter(|(k, _, _)| k == num_key);
+    for (_, claim_val, claim_unit) in candidates {
+        let matched = source_quantities.iter().any(|(sv, su)| {
+            crate::checks::convert_si_quantity(*sv, su, claim_unit) == Some(*claim_val)
+        }) || (allow_union
+            && union_quantities.iter().any(|(sv, su)| {
+                crate::checks::convert_si_quantity(*sv, su, claim_unit) == Some(*claim_val)
+            }));
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
 fn verify_source_numeric_grounding(
     cid: &str,
     claim_numbers: &HashSet<String>,
+    claim_quantities: &[(String, crate::checks::ExactRat, String)],
     passages: &[IndexedPassage],
     cited_ids: &[String],
     union_cited_nums: &HashSet<String>,
+    union_cited_quantities: &[(crate::checks::ExactRat, String)],
 ) -> Option<String> {
     if claim_numbers.is_empty() {
         return None;
     }
     let mut source_nums = HashSet::new();
+    let mut source_quantities: Vec<(crate::checks::ExactRat, String)> = Vec::new();
     for passage in passages {
         source_nums.extend(extract_numeric_tokens(&passage.text));
+        for (_, sv, su) in extract_si_quantities(&passage.text) {
+            source_quantities.push((sv, su));
+        }
     }
+    let allow_union = cited_ids.len() > 1;
     let mut missing: Vec<String> = claim_numbers
         .iter()
         .filter(|n| {
-            !(source_nums.contains(*n) || cited_ids.len() > 1 && union_cited_nums.contains(*n))
+            let direct = source_nums.contains(*n) || (allow_union && union_cited_nums.contains(*n));
+            if direct {
+                return false;
+            }
+            !is_si_unit_grounded(
+                n,
+                claim_quantities,
+                &source_quantities,
+                union_cited_quantities,
+                allow_union,
+            )
         })
         .cloned()
         .collect();
