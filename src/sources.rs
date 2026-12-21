@@ -637,7 +637,7 @@ pub struct SourceTemporalMeta {
 pub fn read_source_temporal_meta(work_dir: &Path, rec: &SourceRecord) -> SourceTemporalMeta {
     let mut meta = SourceTemporalMeta::default();
     let path = work_dir.join(&rec.stored_path);
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_bounded_text_file(&path, MAX_TEXT_FILE_BYTES) else {
         return meta;
     };
     for line in raw.lines().take(16) {
@@ -1207,7 +1207,11 @@ impl WebLookupStatus {
 /// Reads `work/<job-id>/research/web-lookup-status.json` if recorded.
 #[must_use]
 pub fn read_web_lookup_status(layout: &JobLayout) -> Option<WebLookupStatus> {
-    let raw = fs::read_to_string(layout.research_dir().join("web-lookup-status.json")).ok()?;
+    let raw = read_bounded_text_file(
+        &layout.research_dir().join("web-lookup-status.json"),
+        MAX_TEXT_FILE_BYTES,
+    )
+    .ok()?;
     let val = json::parse(&raw).ok()?;
     WebLookupStatus::from_json(&val)
 }

@@ -408,6 +408,44 @@ async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_i
     );
 }
 
+async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
+    assert!(
+        server
+            .status(Parameters(JobIdParams {
+                job_id: "nonexistent-job-id".into(),
+            }))
+            .await
+            .is_err()
+    );
+    let missing_plan = server
+        .plan(Parameters(PlanParams {
+            job_id: "nonexistent-job-id".into(),
+            local_url: None,
+            write: false,
+        }))
+        .await
+        .err()
+        .expect("missing plan job");
+    assert!(missing_plan.message.contains("not found"));
+    let missing_receipt = server
+        .receipt(Parameters(JobIdParams {
+            job_id: "nonexistent-job-id".into(),
+        }))
+        .await
+        .err()
+        .expect("missing receipt job");
+    assert!(missing_receipt.message.contains("not found"));
+    let missing_quiz = server
+        .quiz(Parameters(QuizParams {
+            job_id: "nonexistent-job-id".into(),
+            tone: None,
+        }))
+        .await
+        .err()
+        .expect("missing quiz job");
+    assert!(missing_quiz.message.contains("not found"));
+}
+
 async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &DataDir) {
     assert!(
         server
@@ -417,15 +455,7 @@ async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &Data
             .await
             .is_err()
     );
-    // Missing job must return an error rather than fake empty success.
-    assert!(
-        server
-            .status(Parameters(JobIdParams {
-                job_id: "nonexistent-job-id".into(),
-            }))
-            .await
-            .is_err()
-    );
+    verify_missing_job_errors(server).await;
     // Non-loopback and CRLF local_url must be rejected.
     assert!(
         server

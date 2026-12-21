@@ -2261,10 +2261,10 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
-            "usage: homeworky intake --job <id> --profile <id> (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
+            "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
         ),
         "research" => Some(
-            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--transcript <path> [lesson-url]] [--local-url <url>] [--model <model>]",
+            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
             "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",

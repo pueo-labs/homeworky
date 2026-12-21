@@ -41,6 +41,8 @@ pub const TUTOR_NOTE_SCHEMA_VERSION: u64 = 1;
 
 const MAX_NOTE_ENTRIES_PER_BUCKET: usize = 12;
 const MAX_NOTE_ENTRY_CHARS: usize = 200;
+/// Maximum notes allowed in one exported/restored tutor-note bundle.
+pub const MAX_NOTES_PER_BUNDLE: usize = 64;
 
 /// Errors returned by the Study Buddy tutor and note store.
 #[derive(Debug)]
@@ -840,6 +842,11 @@ impl TutorNoteStore {
     /// Returns [`TutorError`] on malformed JSON, boundary violation, or cross-profile tampering.
     pub fn load(&self, profile_id: &str, course_id: &str) -> Result<Option<TutorNote>, TutorError> {
         let path = self.note_path(profile_id, course_id)?;
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(TutorError::InvalidNote(
+                "refusing to read symlink tutor note".into(),
+            ));
+        }
         if !path.is_file() {
             return Ok(None);
         }
@@ -929,6 +936,11 @@ impl TutorNoteStore {
     /// Returns [`TutorError`] on invalid IDs or filesystem error.
     pub fn delete_note(&self, profile_id: &str, course_id: &str) -> Result<bool, TutorError> {
         let path = self.note_path(profile_id, course_id)?;
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(TutorError::InvalidNote(
+                "refusing to delete symlink tutor note".into(),
+            ));
+        }
         if !path.exists() {
             return Ok(false);
         }
@@ -1046,6 +1058,11 @@ impl TutorNoteStore {
             .get("notes")
             .and_then(JsonValue::as_array)
             .ok_or_else(|| TutorError::InvalidNote("missing 'notes' array".into()))?;
+        if arr.len() > MAX_NOTES_PER_BUNDLE {
+            return Err(TutorError::InvalidNote(format!(
+                "bundle exceeds {MAX_NOTES_PER_BUNDLE} notes limit"
+            )));
+        }
         let mut restored = Vec::with_capacity(arr.len());
         for item in arr {
             let mut note = TutorNote::from_json(item)?;
@@ -2392,7 +2409,18 @@ fn run_notes_edit<W: Write, E: Write>(
                 .collect()
         })
     };
-    let approach = parse_flag_value(args, "--approach").and_then(TutorApproach::parse);
+    let approach = if let Some(raw) = parse_flag_value(args, "--approach") {
+        let Some(a) = TutorApproach::parse(raw) else {
+            let _ = writeln!(
+                stderr,
+                "error: unknown --approach '{raw}' (expected number-line|visual-bar|common-unit-steps)"
+            );
+            return 2;
+        };
+        Some(a)
+    } else {
+        None
+    };
     match store.edit_note(
         profile,
         course,

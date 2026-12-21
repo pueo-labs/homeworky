@@ -611,9 +611,12 @@ pub fn build_concept_notes_from_sources(
     };
     let md = notes.render_markdown(&reqs.title);
     notes.notes_digest = sha256_hex(md.as_bytes());
-    layout
-        .create_work_tree()
-        .map_err(|e| io::Error::other(e.to_string()))?;
+    if let Err(err) = layout.create_work_tree() {
+        return Err(match err {
+            crate::paths::PathError::Io(io_err) => io_err,
+            other => io::Error::other(other.to_string()),
+        });
+    }
     write_atomic(
         &layout.research_dir().join("concept-notes.md"),
         md.as_bytes(),

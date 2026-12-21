@@ -1083,3 +1083,88 @@ fn round4_cli_status_and_subcommand_help() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn wave35_tutor_bundle_limit_help_flags_and_clean_unknown_job_error() {
+    let (root, data) = temp_dir("w35-polish");
+    fs::create_dir_all(&root).expect("mkdir");
+    let store = homeworky::tutor::TutorNoteStore::new(&data);
+
+    // Reject oversized tutor-note bundles (> MAX_NOTES_PER_BUNDLE).
+    let oversized_notes: Vec<String> = (0..=homeworky::tutor::MAX_NOTES_PER_BUNDLE)
+        .map(|i| {
+            format!(
+                "{{\"schema_version\":1,\"profile_id\":\"alice\",\"course_id\":\"c{i}\",\"updated_at_epoch_secs\":1,\"preferred_approach\":null,\"preferences\":[],\"observed_attempts\":[],\"tentative_guesses\":[]}}"
+            )
+        })
+        .collect();
+    let bundle_path = root.join("oversized-bundle.json");
+    fs::write(
+        &bundle_path,
+        format!(
+            "{{\"schema_version\":1,\"profile_id\":\"alice\",\"notes\":[{}]}}",
+            oversized_notes.join(",")
+        ),
+    )
+    .expect("write bundle");
+    let err = store.restore_notes("alice", &bundle_path);
+    assert!(matches!(
+        err,
+        Err(homeworky::tutor::TutorError::InvalidNote(_))
+    ));
+
+    // Subcommand --help covers new research temporal/role flags and tutor subcommands.
+    let mut r_help = Vec::new();
+    assert_eq!(
+        cli::run(
+            &["research".into(), "--help".into()],
+            &mut Cursor::new(Vec::new()),
+            &mut r_help,
+            &mut Vec::new(),
+        ),
+        0
+    );
+    let r_text = String::from_utf8_lossy(&r_help);
+    for flag in [
+        "--event-date",
+        "--published-date",
+        "--updated-date",
+        "--source-role",
+    ] {
+        assert!(r_text.contains(flag), "missing {flag} in: {r_text}");
+    }
+
+    let mut t_help = Vec::new();
+    assert_eq!(
+        cli::run(
+            &["tutor".into(), "--help".into()],
+            &mut Cursor::new(Vec::new()),
+            &mut t_help,
+            &mut Vec::new(),
+        ),
+        0
+    );
+    assert!(String::from_utf8_lossy(&t_help).contains("homeworky tutor notes"));
+
+    // Missing job in `tutor` returns clean single-prefix not-found error.
+    let mut t_err = Vec::new();
+    assert_eq!(
+        cli::run(
+            &[
+                "--data-dir".into(),
+                root.to_string_lossy().into_owned(),
+                "tutor".into(),
+                "unknown-tutor-job".into(),
+            ],
+            &mut Cursor::new(Vec::new()),
+            &mut Vec::new(),
+            &mut t_err,
+        ),
+        1
+    );
+    let err_str = String::from_utf8_lossy(&t_err);
+    assert!(err_str.contains("job 'unknown-tutor-job' not found"));
+    assert!(!err_str.contains("I/O error: I/O error:"));
+
+    let _ = fs::remove_dir_all(&root);
+}

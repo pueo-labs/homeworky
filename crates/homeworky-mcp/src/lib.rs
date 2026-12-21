@@ -27,7 +27,7 @@ use homeworky::fun::FunTone;
 use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
 use homeworky::passages::read_citation_support_summary;
-use homeworky::paths::{DataDir, validate_id};
+use homeworky::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
 use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use homeworky::profile::{CivilDate, EducationLevel, ProfileBind, ProfileStore};
 use homeworky::quiz::{generate_quiz_bank, render_quiz_sheet};
@@ -404,6 +404,12 @@ impl HomeworkyMcpServer {
             let layout = data_dir
                 .job(&params.job_id)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !layout.requirements_path().is_file() {
+                return Err(McpError::invalid_params(
+                    format!("job '{}' not found", params.job_id),
+                    None,
+                ));
+            }
             let reqs = Requirements::read_from_file(&layout.requirements_path())
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
             let config = Config::load_or_default(&data_dir)
@@ -797,8 +803,20 @@ impl HomeworkyMcpServer {
             let layout = data_dir
                 .job(&params.job_id)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
-            let raw = fs::read_to_string(layout.receipt_path())
-                .map_err(|e| McpError::invalid_params(format!("receipt not found: {e}"), None))?;
+            if !layout.work_dir().exists() && !layout.output_dir().exists() {
+                return Err(McpError::invalid_params(
+                    format!("job '{}' not found", params.job_id),
+                    None,
+                ));
+            }
+            let raw = read_bounded_text_file(&layout.receipt_path(), MAX_TEXT_FILE_BYTES).map_err(
+                |e| {
+                    McpError::invalid_params(
+                        format!("receipt not found for '{}': {e}", params.job_id),
+                        None,
+                    )
+                },
+            )?;
             let val: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
             Ok(ReceiptOutput {
@@ -826,6 +844,12 @@ impl HomeworkyMcpServer {
             let layout = data_dir
                 .job(&params.job_id)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !layout.requirements_path().is_file() {
+                return Err(McpError::invalid_params(
+                    format!("job '{}' not found", params.job_id),
+                    None,
+                ));
+            }
             let reqs = Requirements::read_from_file(&layout.requirements_path())
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
             let bind = ProfileBind::read_from_job(&layout)

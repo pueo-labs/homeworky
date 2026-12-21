@@ -303,9 +303,7 @@ pub fn run_voice_and_deliver_with_gaps(
     );
 
     // 1. Write finished deliverable FIRST into sibling output/<job-id>/.
-    layout
-        .create_output_dir()
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+    layout.create_output_dir().map_err(DraftError::Path)?;
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
     let deliverable_path = match mode {
         OutputMode::Compose => write_compose_deliverable(layout, reqs, profile, &final_body)?,
