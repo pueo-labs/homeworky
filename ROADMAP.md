@@ -4,7 +4,7 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
-## Completed waves (Waves 0 through 30)
+## Completed waves (Waves 0 through 36)
 
 ### Wave 0: Foundations (complete)
 - Repository setup, Apache-2.0 license, architecture/non-goals/research notes, zero-dependency Rust CLI naming the nine stages, and CI checks (`fmt`, `clippy`, `test`).
@@ -99,6 +99,24 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Added [docs/local-models.md](docs/local-models.md) for Ollama, LM Studio, Apple Silicon MLX, `llama.cpp`, vLLM, and `mistral.rs`, plus a refreshed desktop mark and 2x3 screenshots.
 - Fixed Round 1 and Round 2 local-eval deliverable defects: multilingual header slots, `[T1, T2]` heading tags, line-leading task prefixes, bold heading repeats, fenced Markdown tables, internal research-synthesis bibliography lines, equivalent `staff-engineer` level comparison, locator citations (`[S1, p4]`), and multi-source ALCE numeric checks. Raised the Stage 5-8 completion floor to 2400 tokens (`tests/wave30_ux_and_4090_refinements.rs`).
 - Hardened profile flag order, class-field control characters, same-source ALCE numeric checks, and installer version tags (`tests/wave30_ux_and_4090_refinements.rs`, `tests/wave29_installers_and_release.rs`).
+
+### Wave 31: Atomic intake and single-prefix CLI error reporting (complete)
+- Rolled back newly created `work/<job-id>/` folders cleanly when intake preflight or source reading fails so `prune` never sees empty stubs, and normalized unknown-job and missing-file errors across CLI commands (`src/intake.rs`, `src/drafting.rs`, `src/cli.rs`, `tests/wave31_intake_and_cli_errors.rs`).
+
+### Wave 32: QA-bound handoffs, receipts, and diff-guarded polish (complete)
+- Bound `handoff.md`, `deliverable-meta.json`, and `receipt.json` to the exact QA-verified draft digest (`draft/qa-checked-draft.md`), enforced negation/qualifier/citation-binding preservation in `verify_polish_claim_preservation`, and enabled zero-call digest-verified resume (`tests/wave32_handoff_qa_binding.rs`).
+
+### Wave 33: Optional fresh public web lookup and date-disambiguation checks (complete)
+- Added permission-gated optional public web search with stripped minimal queries, syndication deduplication, separate `event_date` / `published_date` / `updated_date` headers, temporal grounding audits, frozen web snapshots, and distinct `web_lookup_status` reporting in `handoff.md`, `receipt.json`, and `status` (`tests/wave33_fresh_web_lookup.rs`).
+
+### Wave 34: Optional Study Buddy tutor pilot with learner-controlled memory (complete)
+- Added optional `homeworky tutor` (`src/tutor.rs`), Study Guide `"Talk through the key lessons"` GUI drawer, subtle TUI hint, `Plain`-first and `StudyBuddy` modes, approach switching, denominator-addition fraction diagnosis built on `ExactRational`, anti-parasocial and local-only boundaries, private learner-approved `tutor-notes/` memory, and offline held-out transfer evaluation (`tests/wave34_study_buddy_tutor.rs`).
+
+### Wave 35: Bug hunt, security hardening, and cross-surface edge polish (complete)
+- Bounded metadata readers in `src/sources.rs`, normalized MCP missing-job errors in `crates/homeworky-mcp`, added `MAX_NOTES_PER_BUNDLE` and symlink rejection in `TutorNoteStore`, unwrapped double `I/O error:` wrappers, and updated `subcommand_help` flags (`tests/security_and_bug_regressions.rs`).
+
+### Wave 36: Compact README screenshot gallery and documentation sync (complete)
+- Kept two representative desktop screenshots in `README.md` with a dedicated six-view [screenshots gallery](docs/screenshots.md) and synchronized documentation and skill instructions across Waves 31 through 36 (`tests/wave36_docs_and_readme.rs`).
 
 ## Future and optional waves
 

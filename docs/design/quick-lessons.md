@@ -420,3 +420,9 @@ Desktop (`homeworky-gui`) and TUI (`homeworky-tui`) share an optional local Stud
 - **Off by default (`Off`)**: never appears unless selected in Desktop `Routes` or cycled in TUI with `b`.
 - **Four pure-vector / ASCII companions**: `Pip` (owl strategist), `Byte` (CRT cube bot), `Nibble` (focus cat), and `Kitsune` (citation fox). Zero external image/GIF fetches, zero telemetry, zero modal popups, zero interruptions.
 - **Stage-aware tips and instant dismiss**: reacts gently to `Idle`, `Cooking`, `WaitingOnQuestion`, `Delivered`, and `NeedsAttention` states (respecting `FunTone::Plain` when chosen); click to rotate a practical tip or click `x` to dismiss anytime.
+
+## 7. Optional Study Buddy Tutor (`homeworky tutor`)
+
+- **Secondary and learner-paced**: launched explicitly via `homeworky tutor <job-id>` or **"Talk through the key lessons"** inside the Study Guide view, never touching `output/<job-id>/`.
+- **Plain first, non-parasocial always**: works cleanly in `Plain` mode or with any `StudyBuddy` persona, starts with one grounded sentence plus a choice (`hint`, `worked example`, or `practice problem`), switches explanations genuinely (`NumberLine`, `VisualBar`, `CommonUnitSteps`), and supports guilt-free `stop` anytime.
+- **Learner-controlled memory**: nothing is stored beyond the active session unless previewed and approved under `<data-dir>/tutor-notes/<profile-id>/<course-id>.json` with explicit Edit, Delete, and Continue-without-note controls on future sessions.

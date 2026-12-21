@@ -1,6 +1,6 @@
 # Architecture
 
-Implemented across Waves 0 through 30 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-docs`, `crates/homeworky-routes`, `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
+Implemented across Waves 0 through 36 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-docs`, `crates/homeworky-routes`, `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## Shape
 
@@ -36,21 +36,22 @@ Working files and finished documents are kept apart. See [output and retention](
   config.json            local endpoint, opt-in routes, spend caps, theme, tone, optional Study Buddy
   profiles/              local profiles; never auto-deleted
   courses/<course-id>/   permanent per-class context libraries (syllabus, textbooks, notes, academic year, prior work); never auto-deleted
+  tutor-notes/<profile>/ opt-in learner-approved study tutor notes per class; never auto-deleted
   work/<job-id>/         working files; prune after 180 days by default
     brief/               sources as given (PDF, DOCX, ODT, image, link, text), never edited
     framing-brief.md     course, intent, rubric, format, level, materials, due date, length, implications
     requirements.json    tasks, rubric, format rules, output mode (fill, compose, or both), open gaps
     profile-bind.json    bound profile, effective level provenance, and formatted date
     course-bind.json     optional bound class library snapshot
-    research/            books, class sources, concept-notes.md, retrieved-passages.json, topic docs
+    research/            books, class sources, concept-notes.md, retrieved-passages.json, web-lookup-status.json, topic docs
     sources.jsonl        one record per source: id, kind, url or citation, retrieved_at, route, excerpt
     transcripts/         user-supplied or authorized lecture transcripts, opt-in
     outline.md
     outline-check.json   every requirement mapped to the outline sections that satisfy it
     perspectives/        short passes from distinct angles before the outline is locked
-    draft/               one file per section, component, or form answer
+    draft/               one file per section, component, or form answer, plus qa-checked-draft.md
     versions/            alternate drafts, provenance.json, and earlier versions kept after a retune
-    notes/               readthrough.md, citation-support.json (ALCE verification), gap lists
+    notes/               readthrough.md, citation-support.json (ALCE verification), polish-report.json, gap lists
     qa-report.json
     stage-digests.json   SHA-256 input digests gating safe resume reuse
     adaptive-decisions.jsonl  concise adaptive step rationale log (no private reasoning)

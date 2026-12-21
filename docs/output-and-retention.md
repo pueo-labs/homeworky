@@ -21,6 +21,7 @@ Next to the document, `output/` also holds a first-class `study-guide.md` and a 
 <data-dir>/
   profiles/                 never auto-deleted
   courses/<course-id>/      per-class syllabi, textbooks, notes, and history; never auto-deleted
+  tutor-notes/<profile>/    opt-in learner-approved tutor notes; never auto-deleted
   config.json               includes retention_days (default 180), caps, and enabled routes
   work/<job-id>/            working files; eligible for prune
   output/<job-id>/          finished deliverables; never auto-deleted
@@ -35,7 +36,7 @@ The default data directory follows the usual platform conventions (XDG on Linux)
 ## Pruning rules
 
 - Default retention for `work/` is 180 days, counted from the job's last write, and is configurable.
-- `output/`, `profiles/`, `courses/`, and the config file are never auto-deleted.
+- `output/`, `profiles/`, `courses/`, `tutor-notes/`, and the config file are never auto-deleted.
 - Nothing is deleted silently, including at startup. `homeworky prune` lists what would be removed and applies the deletions only with an explicit confirm (`--apply` or an interactive yes).
 - A job can pin its work folder (`homeworky pin`) so it is skipped until unpinned.
 - Prune never follows symlinks out of `work/`, and it refuses a path that would touch `output/`, `profiles/`, or `courses/`.
