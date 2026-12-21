@@ -439,10 +439,28 @@ impl EvalReport {
         crate::stats::JudgeBiasDiagnostics::compute(&obs)
     }
 
+    /// Computes paired bootstrap 95% CI for mean stock-phrasing reduction (`baseline - pipeline`).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn stock_reduction_ci95(&self) -> (f64, f64, f64) {
+        let base: Vec<f64> = self
+            .results
+            .iter()
+            .map(|r| r.baseline_stock_hits as f64)
+            .collect();
+        let pipe: Vec<f64> = self
+            .results
+            .iter()
+            .map(|r| r.pipeline_stock_hits as f64)
+            .collect();
+        crate::stats::paired_bootstrap_mean_diff_ci_95(&base, &pipe)
+    }
+
     /// Serializes full report to JSON.
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
         let diag = self.diagnostics();
+        let (stock_mean, stock_lo, stock_hi) = self.stock_reduction_ci95();
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(1)),
             ("writer_model".into(), JsonValue::string(&self.writer_model)),
@@ -460,6 +478,14 @@ impl EvalReport {
                 JsonValue::u64(self.ties_or_disagreements() as u64),
             ),
             ("diagnostics".into(), diag.to_json()),
+            (
+                "stock_reduction_ci95".into(),
+                JsonValue::Object(vec![
+                    ("mean".into(), JsonValue::f64(stock_mean)),
+                    ("low".into(), JsonValue::f64(stock_lo)),
+                    ("high".into(), JsonValue::f64(stock_hi)),
+                ]),
+            ),
             (
                 "results".into(),
                 JsonValue::Array(
@@ -568,6 +594,11 @@ impl EvalReport {
             "- Verbosity bias rate: {:.1}% chose longer draft (mean chosen/rejected word ratio = {:.2}).",
             diag.verbosity_bias_rate * 100.0,
             diag.mean_chosen_to_rejected_len_ratio
+        );
+        let (stock_mean, stock_lo, stock_hi) = self.stock_reduction_ci95();
+        let _ = writeln!(
+            out,
+            "- Stock-phrasing reduction (baseline - pipeline): mean = {stock_mean:.2}, paired bootstrap 95% CI = [{stock_lo:.2}, {stock_hi:.2}]."
         );
         out
     }

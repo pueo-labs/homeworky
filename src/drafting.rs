@@ -1098,6 +1098,7 @@ fn choose_best_candidate(
         .collect();
 
     let mut judge_used = None;
+    let mut btl_wins: Vec<(usize, usize, f64)> = Vec::new();
     if let Some((judge_adapter, judge_model)) = judge
         && candidates.len() >= 2
     {
@@ -1140,10 +1141,28 @@ fn choose_best_candidate(
                     parse_ab_verdict(&reply_ab.text),
                     parse_ab_verdict(&reply_ba.text),
                 ) {
-                    (Some('A'), Some('B')) => scores[i] += 30,
-                    (Some('B'), Some('A')) => scores[j] += 30,
+                    (Some('A'), Some('B')) => {
+                        btl_wins.push((i, j, 1.0));
+                        if candidates.len() == 2 {
+                            scores[i] += 30;
+                        }
+                    }
+                    (Some('B'), Some('A')) => {
+                        btl_wins.push((j, i, 1.0));
+                        if candidates.len() == 2 {
+                            scores[j] += 30;
+                        }
+                    }
                     _ => {}
                 }
+            }
+        }
+        if candidates.len() >= 3 && !btl_wins.is_empty() {
+            let strengths = crate::stats::fit_bradley_terry(candidates.len(), &btl_wins);
+            for (idx, score) in scores.iter_mut().enumerate() {
+                #[allow(clippy::cast_possible_truncation)]
+                let bonus = (crate::stats::btl_win_prob(strengths[idx], 0.0) * 60.0).round() as i64;
+                *score += bonus;
             }
         }
     }

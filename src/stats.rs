@@ -555,3 +555,243 @@ pub fn select_next_cat_item(theta: f64, candidates: &[(usize, IrtItem)]) -> Opti
     }
     best.map(|(idx, _)| idx)
 }
+
+/// Fits Bradley-Terry-Luce latent log-strengths across `num_items` using Hunter's iterative MM
+/// algorithm with a symmetric pairwise Laplace prior (`sum_i log_strength[i] == 0.0`).
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn fit_bradley_terry(num_items: usize, wins: &[(usize, usize, f64)]) -> Vec<f64> {
+    const MAX_ITERS: usize = 200;
+    const TOL: f64 = 1e-10;
+    const PRIOR_TOTAL: f64 = 0.5;
+
+    if num_items == 0 {
+        return Vec::new();
+    }
+    if num_items == 1 {
+        return vec![0.0];
+    }
+
+    let prior = PRIOR_TOTAL / (num_items as f64);
+    let mut w = vec![0.0_f64; num_items * num_items];
+    for i in 0..num_items {
+        for j in 0..num_items {
+            if i != j {
+                w[i * num_items + j] = prior;
+            }
+        }
+    }
+    for &(win, lose, weight) in wins {
+        if win < num_items && lose < num_items && win != lose && weight.is_finite() && weight > 0.0
+        {
+            w[win * num_items + lose] += weight;
+        }
+    }
+
+    let row_wins: Vec<f64> = (0..num_items)
+        .map(|i| w[i * num_items..(i + 1) * num_items].iter().sum())
+        .collect();
+    let mut p = vec![1.0_f64; num_items];
+
+    for _ in 0..MAX_ITERS {
+        let mut p_raw = vec![1.0_f64; num_items];
+        for i in 0..num_items {
+            let mut denom = 0.0_f64;
+            for j in 0..num_items {
+                if i != j {
+                    let n_ij = w[i * num_items + j] + w[j * num_items + i];
+                    denom += n_ij / (p[i] + p[j]).max(f64::EPSILON);
+                }
+            }
+            p_raw[i] = (row_wins[i] / denom.max(f64::EPSILON)).max(1e-15);
+        }
+        let mean_ln = p_raw.iter().map(|v| v.ln()).sum::<f64>() / (num_items as f64);
+        let mut max_diff = 0.0_f64;
+        for i in 0..num_items {
+            let next = (p_raw[i].ln() - mean_ln).exp();
+            max_diff = max_diff.max((next - p[i]).abs());
+            p[i] = next;
+        }
+        if max_diff < TOL {
+            break;
+        }
+    }
+    p.into_iter().map(f64::ln).collect()
+}
+
+/// Returns Bradley-Terry-Luce win probability `P(A beats B) = sigma(log_strength_a - log_strength_b)`.
+#[must_use]
+pub fn btl_win_prob(log_strength_a: f64, log_strength_b: f64) -> f64 {
+    let diff = (log_strength_b - log_strength_a).clamp(-30.0, 30.0);
+    1.0 / (1.0 + diff.exp())
+}
+
+/// Applies Holm-Bonferroni step-down family-wise error rate adjustment to `p_values`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn holm_bonferroni_adjust(p_values: &[f64]) -> Vec<f64> {
+    let m = p_values.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let clamped: Vec<f64> = p_values
+        .iter()
+        .map(|&p| {
+            if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&a, &b| clamped[a].total_cmp(&clamped[b]).then_with(|| a.cmp(&b)));
+
+    let mut adjusted = vec![1.0_f64; m];
+    let mut running_max = 0.0_f64;
+    for (rank, &orig_idx) in order.iter().enumerate() {
+        let scaled = (((m - rank) as f64) * clamped[orig_idx]).clamp(0.0, 1.0);
+        running_max = running_max.max(scaled);
+        adjusted[orig_idx] = running_max;
+    }
+    adjusted
+}
+
+/// Applies Benjamini-Hochberg false discovery rate (`FDR`) step-up adjustment to `p_values`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn benjamini_hochberg_fdr(p_values: &[f64]) -> Vec<f64> {
+    let m = p_values.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let clamped: Vec<f64> = p_values
+        .iter()
+        .map(|&p| {
+            if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&a, &b| clamped[a].total_cmp(&clamped[b]).then_with(|| a.cmp(&b)));
+
+    let mut q_vals = vec![1.0_f64; m];
+    let mut running_min = 1.0_f64;
+    for rank in (0..m).rev() {
+        let orig_idx = order[rank];
+        let scaled = (clamped[orig_idx] * (m as f64) / ((rank + 1) as f64)).clamp(0.0, 1.0);
+        running_min = running_min.min(scaled);
+        q_vals[orig_idx] = running_min;
+    }
+    q_vals
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Computes deterministic paired bootstrap `(observed_mean_diff, ci_95_low, ci_95_high)` for `a - b`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn paired_bootstrap_mean_diff_ci_95(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+    const RESAMPLES: usize = 2000;
+    const SEED: u64 = 0x5EED_CAFE_BEEF_1234;
+
+    let diffs: Vec<f64> = a
+        .iter()
+        .zip(b)
+        .filter_map(|(&x, &y)| (x.is_finite() && y.is_finite()).then_some(x - y))
+        .collect();
+    let n = diffs.len();
+    if n == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let obs_mean = diffs.iter().sum::<f64>() / (n as f64);
+    let mut rng = SEED;
+    let mut boot_means = Vec::with_capacity(RESAMPLES);
+    for _ in 0..RESAMPLES {
+        let mut sum = 0.0_f64;
+        for _ in 0..n {
+            let pick = usize::try_from(splitmix64_next(&mut rng) % (n as u64)).unwrap_or(0);
+            sum += diffs[pick];
+        }
+        boot_means.push(sum / (n as f64));
+    }
+    boot_means.sort_by(f64::total_cmp);
+    (obs_mean, boot_means[50], boot_means[1949])
+}
+
+/// Computes proper Brier score `mean((p - y)^2)` across predicted probabilities and binary outcomes.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn brier_score(probs: &[f64], outcomes: &[bool]) -> f64 {
+    let n = probs.len().min(outcomes.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: f64 = probs
+        .iter()
+        .zip(outcomes)
+        .take(n)
+        .map(|(&p, &y)| {
+            let p_c = if p.is_finite() {
+                p.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let target = if y { 1.0 } else { 0.0 };
+            let err = p_c - target;
+            err * err
+        })
+        .sum();
+    sum / (n as f64)
+}
+
+/// Computes equal-width Expected Calibration Error (`ECE`) across `num_bins` over `[0.0, 1.0]`.
+#[must_use]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub fn expected_calibration_error(probs: &[f64], outcomes: &[bool], num_bins: usize) -> f64 {
+    let n = probs.len().min(outcomes.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let bins = num_bins.max(1);
+    let mut counts = vec![0usize; bins];
+    let mut conf_sums = vec![0.0_f64; bins];
+    let mut pos_sums = vec![0.0_f64; bins];
+    for (&p, &y) in probs.iter().zip(outcomes).take(n) {
+        let p_c = if p.is_finite() {
+            p.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let b = ((p_c * (bins as f64)).floor() as usize).min(bins - 1);
+        counts[b] += 1;
+        conf_sums[b] += p_c;
+        if y {
+            pos_sums[b] += 1.0;
+        }
+    }
+    let total = n as f64;
+    let mut ece = 0.0_f64;
+    for b in 0..bins {
+        if counts[b] > 0 {
+            let cnt = counts[b] as f64;
+            let avg_conf = conf_sums[b] / cnt;
+            let acc = pos_sums[b] / cnt;
+            ece += (cnt / total) * (acc - avg_conf).abs();
+        }
+    }
+    ece
+}
