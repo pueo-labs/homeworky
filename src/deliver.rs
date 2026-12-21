@@ -332,8 +332,10 @@ pub fn run_voice_and_deliver_with_gaps(
     let meta_path =
         write_deliverable_meta(layout, mode, &deliverable_path, profile, Some(&provenance))?;
 
-    // 2. Write secondary study-guide.md (opens with Quick lessons) AFTER deliverable.
+    // 2. Write secondary study-guide.md (opens with Quick lessons) AFTER deliverable,
+    //    plus optional publication bibliography exports (references.bib / references.csl.json).
     let sources = read_source_records(&layout.sources_path())?;
+    let _ = crate::citations::write_citation_exports(layout.output_dir(), &sources)?;
     let study_guide_md = generate_study_guide(
         reqs,
         profile,
@@ -1286,6 +1288,12 @@ fn write_handoff_coverage(
     }
     if let Some(coh) = crate::coherence::read_coherence_summary(layout) {
         let _ = writeln!(out, "- Global coherence: {coh}.");
+    }
+    if layout.output_dir().join("references.bib").is_file() {
+        let _ = writeln!(
+            out,
+            "- Citation exports: `references.bib` and `references.csl.json` written alongside the deliverable."
+        );
     }
     if let Some(web_status) = crate::sources::read_web_lookup_status(layout) {
         let _ = writeln!(out, "- Web evidence check: {}.", web_status.summary_line());

@@ -8,6 +8,7 @@ use std::fmt;
 pub mod adaptive;
 pub mod authority;
 pub mod checks;
+pub mod citations;
 pub mod cli;
 pub mod coherence;
 pub mod courses;
