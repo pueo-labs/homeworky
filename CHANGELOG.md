@@ -2,6 +2,20 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.5.0] - 2026-12-21
+
+### Added
+- Exact SI dimensional analysis and scientific-notation arithmetic (`src/checks.rs`, `src/cli.rs`, Wave 47): added 7-axis SI rational exponent basis (`SiDimension`, `parse_si_unit`, `are_dimensionally_compatible`, `convert_si_quantity`, `verify_quantity_dimensional`) supporting prefixed units, compound expressions, and Celsius/Kelvin offset conversions; exact scientific-notation parsing in `ExactRat::parse`; right-associative `^`/`**` exponentiation with tighter binding than unary negation; and `homeworky check --allow-si-convert` / `--expected-unit` / `--convert-from --convert-to`.
+- 2-parameter IRT adaptive testing and readability calibration (`src/stats.rs`, `src/quiz.rs`, `src/helpers.rs`, `src/qa.rs`, Wave 48): added 41-point Bayesian EAP `estimate_irt_eap` (`N(0,1)` prior on `[-4, 4]`), Maximum Fisher Information CAT item selection (`select_next_cat_item`, wired into `select_next_adaptive_question_index` and `estimate_quiz_readiness`), length-invariant `O(N)` `MATTR-50` lexical diversity, Flesch-Kincaid Grade Level (`FKGL`), Automated Readability Index (`ARI`), and `assess_level_readability_calibration` surfaced into Stage 7 `level_plausibility_note`.
+- Quantitative deterministic ablation and benchmark suite (`tests/wave50_ablation_and_benchmarks.rs`, Wave 50): benchmarks Okapi BM25 (`MRR >= 0.90`, `> baseline + 0.30`), sentence-aligned factuality auditing (`FPR = 0.0`, `TPR = 1.0` across 6 defect classes), 10-item Max-Fisher CAT vs balanced fixed sequential baseline across 3 proficiency bands plus `1.0` primacy bias detection, and 10 exact STEM dimensional/algebraic checks.
+
+### Fixed and Hardened
+- Sentence-level entailment scoping (`src/passages.rs`, Wave 50): added `best_matching_evidence_sentence` and `matching_evidence_sentences` so unrelated negated sentences inside a multi-sentence passage do not poison adjacent supported claims in `find_negation_contradiction` and `find_directional_contradiction`.
+- Local OCR subprocess and filesystem hardening (`crates/homeworky-docs/src/ocr.rs`, Wave 49): enforced `fs::symlink_metadata` symlink rejection, relative leading-dash filename protection (`./-name`), and concurrent bounded `stderr` drain with mock `tesseract` regression tests, alongside expanded coverage tests across `src/authority.rs`, `src/read_aloud.rs`, and `src/http.rs`.
+
+### Changed
+- Audited final workspace test coverage at **`84.58%` lines**, `80.48%` regions, and `83.19%` functions via `cargo llvm-cov --workspace --locked --summary-only`, and expanded [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) with formal equations, ablation results, and scientific limits.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added

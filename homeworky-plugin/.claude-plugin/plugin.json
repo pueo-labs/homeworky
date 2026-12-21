@@ -1,6 +1,6 @@
 {
   "name": "homeworky",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local-first, quota-aware multi-route drafting pipeline wrapper over the homeworky binary and homeworky-mcp server.",
   "license": "Apache-2.0",
   "skills": [

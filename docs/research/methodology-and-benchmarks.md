@@ -1,6 +1,6 @@
 # Retrieval, Factuality, Psychometrics, and Tutoring Methodology
 
-This note documents the formal algorithms added across Waves 42 through 44 inside `homeworky`'s zero-dependency Rust core (`src/passages.rs`, `src/qa.rs`, `src/adaptive.rs`, `src/stats.rs`, `src/eval.rs`, `src/drafting.rs`, and `src/tutor.rs`), together with their mathematical assumptions, verification scope, and explicit scientific limits.
+This note documents the formal algorithms added across Waves 42 through 50 inside `homeworky`'s zero-dependency Rust core (`src/passages.rs`, `src/checks.rs`, `src/qa.rs`, `src/adaptive.rs`, `src/stats.rs`, `src/quiz.rs`, `src/helpers.rs`, `src/eval.rs`, `src/drafting.rs`, and `src/tutor.rs`) and `crates/homeworky-docs`, together with their mathematical assumptions, reproducible ablation benchmarks, verification scope, and explicit scientific limits.
 
 ## 1. Okapi BM25 Retrieval and Coherent Source Digests (`src/passages.rs`, `src/adaptive.rs`)
 
@@ -25,7 +25,7 @@ Motivated by `FActScore` (Min et al., EMNLP 2023), `VeriScore` (Song et al., EMN
 1. **Atomic decomposition (`decompose_atomic_claims`)**: Splits compound assertions across semicolons and contrasting/independent conjunction clauses (`;`, `, whereas`, `, while`, `, although`, `, however,`, `, but`, and independent `, and <clause>` with `>= 4` words and a digit or assertion verb) while preserving simple comma-separated noun lists (`"pencils, rulers, and erasers"`), propagating sentence-level `[S<n>]` tags onto split sub-claims.
 2. **Selective verifiability (`is_verifiable_claim`)**: Skips transitional/meta prose (`"In this section..."`, `"Overall,..."`) that contains no digits, citations, or empirical/rule verbs so writers are not penalized for structure transitions.
 3. **Exhaustive normalized numeric grounding**: `normalize_num_token` strips grouping commas and canonicalizes trailing `.0` decimals (`"1,200"` == `"1200"`, `"12.0"` == `"12"`). Every distinct number inside a cited claim must appear in the cited source (or the union of cited sources on multi-citation sentences), closing false-positive loopholes where one matching year masked a second fabricated percentage.
-4. **Bidirectional negation & directional polarity checks**: Flags both affirmative claims contradicting negated source findings and unsubstantiated negative claims contradicting affirmative evidence, plus opposing directional/modal reversals (`increase`/`decrease`, `allow`/`prohibit`, `before`/`after`) across both Stage 7 citation auditing and Stage 8 `check_polish_directional_preservation`.
+4. **Sentence-aligned negation and directional polarity guards**: `best_matching_evidence_sentence` and `matching_evidence_sentences` isolate candidate sub-sentences matching the claim tokens before applying `find_negation_contradiction` and `find_directional_contradiction`, preventing an unrelated negated sentence in the same paragraph from poisoning a distinct supported claim. Flags both affirmative claims contradicting negated source findings and unsubstantiated negative claims contradicting affirmative evidence, plus opposing directional/modal/temporal reversals (`increase`/`decrease`, `allow`/`prohibit`, `before`/`after`) across both Stage 7 citation auditing and Stage 8 `check_polish_directional_preservation`.
 5. **Summary metrics (`notes/citation-support.json`)**: Emits `atomic_precision = supported_atomic_claims / cited_atomic_claims` and `citation_recall = supported_atomic_claims / verifiable_atomic_claims`.
 
 ## 3. Psychometric Evaluation Statistics and Debiased Section Judging (`src/stats.rs`, `src/eval.rs`, `src/drafting.rs`)
@@ -46,8 +46,37 @@ The optional Study Buddy tutor tracks learner proficiency strictly in-session (n
 - **Concept-anchored Socratic general tutoring**: Extracts domain keywords from assignment briefs, tasks, and sources (`extract_concept_keywords`), checks concept coverage alongside multilingual causal connectives (`because`, `parce que`, `porque`, `weil`, `から`, `때문에`, or `[S<n>]`), and adapts follow-up prompts by mastery band (`Novice` -> scaffold, `Developing` -> reflection check, `Mastered` -> boundary/transfer check).
 - **LearnLM 5-principle turn audit (`audit_tutor_pedagogy`)**: Checks each turn for (1) active learner prompt (`?` or action verb), (2) bounded cognitive load (`<= 120` words), (3) zero premature solution spoilers on `Hint` turns, (4) metacognitive reflection cues (`why`/`how`/`explain`/`unit`) upon check resolution, and (5) strict anti-parasocial, anti-secrecy, and integrity boundaries. Readouts appear cleanly in `homeworky-tui` (`Mastery` + `Pedagogy`) and stateless MCP `tutor`.
 
-## 5. Known Scientific Limits
+## 5. SI Dimensional Analysis and Exact Scientific-Notation Arithmetic (`src/checks.rs`, `homeworky check`)
+
+To eliminate floating-point drift and dimensional mistakes in STEM verification, `src/checks.rs` provides an exact rational algebraic engine with zero external crates:
+
+- **Scientific notation and right-associative exponentiation**: `ExactRat::parse` parses exact decimal and scientific notation (`1.5e-3 = 3/2000`, `1.2e+6 = 1200000/1`) via checked 128-bit integer scaling, and `eval_exact_arithmetic` evaluates `^` and `**` right-associatively with tighter binding than unary negation (`-2^2 + 2^3^2 = -4 + 512 = 508`), backed by checked integer exponentiation (`checked_pow_i32`).
+- **7-axis SI rational exponent basis (`SiDimension`)**: `parse_si_unit` parses SI base/derived/prefixed units (e.g., `N*m`, `J`, `W`, `Pa`, `kg/(m*s^2)`, `g/cm^3`, `mL`, `MHz`, `kWh`, `degC`/`K`), mapping every unit to exact integer exponents across `(M, L, T, I, Theta, N, J)`, a rational scale factor (`ExactRat`), and an optional affine temperature offset.
+- **Exact conversion and dimensional verification**: `are_dimensionally_compatible`, `convert_si_quantity`, and `verify_quantity_dimensional` (`homeworky check --value ... --unit ... --expected ... --expected-unit ... --allow-si-convert` and `--convert-from ... --convert-to ...`) enforce dimensional homogeneity and significant-figure precision simultaneously.
+
+## 6. 2-Parameter IRT Adaptive Diagnostics and Readability Calibration (`src/stats.rs`, `src/quiz.rs`, `src/helpers.rs`, `src/qa.rs`)
+
+- **Bayesian EAP 2PL Item Response Theory (`estimate_irt_eap`, `select_next_cat_item`)**: Models binary item correctness under the 2-parameter logistic (2PL) curve:
+
+$$P(\theta) = \frac{1}{1 + \exp\left(-a(\theta - b)\right)}, \qquad I(\theta) = a^2\,P(\theta)\,\bigl(1 - P(\theta)\bigr)$$
+
+  Quadrature over a uniform 41-point latent grid $\theta \in [-4.0, 4.0]$ ($\Delta\theta = 0.2$) under an $\mathcal{N}(0, 1)$ standard normal prior computes the Expected A Posteriori (EAP) proficiency estimate $\hat{\theta}$, posterior standard deviation (`SEM`), summed test Fisher information $\sum I(\hat{\theta})$, and readiness band (`Foundation < -0.5`, `Proficient < 0.75`, `Stretch >= 0.75`). `select_next_adaptive_question_index` in `src/quiz.rs` picks the unanswered quiz item maximizing Fisher information at current $\hat{\theta}$.
+- **Length-invariant `MATTR-50` & psycholinguistic readability calibration (`compute_readability_metrics`, `assess_level_readability_calibration`)**: Replaces text-length-biased type-token ratio with exact $\mathcal{O}(N)$ 50-token Moving-Average Type-Token Ratio (`mattr50`), paired with English syllable estimation (`estimate_syllables_en`), Flesch-Kincaid Grade Level (`FKGL`), and Automated Readability Index (`ARI`). Stage 7 QA appends deterministic level-calibration notes inside `level_plausibility_note`.
+
+## 7. Deterministic Ablation Benchmark Results (`tests/wave50_ablation_and_benchmarks.rs`)
+
+| Benchmark | Sample / Design | Baseline / Contrasts | Measured Outcome |
+| --- | --- | --- | --- |
+| IR retrieval ablation | `6` multi-section technical queries with decoys containing preface keywords | Opening `120`-char excerpt baseline vs Okapi BM25 (`k1=1.2, b=0.75`) | `MRR >= 0.90`, outperforms excerpt baseline by `> +0.30` MRR (`6/6` tests pass) |
+| Factuality & entailment ablation | `12` labeled claims (`6` valid multi-sentence/multi-source, `6` adversarial defects) | Paragraph-level cross-talk vs sentence-aligned entailment (`src/passages.rs`) | `0/6` false positives (`FPR = 0.0`), `6/6` defects caught (`TPR = 1.0`: hallucinated clause, wrong figure, negation flip, `increase`/`decrease`, `prohibited`/`permitted`, `before`/`after`) |
+| 2PL CAT & judge bias ablation | `20`-item bank across `3` latent proficiencies (`theta in {-1.2, 0.0, 1.2}`) | `10`-item fixed linear form `(0..20).step_by(2)` vs `10`-item Max-Fisher CAT; consistent `(A, A)` judge fixture | CAT achieves strictly higher Fisher information `I(theta)` at all `3/3` proficiency levels; `JudgeBiasDiagnostics` detects `1.0` primacy bias and `0.0` position consistency |
+| STEM dimensional & algebraic suite | `10` exact physics/chemistry/math verification checks | Float heuristics & non-normalized units vs `ExactRat` + `SiDimension` | `10/10` exact passes (`N*m = J`, `m/s != m^2/s`, `2.45 g/cm^3 -> 2450 kg/m^3`, `1.5e-3 = 3/2000`, `-2^2 + 2^3^2 = 508`, `x^2 - 9 = 0` at `-3`) |
+| Workspace test coverage | `cargo llvm-cov --workspace --locked --summary-only` across all 6 crates | Minimum threshold: `80%` lines | **`84.58%` lines** (`33,632` total / `5,187` missed), `80.48%` regions, `83.19%` functions (`src/helpers.rs` `94.09%`, `src/stats.rs` `93.24%`, `src/passages.rs` `92.87%`, `src/authority.rs` `91.63%`, `crates/homeworky-docs/src/ocr.rs` `87.10%`, `src/checks.rs` `83.23%`) |
+
+## 8. Known Scientific Limits
 
 - Deterministic atomic decomposition and lexical/numeric/directional entailment are fast, reproducible sanity checks, not a calibrated neural NLI theorem prover or substitute for reading source documents directly.
 - `is_verifiable_claim` and stock-phrasing rules use explicit syntactic/lexical heuristics (`[citation-unverified]`, never AI-detector claims).
+- English syllable counts (`estimate_syllables_en`), `FKGL`, and `ARI` provide rough readability bounds for English prose only and do not serve as formal proficiency measurements on non-English drafts.
+- 2PL IRT quadrature assumes pre-specified nominal discrimination/difficulty priors calibrated for study-question bands rather than empirically fit item parameters from large student cohorts.
 - In-session BKT state is diagnostic feedback for self-study only and is never stored in `output/`, graded, or exported as an academic assessment.

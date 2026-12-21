@@ -1561,10 +1561,11 @@ fn evaluate_claim_against_sources(
             continue;
         }
         let passage_lower = best_p.text.to_ascii_lowercase();
+        let best_sent_lower = best_matching_evidence_sentence(best_p, &claim_tokens, min_needed);
         if let Some(reason) = find_negation_contradiction(
             cid,
             &claim_lower,
-            &passage_lower,
+            &best_sent_lower,
             best_p,
             passages,
             &claim_tokens,
@@ -1576,7 +1577,7 @@ fn evaluate_claim_against_sources(
         if let Some(reason) = find_directional_contradiction(
             cid,
             &claim_lower,
-            &passage_lower,
+            &best_sent_lower,
             best_p,
             passages,
             &claim_tokens,
@@ -1657,9 +1658,9 @@ fn find_negation_contradiction(
 
     if !claim_has_neg && contains_explicit_negation_finding(passage_lower) {
         let has_non_negated_match = passages.iter().any(|p| {
-            let p_lower = p.text.to_ascii_lowercase();
-            !contains_explicit_negation_finding(&p_lower)
-                && passage_token_hits(p, claim_tokens) >= min_needed
+            matching_evidence_sentences(p, claim_tokens, min_needed)
+                .into_iter()
+                .any(|s_lower| !contains_explicit_negation_finding(&s_lower))
         });
         if !has_non_negated_match {
             return Some(format!(
@@ -1671,10 +1672,12 @@ fn find_negation_contradiction(
 
     if claim_explicit_neg && !passage_has_neg {
         let has_negated_match = passages.iter().any(|p| {
-            let p_lower = p.text.to_ascii_lowercase();
-            (contains_explicit_negation_finding(&p_lower)
-                || contains_exception_or_negation_cue(&p_lower))
-                && passage_token_hits(p, claim_tokens) >= min_needed
+            matching_evidence_sentences(p, claim_tokens, min_needed)
+                .into_iter()
+                .any(|s_lower| {
+                    contains_explicit_negation_finding(&s_lower)
+                        || contains_exception_or_negation_cue(&s_lower)
+                })
         });
         if !has_negated_match {
             return Some(format!(
@@ -1684,6 +1687,56 @@ fn find_negation_contradiction(
         }
     }
     None
+}
+
+fn sentence_token_hits(sentence: &str, claim_tokens: &[String]) -> usize {
+    let s_tokens: HashSet<String> = extract_query_tokens(sentence).into_iter().collect();
+    claim_tokens
+        .iter()
+        .filter(|t| s_tokens.contains(*t))
+        .count()
+}
+
+fn matching_evidence_sentences(
+    p: &IndexedPassage,
+    claim_tokens: &[String],
+    min_needed: usize,
+) -> Vec<String> {
+    let mut scored = Vec::new();
+    let mut max_hits = 0usize;
+    for line in p.text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for sent in split_sentences_clean(trimmed) {
+            let hits = sentence_token_hits(&sent, claim_tokens);
+            max_hits = max_hits.max(hits);
+            scored.push((hits, sent.to_ascii_lowercase()));
+        }
+    }
+    if max_hits >= min_needed && max_hits > 0 {
+        return scored
+            .into_iter()
+            .filter_map(|(hits, sent)| (hits == max_hits).then_some(sent))
+            .collect();
+    }
+    if passage_token_hits(p, claim_tokens) >= min_needed {
+        vec![p.text.to_ascii_lowercase()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn best_matching_evidence_sentence(
+    p: &IndexedPassage,
+    claim_tokens: &[String],
+    min_needed: usize,
+) -> String {
+    matching_evidence_sentences(p, claim_tokens, min_needed)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| p.text.to_ascii_lowercase())
 }
 
 fn passage_token_hits(p: &IndexedPassage, claim_tokens: &[String]) -> usize {
@@ -1819,14 +1872,15 @@ fn find_directional_contradiction(
         };
 
         let matching_support = passages.iter().any(|p| {
-            passage_token_hits(p, claim_tokens) >= min_needed && {
-                let p_low = p.text.to_ascii_lowercase();
-                let words: HashSet<&str> = p_low
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| !w.is_empty())
-                    .collect();
-                want.iter().any(|w| words.contains(w)) && !opp.iter().any(|w| words.contains(w))
-            }
+            matching_evidence_sentences(p, claim_tokens, min_needed)
+                .into_iter()
+                .any(|s_low| {
+                    let words: HashSet<&str> = s_low
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| !w.is_empty())
+                        .collect();
+                    want.iter().any(|w| words.contains(w)) && !opp.iter().any(|w| words.contains(w))
+                })
         });
         if !matching_support {
             return Some(format!(

@@ -31,7 +31,7 @@ Status legend:
 
 ## Cross-Surface Qualification Pilot Record (Issue #13)
 
-- **Version and baseline commit**: `homeworky 0.4.0` (continuous cross-surface verification on public 3-OS CI through `ci.yml` and [wave14_qualification_pilot.rs](../tests/wave14_qualification_pilot.rs)).
+- **Version and baseline commit**: `homeworky 0.5.0` (continuous cross-surface verification on public 3-OS CI through `ci.yml` and [wave14_qualification_pilot.rs](../tests/wave14_qualification_pilot.rs)).
 - **Verified OS and architecture**: Windows x86_64 (`cargo test --workspace --locked`, Rust toolchain pinned in `rust-toolchain.toml`).
 - **Route and network posture**: `local-openai` against an ephemeral local loopback fixture (`http://127.0.0.1:<port>`). Zero outbound network calls, zero paid routes, zero real coursework.
 - **Native conventions preserved**: CLI keeps scriptable stdin/stdout flags, TUI keeps keyboard navigation (`1`-`5`, `j`/`k`, `t`, `Space`), Desktop keeps native window chrome, OS drag-and-drop, `AccessKit` roles/labels, and Markdown rendering, and MCP stays strictly stateless JSON-RPC over stdio or loopback HTTP.

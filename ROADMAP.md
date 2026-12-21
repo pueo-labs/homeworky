@@ -145,6 +145,18 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 45: Methodology specification, final audit, and `v0.4.0` readiness (complete)
 - Published [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md), ran final workspace security/dash/coverage checks, and synchronized documentation, skills, and release notes for `v0.4.0`.
 
+### Wave 47: SI dimensional analysis and scientific-notation exact arithmetic (complete)
+- Added 7-axis SI dimensional parsing and unit conversion (`SiDimension`, `parse_si_unit`, `are_dimensionally_compatible`, `convert_si_quantity`, `verify_quantity_dimensional`), scientific notation in `ExactRat::parse`, right-associative/unary-precedence `^`/`**` exponentiation in `src/checks.rs`, and `homeworky check --expected-unit --allow-si-convert` / `--convert-from --convert-to` (`tests/wave47_dimensional_and_algebraic_checks.rs`).
+
+### Wave 48: 2PL Bayesian EAP IRT adaptive quiz selection and readability calibration (complete)
+- Added 2PL Bayesian EAP posterior estimation (`estimate_irt_eap`) and Maximum Fisher Information CAT (`select_next_cat_item`) wired into `src/quiz.rs`, plus length-invariant `MATTR-50`, `FKGL`, `ARI`, and `assess_level_readability_calibration` surfaced in Stage 7 QA (`src/stats.rs`, `src/helpers.rs`, `src/qa.rs`, `tests/wave48_irt_cat_and_readability.rs`).
+
+### Wave 49: OCR subprocess hardening and security/coverage expansion (complete)
+- Hardened `crates/homeworky-docs/src/ocr.rs` against symlinked scans, relative leading-dash arguments, and pipe deadlocks via concurrent bounded `stderr` draining with mock `tesseract` regression tests, and added security/coverage tests across `src/authority.rs`, `src/read_aloud.rs`, and `src/http.rs` (`tests/wave49_security_and_coverage_hardening.rs`).
+
+### Wave 50: Sentence-level entailment scoping, ablation benchmarks, coverage audit, and `v0.5.0` release (complete)
+- Scoped `find_negation_contradiction` and `find_directional_contradiction` (`src/passages.rs`) to matching sub-sentences, added reproducible ablation benchmarks (`tests/wave50_ablation_and_benchmarks.rs`), verified `84.58%` workspace line coverage via `cargo llvm-cov --workspace --locked`, updated [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md), and bumped manifests to `0.5.0`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

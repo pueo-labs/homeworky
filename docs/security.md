@@ -31,8 +31,8 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - `homeworky prune` is dry-run by default and deletes only under `--apply`.
   - `validate_prunable_target` rejects `work/` if `work/` itself is a symlink, rejects any symlink job folder, rejects any canonical overlap with `output/`, `profiles/`, or `courses/`, and rejects any nested symlink inside a candidate job directory.
   - Per-class context libraries (`<data-dir>/courses/<course-id>/`) enforce strict cross-class isolation (materials from Class A are never loaded into Class B unless explicitly attached) and never override an explicit current-assignment rubric.
-- **Bounded document parsing (`crates/homeworky-docs`)**:
-  - Enforces strict caps on `.pdf`, `.docx`, and `.odt` ingestion (`24 MiB` archive file limit, `16 MiB` single-entry / `48 MiB` total decompressed stream limits, `512` ZIP entry limit, path-traversal checks) and runs opt-in local `tesseract` OCR with API key environment variables stripped.
+- **Bounded document parsing and OCR (`crates/homeworky-docs`)**:
+  - Enforces strict caps on `.pdf`, `.docx`, and `.odt` ingestion (`24 MiB` archive file limit, `16 MiB` single-entry / `48 MiB` total decompressed stream limits, `512` ZIP entry limit, path-traversal checks) and runs opt-in local `tesseract` OCR (`crates/homeworky-docs/src/ocr.rs`) with `fs::symlink_metadata` symlink rejection, relative leading-dash filename guarding (`./-file`), API key environment variables stripped, and concurrent bounded `stderr` pipe draining.
 - **Isolated HTTPS metered routes (`crates/homeworky-routes`)**:
   - Uses `ureq` + `rustls` with `max_redirects(0)`, rejects non-HTTPS remote URLs, reads API keys from environment variables only, scrubs keys and prefixes from all errors, and enforces mandatory positive per-run and per-week USD spend caps before any network request.
 
