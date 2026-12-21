@@ -845,10 +845,24 @@ impl TuiApp {
         border: Color,
         base: Style,
     ) {
-        let approach = self
-            .tutor_session
-            .as_ref()
-            .map_or("Number Line", |s| s.approach().display_name());
+        let (approach, stats_suffix) = self.tutor_session.as_ref().map_or_else(
+            || ("Number Line", String::from("Mastery: Novice 25%, ~1d")),
+            |s| {
+                let m = s.mastery();
+                let ped = s.last_pedagogical_audit().map_or(String::new(), |a| {
+                    format!(" | Pedagogy {}/5", a.score_of_five())
+                });
+                (
+                    s.approach().display_name(),
+                    format!(
+                        "Mastery: {} {}%, ~{}d{ped}",
+                        m.mastery_band().display_name(),
+                        m.probability_pct(),
+                        m.recommended_review_days()
+                    ),
+                )
+            },
+        );
         let mut body = self.tutor_log.join("\n");
         if self.tutor_input_mode {
             let _ = write!(body, "\n> {}_", self.tutor_input_buf);
@@ -863,7 +877,7 @@ impl TuiApp {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(border))
                     .title(Span::styled(
-                        format!(" Study Tutor (Approach: {approach}) "),
+                        format!(" Study Tutor ({approach} | {stats_suffix}) "),
                         Style::default().fg(accent).add_modifier(Modifier::BOLD),
                     )),
             );

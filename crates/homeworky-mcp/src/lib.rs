@@ -36,7 +36,9 @@ use homeworky::routes::{LocalOpenAiAdapter, SystemProbeEnv, detect_routes};
 use homeworky::schema::{QuestionsFile, Requirements};
 use homeworky::sources::read_source_records;
 use homeworky::study_guide::lint_quick_lessons;
-use homeworky::tutor::{TutorIntent, TutorPresentation, TutorReply, TutorSession};
+use homeworky::tutor::{
+    TutorIntent, TutorPresentation, TutorReply, TutorSession, audit_tutor_pedagogy,
+};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
@@ -337,6 +339,14 @@ pub struct TutorOutput {
     pub stopped: bool,
     /// Whether the submitted attempt resolved the lesson check cleanly.
     pub resolved_check: bool,
+    /// Current BKT mastery tier (`novice`, `developing`, `mastered`).
+    pub mastery_band: String,
+    /// Rounded BKT mastery probability percentage (`0..=100`).
+    pub mastery_probability_pct: u8,
+    /// Recommended spaced-review interval in days.
+    pub recommended_review_days: u64,
+    /// `LearnLM` 5-principle pedagogical score (`0..=5`).
+    pub pedagogical_score: u8,
 }
 
 /// Stateless MCP `2026-07-28` server over a local `homeworky` [`DataDir`].
@@ -932,6 +942,11 @@ impl HomeworkyMcpServer {
             let mut session = TutorSession::open(&data_dir, &layout, pres, None, false)
                 .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
             let reply = execute_mcp_tutor_action(&mut session, &params.action, params.input)?;
+            let ped_score = session.last_pedagogical_audit().map_or_else(
+                || audit_tutor_pedagogy(&TutorIntent::Practice, &reply, None).score_of_five(),
+                homeworky::tutor::PedagogicalAudit::score_of_five,
+            );
+            let mastery = session.mastery();
             Ok(TutorOutput {
                 job_id: params.job_id,
                 presentation: pres.label(),
@@ -939,6 +954,10 @@ impl HomeworkyMcpServer {
                 message: reply.message,
                 stopped: reply.stopped,
                 resolved_check: reply.resolved_check,
+                mastery_band: mastery.mastery_band().as_str().to_owned(),
+                mastery_probability_pct: mastery.probability_pct(),
+                recommended_review_days: mastery.recommended_review_days(),
+                pedagogical_score: ped_score,
             })
         })
         .await

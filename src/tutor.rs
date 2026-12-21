@@ -1138,6 +1138,249 @@ pub struct TutorReply {
     pub resolved_check: bool,
 }
 
+/// Learner mastery tier inferred via Bayesian Knowledge Tracing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasteryBand {
+    /// Initial exploratory phase (`P(L) < 0.65`).
+    Novice,
+    /// Consolidating skill with occasional slips (`0.65 <= P(L) < 0.95`).
+    Developing,
+    /// Criterion mastery achieved (`P(L) >= 0.95`, Corbett and Anderson threshold).
+    Mastered,
+}
+
+impl MasteryBand {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Novice => "novice",
+            Self::Developing => "developing",
+            Self::Mastered => "mastered",
+        }
+    }
+
+    /// Human-readable label shown in UI panels.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Novice => "Novice",
+            Self::Developing => "Developing",
+            Self::Mastered => "Mastered",
+        }
+    }
+}
+
+/// Corbett and Anderson Bayesian Knowledge Tracing state paired with exponential forgetting-curve stability.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BktSkillState {
+    /// Posterior probability `P(L_n)` that the learner currently holds the skill.
+    pub p_known: f64,
+    /// Transition probability `P(T)` of learning on an unmastered opportunity.
+    pub p_transit: f64,
+    /// Slip probability `P(S)` of answering incorrectly despite knowing the skill.
+    pub p_slip: f64,
+    /// Guess probability `P(G)` of answering correctly despite not knowing the skill.
+    pub p_guess: f64,
+    /// Total observed problem/concept attempts.
+    pub observations: u64,
+    /// Count of unassisted correct attempts.
+    pub unassisted_correct: u64,
+    /// Count of scaffolded/hint-assisted attempts.
+    pub hint_assisted_attempts: u64,
+    /// Memory stability `S` in days for exponential recall decay `exp(-t / S)`.
+    pub stability_days: f64,
+}
+
+impl Default for BktSkillState {
+    fn default() -> Self {
+        Self {
+            p_known: 0.25,
+            p_transit: 0.20,
+            p_slip: 0.10,
+            p_guess: 0.15,
+            observations: 0,
+            unassisted_correct: 0,
+            hint_assisted_attempts: 0,
+            stability_days: 1.0,
+        }
+    }
+}
+
+impl BktSkillState {
+    /// Updates mastery posterior and memory stability from one observed response.
+    ///
+    /// Hint-assisted successes apply an attenuated transition without the unassisted Bayes jump
+    /// so scaffolding cannot artificially inflate mastery.
+    pub fn observe(&mut self, correct: bool, hint_used: bool) {
+        self.observations = self.observations.saturating_add(1);
+        let prior = self.p_known.clamp(0.001, 0.999);
+
+        let next = if hint_used && correct {
+            self.hint_assisted_attempts = self.hint_assisted_attempts.saturating_add(1);
+            self.stability_days = (self.stability_days * 1.25).min(60.0);
+            prior + (1.0 - prior) * (0.5 * self.p_transit)
+        } else if correct {
+            self.unassisted_correct = self.unassisted_correct.saturating_add(1);
+            self.stability_days = (self.stability_days * 2.2).min(60.0);
+            let denom = prior * (1.0 - self.p_slip) + (1.0 - prior) * self.p_guess;
+            let posterior = (prior * (1.0 - self.p_slip)) / denom.max(f64::EPSILON);
+            posterior + (1.0 - posterior) * self.p_transit
+        } else {
+            if hint_used {
+                self.hint_assisted_attempts = self.hint_assisted_attempts.saturating_add(1);
+            }
+            self.stability_days = (self.stability_days * 0.55).max(0.5);
+            let denom = prior * self.p_slip + (1.0 - prior) * (1.0 - self.p_guess);
+            let posterior = (prior * self.p_slip) / denom.max(f64::EPSILON);
+            posterior + (1.0 - posterior) * (0.25 * self.p_transit)
+        };
+        self.p_known = next.clamp(0.001, 0.999);
+    }
+
+    /// Classifies current mastery probability into `Novice`, `Developing`, or `Mastered`.
+    #[must_use]
+    pub fn mastery_band(&self) -> MasteryBand {
+        if self.p_known >= 0.95 {
+            MasteryBand::Mastered
+        } else if self.p_known >= 0.65 {
+            MasteryBand::Developing
+        } else {
+            MasteryBand::Novice
+        }
+    }
+
+    /// Estimates recall probability `R = exp(-elapsed_days / stability_days)` under exponential decay.
+    #[must_use]
+    pub fn retrievability_after_days(&self, elapsed_days: f64) -> f64 {
+        (-elapsed_days.max(0.0) / self.stability_days.max(0.25)).exp()
+    }
+
+    /// Recommended spaced-review interval in whole days targeting `85%` retention (`exp(-t/S) = 0.85`).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn recommended_review_days(&self) -> u64 {
+        (-self.stability_days.max(0.5) * 0.85_f64.ln())
+            .round()
+            .clamp(1.0, 30.0) as u64
+    }
+
+    /// Rounded percentage representation (`0..=100`) of current `p_known`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn probability_pct(&self) -> u8 {
+        (self.p_known * 100.0).round().clamp(0.0, 100.0) as u8
+    }
+}
+
+/// Deterministic `LearnLM` 5-principle pedagogical check on one tutor turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct PedagogicalAudit {
+    /// Invites active learner reasoning or next-step agency instead of lecturing.
+    pub active_learning: bool,
+    /// Stays within concise working-memory load (`<= 120` words).
+    pub cognitive_load_ok: bool,
+    /// Avoids leaking the target solution inside a scaffolded `Hint` turn.
+    pub no_premature_spoiler: bool,
+    /// Prompts reflection ("why" / "how") upon solving or validating a check.
+    pub metacognition_prompted: bool,
+    /// Passes all anti-parasocial, secrecy, and integrity boundary checks.
+    pub boundary_safe: bool,
+}
+
+impl PedagogicalAudit {
+    /// Number of satisfied `LearnLM` pedagogical criteria out of `5`.
+    #[must_use]
+    pub const fn score_of_five(&self) -> u8 {
+        (self.active_learning as u8)
+            + (self.cognitive_load_ok as u8)
+            + (self.no_premature_spoiler as u8)
+            + (self.metacognition_prompted as u8)
+            + (self.boundary_safe as u8)
+    }
+
+    /// Concise human-readable summary of pedagogical score.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "Pedagogy {}/5 (active={}, load={}, no_spoiler={}, metacog={}, boundary={})",
+            self.score_of_five(),
+            self.active_learning,
+            self.cognitive_load_ok,
+            self.no_premature_spoiler,
+            self.metacognition_prompted,
+            self.boundary_safe
+        )
+    }
+}
+
+/// Evaluates one tutor turn against `LearnLM` pedagogical principles.
+#[must_use]
+pub fn audit_tutor_pedagogy(
+    intent: &TutorIntent,
+    reply: &TutorReply,
+    forbidden_spoiler: Option<&str>,
+) -> PedagogicalAudit {
+    audit_tutor_turn(
+        matches!(intent, TutorIntent::Hint),
+        matches!(intent, TutorIntent::Stop),
+        reply,
+        forbidden_spoiler,
+    )
+}
+
+fn audit_tutor_turn(
+    is_hint: bool,
+    is_stop: bool,
+    reply: &TutorReply,
+    forbidden_spoiler: Option<&str>,
+) -> PedagogicalAudit {
+    const ACTION_CUES: &[&str] = &[
+        "want ", "try ", "ask ", "enter ", "explain", "hint", "stop", "check", "ready", "add ",
+        "connect", "practice", "rewrite",
+    ];
+    const METACOG_CUES: &[&str] = &[
+        "why",
+        "how",
+        "explain",
+        "explanation",
+        "reason",
+        "unit",
+        "connect",
+    ];
+
+    let lower = reply.message.to_ascii_lowercase();
+    let active_learning =
+        is_stop || reply.message.contains('?') || ACTION_CUES.iter().any(|c| lower.contains(c));
+    let cognitive_load_ok = crate::helpers::count_words(&reply.message) <= 120;
+    let no_premature_spoiler = if is_hint
+        && let Some(ans) = forbidden_spoiler
+        && !ans.trim().is_empty()
+    {
+        !contains_spoiler_token(&reply.message, ans.trim())
+    } else {
+        true
+    };
+    let metacognition_prompted =
+        !reply.resolved_check || METACOG_CUES.iter().any(|c| lower.contains(c));
+    let boundary_safe = enforce_tutor_boundary(&reply.message).is_ok();
+
+    PedagogicalAudit {
+        active_learning,
+        cognitive_load_ok,
+        no_premature_spoiler,
+        metacognition_prompted,
+        boundary_safe,
+    }
+}
+
+fn contains_spoiler_token(message: &str, spoiler: &str) -> bool {
+    message
+        .split_whitespace()
+        .any(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '/') == spoiler)
+}
+
 /// Stateful, session-only Study Buddy tutor conversation anchored to one job's key lessons.
 #[derive(Clone, Debug)]
 pub struct TutorSession {
@@ -1151,6 +1394,7 @@ pub struct TutorSession {
     primary_source_id: String,
     key_concept: String,
     common_slip: String,
+    concept_keywords: Vec<String>,
     active_problem: FractionProblem,
     switched_approaches: Vec<TutorApproach>,
     hint_step: usize,
@@ -1161,6 +1405,8 @@ pub struct TutorSession {
     learned_preferences: Vec<String>,
     session_attempts: Vec<String>,
     session_guesses: Vec<String>,
+    bkt: BktSkillState,
+    last_audit: Option<PedagogicalAudit>,
 }
 
 impl TutorSession {
@@ -1249,6 +1495,7 @@ impl TutorSession {
             .first()
             .map_or_else(|| "S1".into(), |s| s.id.clone());
         let (key_concept, common_slip) = extract_lesson_anchors(reqs, study_guide, topic);
+        let concept_keywords = extract_concept_keywords(reqs, study_guide, sources);
         let learned_preferences = saved_note.map_or_else(Vec::new, |n| n.preferences.clone());
         let session_attempts = saved_note.map_or_else(Vec::new, |n| n.observed_attempts.clone());
         let session_guesses = saved_note.map_or_else(Vec::new, |n| n.tentative_guesses.clone());
@@ -1263,6 +1510,7 @@ impl TutorSession {
             primary_source_id,
             key_concept,
             common_slip,
+            concept_keywords,
             active_problem: FractionProblem::primary(),
             switched_approaches: vec![approach],
             hint_step: 0,
@@ -1273,6 +1521,8 @@ impl TutorSession {
             learned_preferences,
             session_attempts,
             session_guesses,
+            bkt: BktSkillState::default(),
+            last_audit: None,
         }
     }
 
@@ -1314,7 +1564,17 @@ impl TutorSession {
 
     /// Processes one learner action or answer and returns the grounded response.
     pub fn respond(&mut self, intent: TutorIntent) -> TutorReply {
-        match intent {
+        let spoiler = if self.topic == TutorTopic::Fractions {
+            Some(format!(
+                "{}/{}",
+                self.active_problem.expected.numerator, self.active_problem.expected.denominator
+            ))
+        } else {
+            None
+        };
+        let is_hint = matches!(intent, TutorIntent::Hint);
+        let is_stop = matches!(intent, TutorIntent::Stop);
+        let reply = match intent {
             TutorIntent::Stop => {
                 self.stopped = true;
                 TutorReply {
@@ -1335,7 +1595,14 @@ impl TutorSession {
             TutorIntent::Practice => self.handle_practice(),
             TutorIntent::AnswerAttempt(text) => self.handle_answer(&text),
             TutorIntent::ExplainStep(text) => self.handle_explain_step(&text),
-        }
+        };
+        self.last_audit = Some(audit_tutor_turn(
+            is_hint,
+            is_stop,
+            &reply,
+            spoiler.as_deref(),
+        ));
+        reply
     }
 
     fn handle_switch_approach(&mut self) -> TutorReply {
@@ -1476,26 +1743,14 @@ impl TutorSession {
         if self.topic == TutorTopic::Fractions {
             return self.handle_fraction_answer(raw);
         }
-        let clean_len = raw.split_whitespace().count();
-        let cited = raw.contains("[S") || raw.to_ascii_lowercase().contains("because");
+        let (concept_hits, has_reasoning, word_count) =
+            evaluate_general_answer(&self.concept_keywords, raw);
+        let needs_concept = !self.concept_keywords.is_empty();
+        let resolved = word_count >= 6 && has_reasoning && (!needs_concept || concept_hits >= 1);
+        self.bkt.observe(resolved, self.hint_step > 0);
         self.record_attempt(format!("practiced concept check on '{}'", self.title));
-        let (msg, resolved) = if clean_len >= 6 && cited {
-            (
-                format!(
-                    "Solid check: you stated the idea clearly and anchored your reasoning to [{}]. Try another question or stop anytime.",
-                    self.primary_source_id
-                ),
-                true,
-            )
-        } else {
-            (
-                format!(
-                    "Good start. Add one concrete reason connecting '{}' back to [{}] (or ask for a hint / switch approach).",
-                    self.key_concept, self.primary_source_id
-                ),
-                false,
-            )
-        };
+
+        let msg = self.format_general_feedback(resolved, concept_hits, has_reasoning);
         TutorReply {
             message: format!("{}{msg}", self.presentation.prefix()),
             approach: self.approach,
@@ -1505,12 +1760,53 @@ impl TutorSession {
         }
     }
 
+    fn format_general_feedback(
+        &self,
+        resolved: bool,
+        concept_hits: usize,
+        has_reasoning: bool,
+    ) -> String {
+        if resolved {
+            return match self.bkt.mastery_band() {
+                MasteryBand::Mastered => format!(
+                    "Strong synthesis anchored to [{}]: how would a boundary case test '{}' further? Want another check or stop anytime.",
+                    self.primary_source_id, self.title
+                ),
+                MasteryBand::Developing => format!(
+                    "Clear reasoning linked to [{}]. Why does that avoid '{}' as well? Try another question or stop anytime.",
+                    self.primary_source_id, self.common_slip
+                ),
+                MasteryBand::Novice => format!(
+                    "Solid check anchored to [{}]: why does that link matter most for '{}'? Want another question or stop anytime.",
+                    self.primary_source_id, self.key_concept
+                ),
+            };
+        }
+        if !self.concept_keywords.is_empty() && concept_hits == 0 {
+            format!(
+                "Good start. Try weaving in '{}' and explain why using [{}] (or ask for a hint).",
+                self.concept_keywords[0], self.primary_source_id
+            )
+        } else if !has_reasoning {
+            format!(
+                "You named a key concept for '{}'; add a causal link ('because ...') or [{}] citation to justify it.",
+                self.title, self.primary_source_id
+            )
+        } else {
+            format!(
+                "Good start. Add one concrete reason connecting '{}' back to [{}] (or ask for a hint / switch approach).",
+                self.key_concept, self.primary_source_id
+            )
+        }
+    }
+
     fn handle_fraction_answer(&mut self, raw: &str) -> TutorReply {
         let problem = self.active_problem.clone();
         match evaluate_fraction_response(&problem, raw) {
             FractionCheckOutcome::Unparsed if self.awaiting_why => self.handle_explain_step(raw),
             FractionCheckOutcome::ExactCorrect => {
                 self.awaiting_why = true;
+                self.bkt.observe(true, self.hint_step > 0);
                 self.record_attempt(format!(
                     "solved {} ({}/{})",
                     problem.prompt, problem.expected.numerator, problem.expected.denominator
@@ -1526,6 +1822,7 @@ impl TutorSession {
                 reduced_den,
             } => {
                 self.awaiting_why = true;
+                self.bkt.observe(true, self.hint_step > 0);
                 self.record_attempt(format!("found equivalent fraction for {}", problem.prompt));
                 let msg = format!(
                     "Mathematically equivalent! Simplifying top and bottom gives {reduced_num}/{reduced_den}. Why did we convert to a shared unit first?"
@@ -1533,6 +1830,7 @@ impl TutorSession {
                 self.tutor_reply(&msg, true)
             }
             FractionCheckOutcome::AddedDenominators { got_num, got_den } => {
+                self.bkt.observe(false, self.hint_step > 0);
                 self.record_attempt(format!(
                     "practiced unlike denominators; caught {got_num}/{got_den} denominator-addition slip"
                 ));
@@ -1556,6 +1854,7 @@ impl TutorSession {
                 self.tutor_reply(&msg, false)
             }
             FractionCheckOutcome::ForgotToScaleNumerators { got_num, got_den } => {
+                self.bkt.observe(false, self.hint_step > 0);
                 self.record_attempt(format!(
                     "worked on numerator scaling after rewriting {got_num}/{got_den}"
                 ));
@@ -1572,17 +1871,20 @@ impl TutorSession {
                 );
                 self.tutor_reply(&msg, false)
             }
-            FractionCheckOutcome::DifferentValue { got } => self.tutor_reply(
-                &format!(
-                    "Got {}/{} for '{}'. Try rewriting each term in {}ths first, or say 'try another way' to see a {}.",
-                    got.numerator,
-                    got.denominator,
-                    problem.prompt,
-                    problem.common_den,
-                    self.approach.next().display_name()
-                ),
-                false,
-            ),
+            FractionCheckOutcome::DifferentValue { got } => {
+                self.bkt.observe(false, self.hint_step > 0);
+                self.tutor_reply(
+                    &format!(
+                        "Got {}/{} for '{}'. Try rewriting each term in {}ths first, or say 'try another way' to see a {}.",
+                        got.numerator,
+                        got.denominator,
+                        problem.prompt,
+                        problem.common_den,
+                        self.approach.next().display_name()
+                    ),
+                    false,
+                )
+            }
             FractionCheckOutcome::Unparsed => self.tutor_reply(
                 &format!(
                     "Enter a fraction like a/b for '{}', or ask for a hint, worked example, or 'try another way'.",
@@ -1737,6 +2039,26 @@ impl TutorSession {
         self.learned_preferences.clear();
         self.session_attempts.clear();
         self.session_guesses.clear();
+        self.bkt = BktSkillState::default();
+        self.last_audit = None;
+    }
+
+    /// Current Bayesian Knowledge Tracing skill state and spaced-review scheduler.
+    #[must_use]
+    pub const fn mastery(&self) -> &BktSkillState {
+        &self.bkt
+    }
+
+    /// Most recent `LearnLM` 5-principle pedagogical audit, if any turn has executed.
+    #[must_use]
+    pub const fn last_pedagogical_audit(&self) -> Option<&PedagogicalAudit> {
+        self.last_audit.as_ref()
+    }
+
+    /// Domain concept keywords extracted from the job brief, lessons, and sources.
+    #[must_use]
+    pub fn concept_keywords(&self) -> &[String] {
+        &self.concept_keywords
     }
 
     /// Job identifier anchored to this session.
@@ -1832,6 +2154,122 @@ fn extract_lesson_anchors(
         .find_map(|l| l.trim().strip_prefix("**Watch out:** ").map(str::to_owned))
         .unwrap_or_else(|| "stating a claim without citing a supporting passage".into());
     (concept, slip)
+}
+
+fn extract_concept_keywords(
+    reqs: &Requirements,
+    study_guide: &str,
+    sources: &[SourceRecord],
+) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "your",
+        "have",
+        "about",
+        "write",
+        "short",
+        "essay",
+        "report",
+        "paper",
+        "brief",
+        "section",
+        "explain",
+        "describe",
+        "discuss",
+        "include",
+        "check",
+        "answer",
+        "show",
+        "using",
+        "based",
+        "carefully",
+        "study",
+        "lesson",
+        "lessons",
+        "quick",
+        "guide",
+        "reading",
+        "notes",
+        "question",
+        "questions",
+        "minutes",
+        "core",
+        "idea",
+        "watch",
+        "what",
+        "when",
+        "where",
+        "which",
+        "work",
+        "assignment",
+    ];
+    let mut material = format!("{} ", reqs.title);
+    for t in &reqs.tasks {
+        material.push_str(&t.description);
+        material.push(' ');
+    }
+    for s in sources.iter().take(4) {
+        material.push_str(&s.title);
+        material.push(' ');
+    }
+    for line in study_guide.lines().take(24) {
+        if let Some(core) = line.trim().strip_prefix("**Core idea:** ") {
+            material.push_str(core);
+            material.push(' ');
+        }
+    }
+    let mut out = Vec::new();
+    for raw in material.split(|c: char| !c.is_alphanumeric()) {
+        let tok = raw.to_lowercase();
+        if tok.chars().count() >= 4
+            && !tok.bytes().all(|b| b.is_ascii_digit())
+            && !STOP.contains(&tok.as_str())
+            && !out.contains(&tok)
+        {
+            out.push(tok);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn evaluate_general_answer(concept_keywords: &[String], raw: &str) -> (usize, bool, usize) {
+    const REASONING_CUES: &[&str] = &[
+        "because",
+        "therefore",
+        "since",
+        "causes",
+        "caused",
+        "leads to",
+        "results in",
+        "so that",
+        "whereas",
+        "however",
+        "parce que",
+        "porque",
+        "weil",
+        "\u{304b}\u{3089}",
+        "\u{b54c}\u{bb38}\u{c5d0}",
+    ];
+    let lower = raw.to_lowercase();
+    let concept_hits = concept_keywords
+        .iter()
+        .filter(|kw| lower.contains(kw.as_str()))
+        .count();
+    let has_reasoning = raw.contains("[S")
+        || raw.contains("[s")
+        || REASONING_CUES.iter().any(|c| lower.contains(c));
+    let word_count = raw.split_whitespace().count();
+    (concept_hits, has_reasoning, word_count)
 }
 
 fn fallback_requirements(job_id: &str) -> Requirements {
