@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::Stage;
 use crate::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use crate::checks::{
-    count_significant_figures, eval_exact_arithmetic, verify_equation_solution,
-    verify_quantity_with_units_and_sig_figs,
+    convert_si_quantity, count_significant_figures, eval_exact_arithmetic,
+    verify_equation_solution, verify_quantity_dimensional, verify_quantity_with_units_and_sig_figs,
 };
 use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
@@ -2401,7 +2401,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--sig-figs <n>]) [--json]",
+            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2>) [--json]",
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
@@ -2747,6 +2747,9 @@ struct ParsedCheckArgs {
     unit: Option<String>,
     expected: Option<String>,
     expected_unit: Option<String>,
+    convert_from: Option<String>,
+    convert_to: Option<String>,
+    allow_si_convert: bool,
     sig_figs: Option<usize>,
     as_json: bool,
 }
@@ -2760,8 +2763,13 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                 parsed.as_json = true;
                 idx += 1;
             }
+            "--allow-si-convert" => {
+                parsed.allow_si_convert = true;
+                idx += 1;
+            }
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
-            | "--expected" | "--expected-unit" | "--sig-figs") => {
+            | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
+            | "--sig-figs") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2785,6 +2793,8 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                     "--unit" => parsed.unit = Some(val.clone()),
                     "--expected" => parsed.expected = Some(val.clone()),
                     "--expected-unit" => parsed.expected_unit = Some(val.clone()),
+                    "--convert-from" => parsed.convert_from = Some(val.clone()),
+                    "--convert-to" => parsed.convert_to = Some(val.clone()),
                     _ => {
                         let n = val
                             .parse::<usize>()
@@ -2822,6 +2832,11 @@ fn run_check_cmd<W: Write, E: Write>(
     }
     if let Some(eq) = &parsed.equation {
         return run_check_equation(eq, &parsed, stdout, stderr);
+    }
+    if let (Some(val), Some(from_u), Some(to_u)) =
+        (&parsed.value, &parsed.convert_from, &parsed.convert_to)
+    {
+        return run_check_si_convert(val, from_u, to_u, parsed.as_json, stdout, stderr);
     }
     if let (Some(val), Some(expected)) = (&parsed.value, &parsed.expected) {
         return run_check_quantity(val, expected, &parsed, stdout, stderr);
@@ -2913,6 +2928,51 @@ fn run_check_equation<W: Write, E: Write>(
     u8::from(!res.verified)
 }
 
+fn run_check_si_convert<W: Write, E: Write>(
+    val_expr: &str,
+    from_unit: &str,
+    to_unit: &str,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(val) = eval_exact_arithmetic(val_expr) else {
+        let _ = writeln!(stderr, "error: invalid numeric --value '{val_expr}'");
+        return 2;
+    };
+    let Some(converted) = convert_si_quantity(val, from_unit, to_unit) else {
+        let _ = writeln!(
+            stderr,
+            "error: incompatible or unsupported SI conversion '{from_unit}' -> '{to_unit}'"
+        );
+        return 1;
+    };
+    let exact = if converted.den == 1 {
+        converted.num.to_string()
+    } else {
+        format!("{}/{}", converted.num, converted.den)
+    };
+    if as_json {
+        let doc = JsonValue::Object(vec![
+            ("from_unit".into(), JsonValue::string(from_unit)),
+            ("to_unit".into(), JsonValue::string(to_unit)),
+            ("exact".into(), JsonValue::string(&exact)),
+            (
+                "approx".into(),
+                JsonValue::string(format!("{:.6}", converted.to_f64())),
+            ),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else {
+        let _ = writeln!(
+            stdout,
+            "{val_expr} {from_unit} = {exact} {to_unit} ({:.6} {to_unit})",
+            converted.to_f64()
+        );
+    }
+    0
+}
+
 fn run_check_quantity<W: Write, E: Write>(
     value: &str,
     expected_expr: &str,
@@ -2929,30 +2989,47 @@ fn run_check_quantity<W: Write, E: Write>(
     };
     let unit = parsed.unit.as_deref().unwrap_or("");
     let expected_unit = parsed.expected_unit.as_deref().unwrap_or(unit);
-    let res = verify_quantity_with_units_and_sig_figs(
-        value,
-        unit,
-        expected,
-        expected_unit,
-        parsed.sig_figs,
-    );
-    let ok = res.is_verified();
+    let (ok, value_ok, unit_ok, sig_figs_ok, detail) = if parsed.allow_si_convert {
+        let r = verify_quantity_dimensional(value, unit, expected, expected_unit, parsed.sig_figs);
+        (
+            r.is_verified(),
+            r.value_ok,
+            r.dimension_ok,
+            r.sig_figs_ok,
+            r.detail,
+        )
+    } else {
+        let r = verify_quantity_with_units_and_sig_figs(
+            value,
+            unit,
+            expected,
+            expected_unit,
+            parsed.sig_figs,
+        );
+        (
+            r.is_verified(),
+            r.value_ok,
+            r.unit_ok,
+            r.sig_figs_ok,
+            r.detail,
+        )
+    };
     if parsed.as_json {
         let doc = JsonValue::Object(vec![
             ("verified".into(), JsonValue::Bool(ok)),
-            ("value_ok".into(), JsonValue::Bool(res.value_ok)),
-            ("unit_ok".into(), JsonValue::Bool(res.unit_ok)),
-            ("sig_figs_ok".into(), JsonValue::Bool(res.sig_figs_ok)),
+            ("value_ok".into(), JsonValue::Bool(value_ok)),
+            ("unit_ok".into(), JsonValue::Bool(unit_ok)),
+            ("sig_figs_ok".into(), JsonValue::Bool(sig_figs_ok)),
             (
                 "observed_sig_figs".into(),
                 count_significant_figures(value)
                     .map_or(JsonValue::Null, |n| JsonValue::u64(n as u64)),
             ),
-            ("detail".into(), JsonValue::string(&res.detail)),
+            ("detail".into(), JsonValue::string(&detail)),
         ]);
         let _ = write!(stdout, "{}", doc.to_pretty_string());
     } else {
-        let _ = writeln!(stdout, "{}", res.detail);
+        let _ = writeln!(stdout, "{detail}");
     }
     u8::from(!ok)
 }

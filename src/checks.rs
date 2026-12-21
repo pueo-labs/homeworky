@@ -43,7 +43,8 @@ impl ExactRat {
         })
     }
 
-    /// Parses an integer, decimal (`"3.14"`), or fraction (`"3/4"`) into an exact rational.
+    /// Parses an integer, decimal (`"3.14"`), fraction (`"3/4"`), or scientific notation
+    /// (`"1.5e-3"`, `"6.02E23"`) into an exact rational.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let s = raw.trim().replace(',', "");
@@ -69,9 +70,22 @@ impl ExactRat {
         if body.is_empty() {
             return None;
         }
-        let (int_part, frac_part) = match body.split_once('.') {
+        let (mantissa, sci_exp) = match body.split_once(['e', 'E']) {
+            Some((m, e_str)) => {
+                if m.is_empty() || e_str.is_empty() {
+                    return None;
+                }
+                let exp = e_str.parse::<i32>().ok()?;
+                if !(-30..=30).contains(&exp) {
+                    return None;
+                }
+                (m, exp)
+            }
+            None => (body, 0),
+        };
+        let (int_part, frac_part) = match mantissa.split_once('.') {
             Some((a, b)) => (a, b),
-            None => (body, ""),
+            None => (mantissa, ""),
         };
         if int_part.is_empty() && frac_part.is_empty() {
             return None;
@@ -81,13 +95,20 @@ impl ExactRat {
         {
             return None;
         }
-        let scale = 10_i128.checked_pow(u32::try_from(frac_part.len()).ok()?)?;
+        let frac_len = i32::try_from(frac_part.len()).ok()?;
         let combined = format!("{int_part}{frac_part}");
         let mut mag: i128 = combined.parse().ok()?;
         if neg {
             mag = mag.checked_neg()?;
         }
-        Self::new(mag, scale)
+        let net_exp = sci_exp.checked_sub(frac_len)?;
+        if net_exp >= 0 {
+            let mul = 10_i128.checked_pow(u32::try_from(net_exp).ok()?)?;
+            Self::new(mag.checked_mul(mul)?, 1)
+        } else {
+            let scale = 10_i128.checked_pow(u32::try_from(-net_exp).ok()?)?;
+            Self::new(mag, scale)
+        }
     }
 
     /// Checked addition.
@@ -133,6 +154,26 @@ impl ExactRat {
         )
     }
 
+    /// Checked integer exponentiation (`|exp| <= 32`; returns `None` on `0^neg` or overflow).
+    #[must_use]
+    pub fn checked_pow_i32(self, exp: i32) -> Option<Self> {
+        if exp.unsigned_abs() > 32 {
+            return None;
+        }
+        let abs_e = exp.unsigned_abs();
+        let base = if exp >= 0 {
+            self
+        } else {
+            if self.num == 0 {
+                return None;
+            }
+            Self::new(self.den, self.num)?
+        };
+        let num = base.num.checked_pow(abs_e)?;
+        let den = base.den.checked_pow(abs_e)?;
+        Self::new(num, den)
+    }
+
     /// Approximate `f64` value for significant-figure rounding comparisons.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -150,8 +191,8 @@ fn gcd_i128(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
-/// Evaluates an arithmetic expression (`+`, `-`, `*`, `/`, parentheses, unary minus, decimals)
-/// using exact checked rational arithmetic.
+/// Evaluates an arithmetic expression (`+`, `-`, `*`, `/`, `^`, `**`, parentheses, unary minus,
+/// decimals, and scientific notation) using exact checked rational arithmetic.
 #[must_use]
 pub fn eval_exact_arithmetic(expr: &str) -> Option<ExactRat> {
     let tokens = tokenize_expr(expr)?;
@@ -167,6 +208,7 @@ enum Tok {
     Minus,
     Star,
     Slash,
+    Caret,
     LParen,
     RParen,
 }
@@ -186,8 +228,22 @@ fn tokenize_expr(expr: &str) -> Option<Vec<Tok>> {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
+            if matches!(bytes.get(i), Some(b'e' | b'E')) && sci_digits_follow(bytes, i + 1) {
+                i += 1;
+                if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                    i += 1;
+                }
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
             let num = ExactRat::parse(&expr[start..i])?;
             out.push(Tok::Num(num));
+            continue;
+        }
+        if b == b'*' && bytes.get(i + 1) == Some(&b'*') {
+            out.push(Tok::Caret);
+            i += 2;
             continue;
         }
         let tok = match b {
@@ -195,6 +251,7 @@ fn tokenize_expr(expr: &str) -> Option<Vec<Tok>> {
             b'-' => Tok::Minus,
             b'*' => Tok::Star,
             b'/' => Tok::Slash,
+            b'^' => Tok::Caret,
             b'(' => Tok::LParen,
             b')' => Tok::RParen,
             _ => return None,
@@ -203,6 +260,14 @@ fn tokenize_expr(expr: &str) -> Option<Vec<Tok>> {
         i += 1;
     }
     Some(out)
+}
+
+fn sci_digits_follow(bytes: &[u8], idx: usize) -> bool {
+    match bytes.get(idx) {
+        Some(b) if b.is_ascii_digit() => true,
+        Some(b'+' | b'-') => bytes.get(idx + 1).is_some_and(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 fn parse_add_sub(tokens: &[Tok], pos: &mut usize) -> Option<ExactRat> {
@@ -256,6 +321,26 @@ fn parse_unary(tokens: &[Tok], pos: &mut usize) -> Option<ExactRat> {
             *pos += 1;
             parse_unary(tokens, pos)
         }
+        _ => parse_power(tokens, pos),
+    }
+}
+
+fn parse_power(tokens: &[Tok], pos: &mut usize) -> Option<ExactRat> {
+    let base = parse_primary(tokens, pos)?;
+    if tokens.get(*pos) == Some(&Tok::Caret) {
+        *pos += 1;
+        let rhs = parse_unary(tokens, pos)?;
+        if rhs.den != 1 {
+            return None;
+        }
+        let exp = i32::try_from(rhs.num).ok()?;
+        return base.checked_pow_i32(exp);
+    }
+    Some(base)
+}
+
+fn parse_primary(tokens: &[Tok], pos: &mut usize) -> Option<ExactRat> {
+    match tokens.get(*pos)? {
         Tok::LParen => {
             *pos += 1;
             let val = parse_add_sub(tokens, pos)?;
@@ -472,6 +557,408 @@ fn round_to_sig_figs(val: f64, sig_figs: usize) -> f64 {
     let shift = (sig_figs as i32) - 1 - (exp as i32);
     let factor = 10_f64.powi(shift);
     (val * factor).round() / factor
+}
+
+/// Seven-base SI dimensional vector (`M`, `L`, `T`, `I`, `Theta`, `N`, `J_v`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiDimension {
+    /// Mass exponent (`kg`).
+    pub mass: i8,
+    /// Length exponent (`m`).
+    pub length: i8,
+    /// Time exponent (`s`).
+    pub time: i8,
+    /// Electric current exponent (`A`).
+    pub current: i8,
+    /// Thermodynamic temperature exponent (`K`).
+    pub temp: i8,
+    /// Amount of substance exponent (`mol`).
+    pub amount: i8,
+    /// Luminous intensity exponent (`cd`).
+    pub luminous: i8,
+}
+
+impl SiDimension {
+    /// Dimensionless zero vector.
+    #[must_use]
+    pub const fn dimensionless() -> Self {
+        Self {
+            mass: 0,
+            length: 0,
+            time: 0,
+            current: 0,
+            temp: 0,
+            amount: 0,
+            luminous: 0,
+        }
+    }
+
+    /// Combines two unit dimensions under multiplication.
+    #[must_use]
+    pub fn checked_mul(self, rhs: Self) -> Option<Self> {
+        Some(Self {
+            mass: self.mass.checked_add(rhs.mass)?,
+            length: self.length.checked_add(rhs.length)?,
+            time: self.time.checked_add(rhs.time)?,
+            current: self.current.checked_add(rhs.current)?,
+            temp: self.temp.checked_add(rhs.temp)?,
+            amount: self.amount.checked_add(rhs.amount)?,
+            luminous: self.luminous.checked_add(rhs.luminous)?,
+        })
+    }
+
+    /// Combines two unit dimensions under division.
+    #[must_use]
+    pub fn checked_div(self, rhs: Self) -> Option<Self> {
+        Some(Self {
+            mass: self.mass.checked_sub(rhs.mass)?,
+            length: self.length.checked_sub(rhs.length)?,
+            time: self.time.checked_sub(rhs.time)?,
+            current: self.current.checked_sub(rhs.current)?,
+            temp: self.temp.checked_sub(rhs.temp)?,
+            amount: self.amount.checked_sub(rhs.amount)?,
+            luminous: self.luminous.checked_sub(rhs.luminous)?,
+        })
+    }
+
+    /// Scales every dimensional exponent by `exp`.
+    #[must_use]
+    pub fn checked_pow(self, exp: i8) -> Option<Self> {
+        Some(Self {
+            mass: self.mass.checked_mul(exp)?,
+            length: self.length.checked_mul(exp)?,
+            time: self.time.checked_mul(exp)?,
+            current: self.current.checked_mul(exp)?,
+            temp: self.temp.checked_mul(exp)?,
+            amount: self.amount.checked_mul(exp)?,
+            luminous: self.luminous.checked_mul(exp)?,
+        })
+    }
+}
+
+/// Parsed compound SI unit with exact dimensional signature and conversion factor to base SI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedUnit {
+    /// Dimensional exponents across base SI dimensions.
+    pub dimension: SiDimension,
+    /// Exact multiplicative scale factor converting 1 unit of this expression into base SI.
+    pub scale_to_si: ExactRat,
+    /// Canonical SI base-unit expression string (for example `"kg*m^2/s^2"`).
+    pub canonical: String,
+}
+
+/// Parses an SI or compound derived unit string (`kg*m^2/s^2`, `g/cm^3`, `m s^-2`, `mL`, `N*m`).
+#[must_use]
+pub fn parse_si_unit(raw: &str) -> Option<ParsedUnit> {
+    let cleaned = raw.trim().replace(['\u{00b7}', '\u{22c5}'], "*");
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let (num_parts, den_parts) = split_unit_num_den(&cleaned)?;
+    let mut dim = SiDimension::dimensionless();
+    let mut scale = ExactRat { num: 1, den: 1 };
+
+    for (factor, is_den) in num_parts
+        .into_iter()
+        .map(|s| (s, false))
+        .chain(den_parts.into_iter().map(|s| (s, true)))
+    {
+        let (f_dim, f_scale) = parse_unit_factor(&factor)?;
+        if is_den {
+            dim = dim.checked_div(f_dim)?;
+            scale = scale.checked_div(f_scale)?;
+        } else {
+            dim = dim.checked_mul(f_dim)?;
+            scale = scale.checked_mul(f_scale)?;
+        }
+    }
+
+    Some(ParsedUnit {
+        canonical: format_canonical_si(dim),
+        dimension: dim,
+        scale_to_si: scale,
+    })
+}
+
+fn split_unit_num_den(cleaned: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let slash_count = cleaned.bytes().filter(|&b| b == b'/').count();
+    if slash_count == 0 {
+        return Some((split_unit_product_terms(cleaned)?, Vec::new()));
+    }
+    if slash_count == 1 {
+        let (num_raw, den_raw) = cleaned.split_once('/')?;
+        let num = split_unit_product_terms(num_raw.trim())?;
+        let den_trimmed = den_raw.trim();
+        let den_unwrapped = den_trimmed
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(den_trimmed);
+        let den = split_unit_product_terms(den_unwrapped)?;
+        return Some((num, den));
+    }
+
+    let mut num = Vec::new();
+    let mut den = Vec::new();
+    let mut first = true;
+    for seg in cleaned.split('/') {
+        let terms = split_unit_product_terms(seg.trim())?;
+        if first {
+            num.extend(terms);
+            first = false;
+        } else {
+            den.extend(terms);
+        }
+    }
+    Some((num, den))
+}
+
+fn split_unit_product_terms(s: &str) -> Option<Vec<String>> {
+    if s.is_empty() {
+        return None;
+    }
+    let mut terms = Vec::new();
+    for chunk in s.split('*') {
+        let t = chunk.trim();
+        if t.is_empty() {
+            return None;
+        }
+        for ws_tok in t.split_whitespace() {
+            terms.push(ws_tok.to_owned());
+        }
+    }
+    if terms.is_empty() { None } else { Some(terms) }
+}
+
+fn parse_unit_factor(factor: &str) -> Option<(SiDimension, ExactRat)> {
+    let (sym, exp) = if let Some((left, right)) = factor.split_once('^') {
+        let e = right.trim().parse::<i8>().ok()?;
+        if e == 0 || e.unsigned_abs() > 6 {
+            return None;
+        }
+        (left.trim(), e)
+    } else {
+        (factor.trim(), 1_i8)
+    };
+    let (base_dim, base_scale) = lookup_si_unit(sym)?;
+    let dim = base_dim.checked_pow(exp)?;
+    let scale = base_scale.checked_pow_i32(i32::from(exp))?;
+    Some((dim, scale))
+}
+
+const fn si_dim(
+    mass: i8,
+    length: i8,
+    time: i8,
+    current: i8,
+    temp: i8,
+    amount: i8,
+    luminous: i8,
+) -> SiDimension {
+    SiDimension {
+        mass,
+        length,
+        time,
+        current,
+        temp,
+        amount,
+        luminous,
+    }
+}
+
+fn lookup_si_unit(sym: &str) -> Option<(SiDimension, ExactRat)> {
+    let rat = |n: i128, d: i128| ExactRat::new(n, d);
+    let (dim, scale_opt) = match sym {
+        "1" => (SiDimension::dimensionless(), rat(1, 1)),
+        "kg" | "KG" => (si_dim(1, 0, 0, 0, 0, 0, 0), rat(1, 1)),
+        "g" => (si_dim(1, 0, 0, 0, 0, 0, 0), rat(1, 1_000)),
+        "mg" => (si_dim(1, 0, 0, 0, 0, 0, 0), rat(1, 1_000_000)),
+        "ug" => (si_dim(1, 0, 0, 0, 0, 0, 0), rat(1, 1_000_000_000)),
+        "m" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1, 1)),
+        "km" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1_000, 1)),
+        "cm" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1, 100)),
+        "mm" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1, 1_000)),
+        "um" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1, 1_000_000)),
+        "nm" => (si_dim(0, 1, 0, 0, 0, 0, 0), rat(1, 1_000_000_000)),
+        "s" | "sec" => (si_dim(0, 0, 1, 0, 0, 0, 0), rat(1, 1)),
+        "ms" => (si_dim(0, 0, 1, 0, 0, 0, 0), rat(1, 1_000)),
+        "us" => (si_dim(0, 0, 1, 0, 0, 0, 0), rat(1, 1_000_000)),
+        "min" => (si_dim(0, 0, 1, 0, 0, 0, 0), rat(60, 1)),
+        "h" | "hr" => (si_dim(0, 0, 1, 0, 0, 0, 0), rat(3_600, 1)),
+        "L" | "l" => (si_dim(0, 3, 0, 0, 0, 0, 0), rat(1, 1_000)),
+        "mL" | "ml" => (si_dim(0, 3, 0, 0, 0, 0, 0), rat(1, 1_000_000)),
+        "uL" | "ul" => (si_dim(0, 3, 0, 0, 0, 0, 0), rat(1, 1_000_000_000)),
+        "N" => (si_dim(1, 1, -2, 0, 0, 0, 0), rat(1, 1)),
+        "kN" => (si_dim(1, 1, -2, 0, 0, 0, 0), rat(1_000, 1)),
+        "J" => (si_dim(1, 2, -2, 0, 0, 0, 0), rat(1, 1)),
+        "kJ" | "kj" => (si_dim(1, 2, -2, 0, 0, 0, 0), rat(1_000, 1)),
+        "W" => (si_dim(1, 2, -3, 0, 0, 0, 0), rat(1, 1)),
+        "kW" | "kw" => (si_dim(1, 2, -3, 0, 0, 0, 0), rat(1_000, 1)),
+        "MW" | "mw" => (si_dim(1, 2, -3, 0, 0, 0, 0), rat(1_000_000, 1)),
+        "Pa" | "pa" => (si_dim(1, -1, -2, 0, 0, 0, 0), rat(1, 1)),
+        "kPa" | "kpa" => (si_dim(1, -1, -2, 0, 0, 0, 0), rat(1_000, 1)),
+        "MPa" | "mpa" => (si_dim(1, -1, -2, 0, 0, 0, 0), rat(1_000_000, 1)),
+        "Hz" | "hz" => (si_dim(0, 0, -1, 0, 0, 0, 0), rat(1, 1)),
+        "kHz" | "khz" => (si_dim(0, 0, -1, 0, 0, 0, 0), rat(1_000, 1)),
+        "MHz" | "mhz" => (si_dim(0, 0, -1, 0, 0, 0, 0), rat(1_000_000, 1)),
+        "mol" => (si_dim(0, 0, 0, 0, 0, 1, 0), rat(1, 1)),
+        "mmol" => (si_dim(0, 0, 0, 0, 0, 1, 0), rat(1, 1_000)),
+        "K" => (si_dim(0, 0, 0, 0, 1, 0, 0), rat(1, 1)),
+        "A" => (si_dim(0, 0, 0, 1, 0, 0, 0), rat(1, 1)),
+        "mA" => (si_dim(0, 0, 0, 1, 0, 0, 0), rat(1, 1_000)),
+        "C" => (si_dim(0, 0, 1, 1, 0, 0, 0), rat(1, 1)),
+        "V" => (si_dim(1, 2, -3, -1, 0, 0, 0), rat(1, 1)),
+        "mV" => (si_dim(1, 2, -3, -1, 0, 0, 0), rat(1, 1_000)),
+        "Ohm" | "ohm" | "\u{03a9}" => (si_dim(1, 2, -3, -2, 0, 0, 0), rat(1, 1)),
+        "cd" => (si_dim(0, 0, 0, 0, 0, 0, 1), rat(1, 1)),
+        _ => return None,
+    };
+    Some((dim, scale_opt?))
+}
+
+fn format_canonical_si(dim: SiDimension) -> String {
+    let axes = [
+        ("kg", dim.mass),
+        ("m", dim.length),
+        ("s", dim.time),
+        ("A", dim.current),
+        ("K", dim.temp),
+        ("mol", dim.amount),
+        ("cd", dim.luminous),
+    ];
+    let mut num = Vec::new();
+    let mut den = Vec::new();
+    for (name, exp) in axes {
+        if exp > 0 {
+            if exp == 1 {
+                num.push(name.to_owned());
+            } else {
+                num.push(format!("{name}^{exp}"));
+            }
+        } else if exp < 0 {
+            let abs_e = -exp;
+            if abs_e == 1 {
+                den.push(name.to_owned());
+            } else {
+                den.push(format!("{name}^{abs_e}"));
+            }
+        }
+    }
+    if num.is_empty() && den.is_empty() {
+        return "1".into();
+    }
+    let left = if num.is_empty() {
+        "1".into()
+    } else {
+        num.join("*")
+    };
+    if den.is_empty() {
+        left
+    } else if den.len() == 1 {
+        format!("{left}/{}", den[0])
+    } else {
+        format!("{left}/({})", den.join("*"))
+    }
+}
+
+/// Checks whether two unit expressions have identical SI base dimensions.
+#[must_use]
+pub fn are_dimensionally_compatible(unit_a: &str, unit_b: &str) -> Option<bool> {
+    let a = parse_si_unit(unit_a)?;
+    let b = parse_si_unit(unit_b)?;
+    Some(a.dimension == b.dimension)
+}
+
+/// Converts an exact rational `value` from `from_unit` into `to_unit` when dimensionally compatible.
+#[must_use]
+pub fn convert_si_quantity(value: ExactRat, from_unit: &str, to_unit: &str) -> Option<ExactRat> {
+    let from = parse_si_unit(from_unit)?;
+    let to = parse_si_unit(to_unit)?;
+    if from.dimension != to.dimension {
+        return None;
+    }
+    value
+        .checked_mul(from.scale_to_si)?
+        .checked_div(to.scale_to_si)
+}
+
+/// Dimensional + significant-figure verification outcome for [`verify_quantity_dimensional`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct DimensionalCheckResult {
+    /// Whether the numeric quantity (converted when needed) matches `expected_exact`.
+    pub value_ok: bool,
+    /// Whether unit string matched `required_unit` directly up to spacing/case.
+    pub unit_exact: bool,
+    /// Whether `reported_unit` and `required_unit` share identical SI base dimensions.
+    pub dimension_ok: bool,
+    /// Whether significant figures match `required_sig_figs` when required.
+    pub sig_figs_ok: bool,
+    /// Exact converted value in `required_unit`, if dimensionally valid.
+    pub converted_value: Option<ExactRat>,
+    /// Human-readable verification diagnostic.
+    pub detail: String,
+}
+
+impl DimensionalCheckResult {
+    /// Returns `true` when value, SI dimensions, and significant figures all pass.
+    #[must_use]
+    pub const fn is_verified(&self) -> bool {
+        self.value_ok && self.dimension_ok && self.sig_figs_ok
+    }
+}
+
+/// Verifies `reported_value` + `reported_unit` against `expected_exact` in `required_unit`
+/// while performing exact SI dimensional conversion when units differ cleanly (for example `g/cm^3`
+/// vs `kg/m^3`, or `N*m` vs `J`).
+#[must_use]
+pub fn verify_quantity_dimensional(
+    reported_value: &str,
+    reported_unit: &str,
+    expected_exact: ExactRat,
+    required_unit: &str,
+    required_sig_figs: Option<usize>,
+) -> DimensionalCheckResult {
+    let unit_exact = normalize_unit(reported_unit) == normalize_unit(required_unit);
+    let actual_sf = count_significant_figures(reported_value);
+    let sig_figs_ok = required_sig_figs.is_none_or(|req| actual_sf == Some(req));
+    let Some(rep) = ExactRat::parse(reported_value) else {
+        return DimensionalCheckResult {
+            value_ok: false,
+            unit_exact,
+            dimension_ok: unit_exact,
+            sig_figs_ok,
+            converted_value: None,
+            detail: format!("could not parse numeric quantity '{reported_value}'"),
+        };
+    };
+
+    let (dimension_ok, converted_value) = if unit_exact {
+        (true, Some(rep))
+    } else if let Some(conv) = convert_si_quantity(rep, reported_unit, required_unit) {
+        (true, Some(conv))
+    } else {
+        (false, None)
+    };
+
+    let value_ok = converted_value.is_some_and(|conv| {
+        let expected_f = expected_exact.to_f64();
+        let target = required_sig_figs.map_or(expected_f, |sf| round_to_sig_figs(expected_f, sf));
+        let tol = (target.abs() * 1e-6).max(1e-9);
+        (conv.to_f64() - target).abs() <= tol
+    });
+
+    let detail = format!(
+        "value_ok={value_ok}, unit_exact={unit_exact}, dimension_ok={dimension_ok} ('{reported_unit}' vs '{required_unit}'), sig_figs_ok={sig_figs_ok}"
+    );
+    DimensionalCheckResult {
+        value_ok,
+        unit_exact,
+        dimension_ok,
+        sig_figs_ok,
+        converted_value,
+        detail,
+    }
 }
 
 /// Result of inspecting a mathematical proof draft for required assumptions and logical steps.
