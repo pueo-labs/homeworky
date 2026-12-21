@@ -146,6 +146,53 @@ fn enforces_opt_in_spend_caps_known_pricing_and_https_only_for_remote_hosts() {
 }
 
 #[test]
+fn known_reference_pricing_recognizes_current_provider_models() {
+    let cases = [
+        ("openai/gpt-6-luna", 10, 50),
+        ("openai/gpt-6.1-terra", 100, 500),
+        ("openai/gpt-6.2-sol", 200, 1_000),
+        ("openai/gpt-6.3-astra", 800, 4_000),
+        ("anthropic/claude-opus-5-5", 500, 2_500),
+        ("anthropic/claude-sonnet-5-5", 300, 1_500),
+        ("google/gemini-3.8-flash", 75, 375),
+        ("google/gemini-4-carbon", 400, 2_000),
+        ("google/gemini-helium", 400, 2_000),
+        ("x-ai/grok-4.7", 300, 1_500),
+    ];
+    for (model, input, output) in cases {
+        let pricing = known_reference_pricing(model)
+            .unwrap_or_else(|| panic!("expected known pricing for {model}"));
+        assert_eq!(
+            pricing.input_cents_per_1m, input,
+            "input cents mismatch for {model}"
+        );
+        assert_eq!(
+            pricing.output_cents_per_1m, output,
+            "output cents mismatch for {model}"
+        );
+        assert!(pricing.is_known());
+    }
+
+    // Nested prefixes must not fall through to a cheaper sibling tier.
+    let flash_lite =
+        known_reference_pricing("google/gemini-3.5-flash-lite").expect("flash-lite pricing");
+    assert_eq!(flash_lite.input_cents_per_1m, 30);
+    assert_eq!(flash_lite.output_cents_per_1m, 250);
+    let grok_fast = known_reference_pricing("x-ai/grok-4-fast").expect("grok-4-fast pricing");
+    assert_eq!(grok_fast.input_cents_per_1m, 30);
+    assert_eq!(grok_fast.output_cents_per_1m, 100);
+
+    // Legacy entries remain recognized.
+    assert!(known_reference_pricing("openai/gpt-4o").is_some());
+    assert!(known_reference_pricing("openai/gpt-5-mini").is_some());
+    assert!(known_reference_pricing("google/gemini-2.5-pro").is_some());
+
+    // Unknown models still block metered routes.
+    assert!(known_reference_pricing("unknown-vendor/mystery-99b").is_none());
+    assert!(known_reference_pricing("openai/gpt-7-unknown").is_none());
+}
+
+#[test]
 fn scrub_secret_redacts_keys_and_prefixes() {
     let raw = "upstream rejected sk-or-v1-abc123456 and secret-token-xyz in payload";
     let clean = scrub_secret(raw, "secret-token-xyz");
