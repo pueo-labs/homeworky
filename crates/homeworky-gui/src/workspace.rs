@@ -23,6 +23,7 @@ use homeworky::routes::{
 };
 use homeworky::schema::{OpenGap, OutputMode, QuestionsFile, Requirements};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record, read_source_records};
+use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
 use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
 use homeworky_docs::odt::fill_odt_form;
 use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
@@ -1116,6 +1117,69 @@ pub fn build_intake_sources(
         });
     }
     sources
+}
+
+/// Builds intake sources cleanly while optionally invoking a strictly local vision model
+/// for staged image files (gracefully preserving raw files on fallback without fabricating text).
+#[must_use]
+pub fn build_intake_sources_with_vision(
+    data_dir: &DataDir,
+    staged: &[StagedFile],
+    prompt: &str,
+    use_local_ocr: bool,
+    vision_model: Option<&str>,
+) -> (Vec<IntakeSource>, Option<String>) {
+    let mut sources = build_intake_sources(staged, prompt, use_local_ocr);
+    let Some(clean_model) = vision_model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return (sources, None);
+    };
+    let image_files: Vec<&StagedFile> = staged
+        .iter()
+        .filter(|f| {
+            f.role != StagedFileRole::Reading
+                && matches!(
+                    UnreadSourceKind::from_path(&f.path),
+                    UnreadSourceKind::Photo | UnreadSourceKind::Screenshot
+                )
+        })
+        .collect();
+    if image_files.is_empty() {
+        return (sources, None);
+    }
+
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    let local_url = resolve_local_url(None, &config);
+    let adapter = match LocalOpenAiVisionAdapter::from_url(&local_url, Duration::from_secs(60)) {
+        Ok(a) => a,
+        Err(err) => {
+            return (
+                sources,
+                Some(format!(
+                    "Vision model skipped (non-loopback endpoint: {err}); raw image kept in brief/."
+                )),
+            );
+        }
+    };
+
+    let mut warning: Option<String> = None;
+    for img in image_files {
+        match transcribe_image_file(&adapter, clean_model, &img.path) {
+            Ok(ext) if !ext.extracted_text.trim().is_empty() => {
+                sources.push(IntakeSource::PastedText {
+                    label: format!("{} (local vision via {})", ext.label, ext.model),
+                    content: ext.extracted_text,
+                });
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warning = Some(format!(
+                    "Local vision fallback for '{}': {err}; raw image kept in brief/.",
+                    img.name
+                ));
+            }
+        }
+    }
+    (sources, warning)
 }
 
 /// Extracts and ingests any staged [`StagedFileRole::Reading`] files directly into Stage 2

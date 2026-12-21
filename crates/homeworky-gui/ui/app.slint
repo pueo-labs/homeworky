@@ -280,6 +280,7 @@ export component MainWindow inherits Window {
     in-out property <int> draft-max-loops: 1;
     in-out property <bool> tesseract-available: false;
     in-out property <bool> use-local-ocr: false;
+    in-out property <string> draft-vision-model: "";
     in-out property <[string]> available-routes: ["local-openai"];
     in-out property <string> available-models-hint: "";
 
@@ -373,6 +374,7 @@ export component MainWindow inherits Window {
     callback clear-staged-files();
     callback select-draft-profile(string);
     callback update-draft-level-override(string);
+    callback update-draft-vision-model(string);
     callback select-draft-route(string);
     callback start-drafting(bool);
     callback select-profile(int);
@@ -2090,6 +2092,18 @@ export component MainWindow inherits Window {
                                             text <=> draft-model-id;
                                             placeholder: "local-model";
                                             a11y-label: "Model identifier";
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Vision Model (optional)"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                                        StudioInput {
+                                            box-height: 32px;
+                                            text <=> draft-vision-model;
+                                            placeholder: "qwen2.5vl (images)";
+                                            a11y-label: "Optional local vision model";
+                                            accepted(val) => { root.update-draft-vision-model(val); }
                                         }
                                     }
                                 }

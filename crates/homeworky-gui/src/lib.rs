@@ -35,7 +35,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
-    GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources,
+    GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources_with_vision,
     classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
     ingest_staged_readings, load_courses, load_jobs, load_profiles, load_study_buddy_from_config,
     load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
@@ -1423,6 +1423,21 @@ fn wire_draft_context_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) 
             }
         });
     }
+
+    {
+        let weak = win.as_weak();
+        win.on_update_draft_vision_model(move |val| {
+            if let Some(w) = weak.upgrade() {
+                let trimmed = val.trim().to_owned();
+                w.set_draft_vision_model(SharedString::from(&trimmed));
+                if !trimmed.is_empty() {
+                    w.set_status_message(SharedString::from(format!(
+                        "Optional local vision model set to '{trimmed}'."
+                    )));
+                }
+            }
+        });
+    }
 }
 
 fn stage_paths_into_window(state: &Arc<Mutex<GuiState>>, win: &MainWindow, paths: &[PathBuf]) {
@@ -1547,7 +1562,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                 run_intake_from_window(&mut guard, &w)
             };
             match intake_out {
-                Ok((job_id, tasks, gaps, readings)) => {
+                Ok((job_id, tasks, gaps, readings, warning)) => {
                     {
                         let mut guard = lock_state(&st);
                         guard.staged_files.clear();
@@ -1556,6 +1571,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     }
                     w.set_draft_prompt(SharedString::default());
                     w.set_draft_level_override(SharedString::default());
+                    w.set_draft_vision_model(SharedString::default());
                     w.set_workspace_mode(0);
                     w.set_job_tab(0);
                     let reading_note = if readings > 0 {
@@ -1563,8 +1579,11 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     } else {
                         String::new()
                     };
+                    let warn_note = warning
+                        .as_deref()
+                        .map_or_default(|m| format!("  {m}"));
                     w.set_status_message(SharedString::from(format!(
-                        "Intake saved for '{job_id}' ({tasks} task(s), {gaps} open question(s){reading_note})."
+                        "Intake saved for '{job_id}' ({tasks} task(s), {gaps} open question(s){reading_note}).{warn_note}"
                     )));
                     if run_full {
                         let req = PipelineBgRequest {
@@ -1622,9 +1641,16 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
 fn run_intake_from_window(
     guard: &mut GuiState,
     win: &MainWindow,
-) -> Result<(String, usize, usize, usize), String> {
+) -> Result<(String, usize, usize, usize, Option<String>), String> {
     let prompt = win.get_draft_prompt().to_string();
-    let sources = build_intake_sources(&guard.staged_files, &prompt, guard.use_local_ocr);
+    let vision_model = win.get_draft_vision_model().to_string();
+    let (sources, vision_warning) = build_intake_sources_with_vision(
+        &guard.data_dir,
+        &guard.staged_files,
+        &prompt,
+        guard.use_local_ocr,
+        Some(&vision_model),
+    );
     if sources.is_empty() {
         return Err("Drop an assignment file or paste a prompt before starting.".into());
     }
@@ -1670,6 +1696,7 @@ fn run_intake_from_window(
         res.requirements.tasks.len(),
         res.requirements.open_gaps.len(),
         readings,
+        vision_warning,
     ))
 }
 

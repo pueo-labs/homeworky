@@ -33,6 +33,7 @@ pub mod sources;
 pub mod student_workflow;
 pub mod study_guide;
 pub mod tutor;
+pub mod vision;
 
 /// One step of the pipeline, in execution order.
 ///

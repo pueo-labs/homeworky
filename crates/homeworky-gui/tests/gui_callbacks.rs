@@ -768,3 +768,34 @@ fn callbacks_drive_study_buddy_tutor_drawer_and_learner_controlled_notes() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn callbacks_drive_local_vision_model_input_and_graceful_fallback() {
+    init_headless_platform();
+    let root = temp_root("w38-vision");
+    let data = DataDir::new(&root);
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    win.invoke_update_draft_vision_model(SharedString::from("  qwen2.5vl:7b  "));
+    assert_eq!(win.get_draft_vision_model().as_str(), "qwen2.5vl:7b");
+
+    let fake_img = root.join("board-scan.png");
+    fs::write(&fake_img, b"not-a-valid-png").expect("write");
+    win.invoke_add_file_path(SharedString::from(fake_img.to_string_lossy().as_ref()));
+    let guard = state.lock().expect("lock");
+    let (sources, warning) = homeworky_gui::workspace::build_intake_sources_with_vision(
+        &data,
+        &guard.staged_files,
+        "",
+        false,
+        Some("qwen2.5vl:7b"),
+    );
+    assert_eq!(sources.len(), 1);
+    assert!(warning.is_some_and(|w| w.contains("raw image kept in brief/")));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -540,6 +540,8 @@ struct ParsedIntakeArgs {
     course_id: Option<String>,
     explicit_date: Option<String>,
     level_override: Option<EducationLevel>,
+    vision_model: Option<String>,
+    local_url: Option<String>,
     read_stdin: bool,
     sources: Vec<IntakeSource>,
 }
@@ -550,6 +552,8 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     let mut course_id: Option<String> = None;
     let mut explicit_date: Option<String> = None;
     let mut level_override: Option<EducationLevel> = None;
+    let mut vision_model: Option<String> = None;
+    let mut local_url: Option<String> = None;
     let mut read_stdin = false;
     let mut sources = Vec::new();
 
@@ -561,7 +565,7 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                 idx += 1;
             }
             flag @ ("--job" | "--profile" | "--course" | "--file" | "--example" | "--attach"
-            | "--link" | "--date" | "--level") => {
+            | "--link" | "--date" | "--level" | "--vision-model" | "--local-url") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -582,6 +586,8 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                         let lvl = EducationLevel::parse(val).map_err(|e| e.to_string())?;
                         level_override = Some(lvl);
                     }
+                    "--vision-model" => vision_model = Some(val.clone()),
+                    "--local-url" => local_url = Some(val.clone()),
                     _ => {}
                 }
                 idx += 2;
@@ -591,7 +597,7 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky intake --job <id> --profile <id> [--course <course-id>] (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>]".to_owned()
+        "usage: homeworky intake --job <id> --profile <id> [--course <course-id>] (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>] [--vision-model <model>] [--local-url <url>]".to_owned()
     })?;
     let profile_id = profile_id.ok_or_else(|| "--profile <id> is required".to_owned())?;
 
@@ -601,6 +607,8 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
         course_id,
         explicit_date,
         level_override,
+        vision_model,
+        local_url,
         read_stdin,
         sources,
     })
@@ -650,6 +658,42 @@ fn read_bounded_stdin<R: BufRead>(stdin: &mut R) -> Result<String, String> {
     String::from_utf8(raw_bytes).map_err(|err| format!("error reading stdin as UTF-8: {err}"))
 }
 
+fn append_local_vision_transcriptions(
+    data_dir: &DataDir,
+    vision_model: &str,
+    local_url: Option<&str>,
+    sources: &mut Vec<IntakeSource>,
+) -> Result<(), String> {
+    let config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    let resolved_url = resolve_local_url(local_url, &config);
+    let adapter =
+        crate::vision::LocalOpenAiVisionAdapter::from_url(&resolved_url, Duration::from_secs(60))
+            .map_err(|e| e.to_string())?;
+    if !crate::routes::is_safe_model_id(vision_model) {
+        return Err(format!("invalid vision model identifier '{vision_model}'"));
+    }
+
+    let mut transcriptions = Vec::new();
+    for source in sources.iter() {
+        let IntakeSource::UnreadFile { path, kind } = source else {
+            continue;
+        };
+        if !matches!(kind, UnreadSourceKind::Photo | UnreadSourceKind::Screenshot) {
+            continue;
+        }
+        let ext = crate::vision::transcribe_image_file(&adapter, vision_model, path)
+            .map_err(|e| e.to_string())?;
+        if !ext.extracted_text.trim().is_empty() {
+            transcriptions.push(IntakeSource::PastedText {
+                label: format!("{} (local vision via {})", ext.label, ext.model),
+                content: ext.extracted_text,
+            });
+        }
+    }
+    sources.extend(transcriptions);
+    Ok(())
+}
+
 fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -694,6 +738,18 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
         return 1;
     }
 
+    if let Some(vmodel) = parsed.vision_model.as_deref()
+        && let Err(err) = append_local_vision_transcriptions(
+            data_dir,
+            vmodel,
+            parsed.local_url.as_deref(),
+            &mut parsed.sources,
+        )
+    {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+
     let req = IntakeRequest {
         job_id: parsed.job_id,
         sources: parsed.sources,
@@ -704,59 +760,63 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
 
     match run_intake(data_dir, &profile, &req) {
         Ok(res) => {
-            let mode_str = res
-                .requirements
-                .output_mode
-                .map_or("missing", crate::schema::OutputMode::as_str);
-            let level_res = res.profile_bind.level_resolution();
-            let disclosure = res
-                .profile_bind
-                .route_context_disclosure(res.requirements.format_rules.citation_style.as_deref());
-            let _ = writeln!(stdout, "Intake complete for job '{}'", res.layout.job_id());
-            if !attach_optional_intake_course(
-                data_dir,
-                parsed.course_id.as_deref(),
-                &res.layout,
-                stdout,
-                stderr,
-            ) {
-                return 1;
-            }
-            let _ = writeln!(stdout, "work_dir: {}", res.layout.work_dir().display());
-            let _ = writeln!(stdout, "output_dir: {}", res.layout.output_dir().display());
-            let _ = writeln!(stdout, "output_mode: {mode_str}");
-            let _ = writeln!(
-                stdout,
-                "effective_level: {} [{}]",
-                level_res.effective.as_canonical(),
-                level_res.source.as_str()
-            );
-            if let Some(conflict) = &level_res.conflict {
-                let _ = writeln!(stdout, "level_conflict: {conflict}");
-            }
-            let _ = writeln!(stdout, "route_context: {}", disclosure.summary_text());
-            let _ = writeln!(stdout, "tasks: {}", res.requirements.tasks.len());
-            let _ = writeln!(stdout, "rubric_criteria: {}", res.requirements.rubric.len());
-            let _ = writeln!(
-                stdout,
-                "open_questions: {}",
-                res.requirements.open_gaps.len()
-            );
-            for gap in &res.requirements.open_gaps {
-                let _ = writeln!(
-                    stdout,
-                    "  {}: {}",
-                    gap.id,
-                    sanitize_terminal_text(&gap.question)
-                );
-            }
-            0
+            print_intake_summary(data_dir, parsed.course_id.as_deref(), &res, stdout, stderr)
         }
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             1
         }
     }
+}
+
+fn print_intake_summary<W: Write, E: Write>(
+    data_dir: &DataDir,
+    course_id: Option<&str>,
+    res: &crate::intake::IntakeResult,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mode_str = res
+        .requirements
+        .output_mode
+        .map_or("missing", crate::schema::OutputMode::as_str);
+    let level_res = res.profile_bind.level_resolution();
+    let disclosure = res
+        .profile_bind
+        .route_context_disclosure(res.requirements.format_rules.citation_style.as_deref());
+    let _ = writeln!(stdout, "Intake complete for job '{}'", res.layout.job_id());
+    if !attach_optional_intake_course(data_dir, course_id, &res.layout, stdout, stderr) {
+        return 1;
+    }
+    let _ = writeln!(stdout, "work_dir: {}", res.layout.work_dir().display());
+    let _ = writeln!(stdout, "output_dir: {}", res.layout.output_dir().display());
+    let _ = writeln!(stdout, "output_mode: {mode_str}");
+    let _ = writeln!(
+        stdout,
+        "effective_level: {} [{}]",
+        level_res.effective.as_canonical(),
+        level_res.source.as_str()
+    );
+    if let Some(conflict) = &level_res.conflict {
+        let _ = writeln!(stdout, "level_conflict: {conflict}");
+    }
+    let _ = writeln!(stdout, "route_context: {}", disclosure.summary_text());
+    let _ = writeln!(stdout, "tasks: {}", res.requirements.tasks.len());
+    let _ = writeln!(stdout, "rubric_criteria: {}", res.requirements.rubric.len());
+    let _ = writeln!(
+        stdout,
+        "open_questions: {}",
+        res.requirements.open_gaps.len()
+    );
+    for gap in &res.requirements.open_gaps {
+        let _ = writeln!(
+            stdout,
+            "  {}: {}",
+            gap.id,
+            sanitize_terminal_text(&gap.question)
+        );
+    }
+    0
 }
 
 fn run_answer_cmd<W: Write, E: Write>(
@@ -2261,7 +2321,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
-            "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>]",
+            "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
         "research" => Some(
             "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
