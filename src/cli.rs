@@ -3,6 +3,7 @@
 //! Exposes a testable [`run`] entrypoint taking explicit argument slices and I/O streams
 //! so CLI commands can be verified deterministically without spawning child processes.
 
+use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -2401,7 +2402,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2>) [--json]",
+            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>]) [--json]",
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
@@ -2749,6 +2750,9 @@ struct ParsedCheckArgs {
     expected_unit: Option<String>,
     convert_from: Option<String>,
     convert_to: Option<String>,
+    csv_path: Option<String>,
+    x_col: Option<String>,
+    y_col: Option<String>,
     allow_si_convert: bool,
     sig_figs: Option<usize>,
     as_json: bool,
@@ -2769,7 +2773,7 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
             }
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
             | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
-            | "--sig-figs") => {
+            | "--sig-figs" | "--csv" | "--x" | "--y") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2795,6 +2799,9 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                     "--expected-unit" => parsed.expected_unit = Some(val.clone()),
                     "--convert-from" => parsed.convert_from = Some(val.clone()),
                     "--convert-to" => parsed.convert_to = Some(val.clone()),
+                    "--csv" => parsed.csv_path = Some(val.clone()),
+                    "--x" => parsed.x_col = Some(val.clone()),
+                    "--y" => parsed.y_col = Some(val.clone()),
                     _ => {
                         let n = val
                             .parse::<usize>()
@@ -2827,6 +2834,16 @@ fn run_check_cmd<W: Write, E: Write>(
             return 2;
         }
     };
+    if let Some(csv_path) = &parsed.csv_path {
+        return run_check_csv(
+            csv_path,
+            parsed.x_col.as_deref(),
+            parsed.y_col.as_deref(),
+            parsed.as_json,
+            stdout,
+            stderr,
+        );
+    }
     if let Some(expr) = &parsed.math_expr {
         return run_check_math(expr, parsed.as_json, stdout, stderr);
     }
@@ -2850,6 +2867,72 @@ fn run_check_cmd<W: Write, E: Write>(
         subcommand_help("check").unwrap_or("usage: homeworky check <job-id>")
     );
     2
+}
+
+fn run_check_csv<W: Write, E: Write>(
+    path_str: &str,
+    x_col: Option<&str>,
+    y_col: Option<&str>,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    const MAX_CSV_BYTES: u64 = 4 * 1024 * 1024;
+
+    if x_col.is_some() ^ y_col.is_some() {
+        let _ = writeln!(stderr, "error: --x and --y must be supplied together");
+        return 2;
+    }
+    let path = Path::new(path_str);
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        let _ = writeln!(stderr, "error: could not inspect '{path_str}'");
+        return 1;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        let _ = writeln!(
+            stderr,
+            "error: refusing symlink or non-regular table '{path_str}'"
+        );
+        return 1;
+    }
+    if meta.len() > MAX_CSV_BYTES {
+        let _ = writeln!(
+            stderr,
+            "error: table '{path_str}' exceeds 4 MiB limit ({} bytes)",
+            meta.len()
+        );
+        return 1;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        let _ = writeln!(stderr, "error: failed to read UTF-8 table '{path_str}'");
+        return 1;
+    };
+    let delim = if path_str.to_ascii_lowercase().ends_with(".tsv") {
+        '\t'
+    } else {
+        ','
+    };
+    let table = match crate::data_checks::parse_delimited_table(&raw, delim) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = writeln!(stderr, "error: {e}");
+            return 1;
+        }
+    };
+    let report = crate::data_checks::analyze_table(&table, x_col, y_col);
+    if x_col.is_some() && report.regression.is_none() {
+        let _ = writeln!(
+            stderr,
+            "error: could not fit regression on requested columns (check names and >=2 numeric pairs)"
+        );
+        return 1;
+    }
+    if as_json {
+        let _ = write!(stdout, "{}", report.to_json().to_pretty_string());
+    } else {
+        let _ = write!(stdout, "{}", report.format_verified_summary());
+    }
+    0
 }
 
 fn run_check_math<W: Write, E: Write>(

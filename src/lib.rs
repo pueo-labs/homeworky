@@ -11,6 +11,7 @@ pub mod checks;
 pub mod cli;
 pub mod coherence;
 pub mod courses;
+pub mod data_checks;
 pub mod deliver;
 pub mod drafting;
 pub mod eval;
