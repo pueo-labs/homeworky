@@ -1165,40 +1165,111 @@ fn evaluate_claim_against_sources(
             }
         }
         let passage_lower = best_p.text.to_ascii_lowercase();
-        if claim_is_universal_positive {
-            let contradicted_passage = passages.iter().find(|p| {
-                let p_lower = p.text.to_ascii_lowercase();
-                if !contains_restriction_cue(&p_lower) {
-                    return false;
-                }
-                let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
-                    .into_iter()
-                    .chain(extract_query_tokens(&p.section_path))
-                    .collect();
-                claim_tokens
-                    .iter()
-                    .filter(|t| p_tokens.contains(*t))
-                    .count()
-                    >= claim_tokens.len().min(2)
-            });
-            if let Some(contra) = contradicted_passage {
-                best_reason = format!(
-                    "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
-                    contra.locator()
-                );
-                continue;
-            }
-            if contains_restriction_cue(&passage_lower) {
-                best_reason = format!(
-                    "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
-                    best_p.locator()
-                );
-                continue;
-            }
+        if let Some(reason) = find_negation_contradiction(
+            cid,
+            &claim_lower,
+            &passage_lower,
+            best_p,
+            passages,
+            &claim_tokens,
+            min_needed,
+        ) {
+            best_reason = reason;
+            continue;
+        }
+        if claim_is_universal_positive
+            && let Some(reason) = find_universal_positive_contradiction(
+                cid,
+                &passage_lower,
+                best_p,
+                passages,
+                &claim_tokens,
+                min_needed,
+            )
+        {
+            best_reason = reason;
+            continue;
         }
         return Ok((cid.clone(), best_p.locator()));
     }
     Err(best_reason)
+}
+
+fn find_universal_positive_contradiction(
+    cid: &str,
+    passage_lower: &str,
+    best_p: &IndexedPassage,
+    passages: &[IndexedPassage],
+    claim_tokens: &[String],
+    min_needed: usize,
+) -> Option<String> {
+    let contradicted_passage = passages.iter().find(|p| {
+        let p_lower = p.text.to_ascii_lowercase();
+        if !contains_restriction_cue(&p_lower) {
+            return false;
+        }
+        let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
+            .into_iter()
+            .chain(extract_query_tokens(&p.section_path))
+            .collect();
+        claim_tokens
+            .iter()
+            .filter(|t| p_tokens.contains(*t))
+            .count()
+            >= min_needed
+    });
+    if let Some(contra) = contradicted_passage {
+        return Some(format!(
+            "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
+            contra.locator()
+        ));
+    }
+    if contains_restriction_cue(passage_lower) {
+        return Some(format!(
+            "Claim asserts an unconditional rule, contradicting an explicit exception or restriction in [{cid}] ({}).",
+            best_p.locator()
+        ));
+    }
+    None
+}
+
+fn find_negation_contradiction(
+    cid: &str,
+    claim_lower: &str,
+    passage_lower: &str,
+    best_p: &IndexedPassage,
+    passages: &[IndexedPassage],
+    claim_tokens: &[String],
+    min_needed: usize,
+) -> Option<String> {
+    let claim_has_negation = contains_exception_or_negation_cue(claim_lower)
+        || contains_explicit_negation_finding(claim_lower);
+    if claim_has_negation || !contains_explicit_negation_finding(passage_lower) {
+        return None;
+    }
+    let has_non_negated_match = passages.iter().any(|p| {
+        let p_lower = p.text.to_ascii_lowercase();
+        if contains_explicit_negation_finding(&p_lower) {
+            return false;
+        }
+        let p_tokens: HashSet<String> = extract_query_tokens(&p.text)
+            .into_iter()
+            .chain(extract_query_tokens(&p.section_path))
+            .collect();
+        claim_tokens
+            .iter()
+            .filter(|t| p_tokens.contains(*t))
+            .count()
+            >= min_needed
+    });
+    if has_non_negated_match {
+        None
+    } else {
+        Some(format!(
+            "Claim asserts a positive finding contradicted by negation in [{cid}] ({}).",
+            best_p.locator()
+        ))
+    }
 }
 
 fn split_draft_sentences(draft: &str) -> Vec<String> {
@@ -1340,6 +1411,30 @@ fn extract_numeric_tokens(text: &str) -> HashSet<String> {
         }
     }
     nums
+}
+
+fn contains_explicit_negation_finding(lower: &str) -> bool {
+    [
+        "not observed",
+        "not detected",
+        "not found",
+        "no effect",
+        "no significant",
+        "no difference",
+        "was not ",
+        "were not ",
+        "did not ",
+        "does not ",
+        "do not ",
+        "is not ",
+        "are not ",
+        "failed to",
+        "never observed",
+        "absent in",
+        "absent under",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
 }
 
 fn contains_exception_cue(lower: &str) -> bool {

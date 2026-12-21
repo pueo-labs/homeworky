@@ -28,8 +28,8 @@ use crate::paths::{DataDir, JobLayout, write_atomic};
 use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
 use crate::profile::ProfileBind;
 use crate::qa::{
-    GapItem, QaReport, run_loop_stage, run_polish_stage, run_qa_stage, run_refine_stage,
-    write_receipt,
+    GapItem, QaReport, read_checked_draft_digest, run_loop_stage, run_polish_stage, run_qa_stage,
+    run_refine_stage, write_receipt_with_provenance,
 };
 use crate::retention::{Config, now_epoch_secs};
 use crate::retonr::{
@@ -49,6 +49,139 @@ pub struct VoiceOptions {
     pub export_docx: bool,
     /// Tone dial for the secondary Quick lessons opener (`Chill` default).
     pub fun_tone: FunTone,
+}
+
+/// Provenance binding a delivered artifact to the QA-checked revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryProvenance {
+    /// SHA-256 digest (`sha256:<hex>`) of `work/<job-id>/draft/qa-checked-draft.md` when Stage 7 QA ran.
+    pub checked_draft_digest: Option<String>,
+    /// SHA-256 digest (`sha256:<hex>`) of `work/<job-id>/draft/full-draft.md` entering Stage 9.
+    pub post_polish_digest: String,
+    /// SHA-256 digest (`sha256:<hex>`) of the final prose body after any Stage 9 voice rewrite.
+    pub delivered_body_digest: String,
+    /// SHA-256 digest (`sha256:<hex>`) of the delivered file written under `output/<job-id>/`.
+    pub deliverable_file_digest: String,
+    /// Stage 8 polish disposition (`unchanged`, `non_material_edit`, `verified_polish`,
+    /// `rejected_preserved_qa_draft`, `unverified_post_qa_edit`, or `not_run`).
+    pub polish_status: String,
+    /// `true` when optional Stage 9 `retonr rewrite` modified prose after QA.
+    pub voice_pass_modified: bool,
+    /// `true` when QA ran and the delivered body matches either the QA-checked draft verbatim or
+    /// a deterministically verified claim/citation-preserving Stage 8 polish without post-QA edits.
+    pub qa_bound_to_delivered: bool,
+}
+
+impl DeliveryProvenance {
+    /// Serializes delivery provenance into JSON for `receipt.json`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let checked = self
+            .checked_draft_digest
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
+        JsonValue::Object(vec![
+            ("checked_draft_digest".into(), checked),
+            (
+                "post_polish_digest".into(),
+                JsonValue::string(&self.post_polish_digest),
+            ),
+            (
+                "delivered_body_digest".into(),
+                JsonValue::string(&self.delivered_body_digest),
+            ),
+            (
+                "deliverable_file_digest".into(),
+                JsonValue::string(&self.deliverable_file_digest),
+            ),
+            (
+                "polish_status".into(),
+                JsonValue::string(&self.polish_status),
+            ),
+            (
+                "voice_pass_modified".into(),
+                JsonValue::Bool(self.voice_pass_modified),
+            ),
+            (
+                "qa_bound_to_delivered".into(),
+                JsonValue::Bool(self.qa_bound_to_delivered),
+            ),
+        ])
+    }
+
+    fn build(
+        layout: &JobLayout,
+        pre_voice_body: &str,
+        final_body: &str,
+        deliverable_path: &Path,
+        qa_report: Option<&QaReport>,
+        retonr_outcome: Option<&RetonrRewriteOutcome>,
+    ) -> Self {
+        let sha = |bytes: &[u8]| format!("sha256:{}", crate::passages::sha256_hex(bytes));
+        let checked_draft_digest = if qa_report.is_some() {
+            read_checked_draft_digest(layout)
+        } else {
+            None
+        };
+        let post_polish_digest = sha(pre_voice_body.as_bytes());
+        let delivered_body_digest = sha(final_body.as_bytes());
+        let deliverable_file_digest =
+            fs::read(deliverable_path).map_or_else(|_| delivered_body_digest.clone(), |b| sha(&b));
+        let voice_pass_modified =
+            matches!(retonr_outcome, Some(RetonrRewriteOutcome::Accepted { .. }))
+                && pre_voice_body != final_body;
+
+        let polish_json = fs::read_to_string(layout.notes_dir().join("polish-report.json"))
+            .ok()
+            .and_then(|raw| crate::json::parse(&raw).ok());
+        let recorded_edit_kind = polish_json
+            .as_ref()
+            .and_then(|v| v.get_str("edit_kind"))
+            .map(str::to_owned);
+        let recorded_after = polish_json
+            .as_ref()
+            .and_then(|v| v.get_str("after_digest"))
+            .map(str::to_owned);
+
+        let mut polish_status = recorded_edit_kind.unwrap_or_else(|| "not_run".to_owned());
+        if let Some(ref checked) = checked_draft_digest {
+            let matches_checked = *checked == post_polish_digest;
+            let matches_recorded_polish =
+                recorded_after.as_deref() == Some(post_polish_digest.as_str());
+            if !matches_checked && !matches_recorded_polish {
+                "unverified_post_qa_edit".clone_into(&mut polish_status);
+            }
+        }
+
+        let qa_bound_to_delivered = checked_draft_digest.as_ref().is_some_and(|checked| {
+            !voice_pass_modified
+                && post_polish_digest == delivered_body_digest
+                && polish_status != "unverified_post_qa_edit"
+                && (*checked == delivered_body_digest
+                    || matches!(
+                        polish_status.as_str(),
+                        "unchanged"
+                            | "non_material_edit"
+                            | "verified_polish"
+                            | "rejected_preserved_qa_draft"
+                    ))
+        });
+
+        Self {
+            checked_draft_digest,
+            post_polish_digest,
+            delivered_body_digest,
+            deliverable_file_digest,
+            polish_status,
+            voice_pass_modified,
+            qa_bound_to_delivered,
+        }
+    }
+}
+
+fn short_digest(digest: &str) -> String {
+    let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
+    format!("sha256:{}", &hex[..hex.len().min(12)])
 }
 
 /// Summary of Stage 9 delivery into `output/<job-id>/`.
@@ -160,6 +293,7 @@ pub fn run_voice_and_deliver_with_gaps(
     let staged_path = layout.staging_dir().join("draft.md");
     write_atomic(&staged_path, polished.as_bytes())?;
 
+    let pre_voice_body = polished.clone();
     let mut final_body = polished;
     let (retonr_inspect, retonr_lint, retonr_outcome) = run_optional_retonr(
         layout,
@@ -188,7 +322,17 @@ pub fn run_voice_and_deliver_with_gaps(
         None
     };
 
-    let meta_path = write_deliverable_meta(layout, mode, &deliverable_path, profile)?;
+    let provenance = DeliveryProvenance::build(
+        layout,
+        &pre_voice_body,
+        &final_body,
+        &deliverable_path,
+        qa_report,
+        retonr_outcome.as_ref(),
+    );
+
+    let meta_path =
+        write_deliverable_meta(layout, mode, &deliverable_path, profile, Some(&provenance))?;
 
     // 2. Write secondary study-guide.md (opens with Quick lessons) AFTER deliverable.
     let sources = read_source_records(&layout.sources_path())?;
@@ -204,7 +348,7 @@ pub fn run_voice_and_deliver_with_gaps(
     let study_guide_path = layout.study_guide_path();
     write_atomic(&study_guide_path, study_guide_md.as_bytes())?;
 
-    // 3. Write concise operator handoff.md.
+    // 3. Write concise operator handoff.md bound to actual QA & revision provenance.
     let handoff_md = build_handoff_md(
         layout,
         reqs,
@@ -214,19 +358,22 @@ pub fn run_voice_and_deliver_with_gaps(
         &sources,
         qa_report,
         retonr_outcome.as_ref(),
+        Some(&provenance),
     );
     let handoff_path = layout.handoff_path();
     write_atomic(&handoff_path, handoff_md.as_bytes())?;
 
     // 4. Write receipt.json in work/<job-id>/.
     let ledger = read_ledger(&layout.ledger_path())?;
-    let receipt_path = write_receipt(
+    let prov_json = provenance.to_json();
+    let receipt_path = write_receipt_with_provenance(
         layout,
         &ledger,
         loops_executed,
         remaining_gaps,
         qa_report,
         retonr_outcome.as_ref(),
+        Some(&prov_json),
     )?;
 
     Ok(DeliveryResult {
@@ -784,13 +931,14 @@ fn write_deliverable_meta(
     mode: OutputMode,
     deliverable_path: &Path,
     profile: &ProfileBind,
+    provenance: Option<&DeliveryProvenance>,
 ) -> Result<PathBuf, io::Error> {
     let file_name = deliverable_path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("deliverable.md");
     let level_res = profile.level_resolution();
-    let meta = JsonValue::Object(vec![
+    let mut fields = vec![
         ("schema_version".into(), JsonValue::u64(1)),
         ("job_id".into(), JsonValue::string(layout.job_id())),
         ("output_mode".into(), JsonValue::string(mode.as_str())),
@@ -812,7 +960,32 @@ fn write_deliverable_meta(
             "draft_notice".into(),
             JsonValue::string("Draft to consider; review and own before submission."),
         ),
-    ]);
+    ];
+    if let Some(prov) = provenance {
+        fields.push((
+            "checked_draft_digest".into(),
+            prov.checked_draft_digest
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ));
+        fields.push((
+            "delivered_body_digest".into(),
+            JsonValue::string(&prov.delivered_body_digest),
+        ));
+        fields.push((
+            "deliverable_file_digest".into(),
+            JsonValue::string(&prov.deliverable_file_digest),
+        ));
+        fields.push((
+            "polish_status".into(),
+            JsonValue::string(&prov.polish_status),
+        ));
+        fields.push((
+            "qa_bound_to_delivered".into(),
+            JsonValue::Bool(prov.qa_bound_to_delivered),
+        ));
+    }
+    let meta = JsonValue::Object(fields);
     let path = layout.output_dir().join("deliverable-meta.json");
     write_atomic(&path, meta.to_pretty_string().as_bytes())?;
     Ok(path)
@@ -828,6 +1001,7 @@ fn build_handoff_md(
     sources: &[crate::sources::SourceRecord],
     qa_report: Option<&QaReport>,
     retonr_outcome: Option<&RetonrRewriteOutcome>,
+    provenance: Option<&DeliveryProvenance>,
 ) -> String {
     use std::fmt::Write as _;
 
@@ -835,7 +1009,11 @@ fn build_handoff_md(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("deliverable.md");
-    let words = qa_report.map_or_else(|| count_words(draft_text), |q| q.word_count);
+    let words = if provenance.is_some_and(|p| p.voice_pass_modified) {
+        count_words(draft_text)
+    } else {
+        qa_report.map_or_else(|| count_words(draft_text), |q| q.word_count)
+    };
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
 
     let level_res = profile.level_resolution();
@@ -871,7 +1049,7 @@ fn build_handoff_md(
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Coverage and status");
-    write_handoff_coverage(&mut out, layout, reqs, mode, sources, qa_report);
+    write_handoff_coverage(&mut out, layout, reqs, mode, sources, qa_report, provenance);
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Open questions and review work");
@@ -1017,6 +1195,7 @@ fn write_handoff_coverage(
     mode: OutputMode,
     sources: &[crate::sources::SourceRecord],
     qa_report: Option<&QaReport>,
+    provenance: Option<&DeliveryProvenance>,
 ) {
     use std::fmt::Write as _;
 
@@ -1099,6 +1278,58 @@ fn write_handoff_coverage(
                     out,
                     "- Checked rubric criteria (for revision ranking only, not a grade or proof of truth): {}.",
                     summary.join("; ")
+                );
+            }
+        }
+    }
+
+    if let Some(prov) = provenance {
+        write_handoff_provenance_line(out, prov);
+    }
+}
+
+fn write_handoff_provenance_line(out: &mut String, prov: &DeliveryProvenance) {
+    use std::fmt::Write as _;
+
+    let delivered = short_digest(&prov.delivered_body_digest);
+    match &prov.checked_draft_digest {
+        None => {
+            let _ = writeln!(
+                out,
+                "- QA provenance: unverified (no QA-checked draft snapshot recorded; delivered body {delivered})."
+            );
+        }
+        Some(checked_full) => {
+            let checked = short_digest(checked_full);
+            if prov.voice_pass_modified {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: QA checked {checked}, then optional `retonr` voice rewrite modified prose to {delivered}; review rewritten wording directly."
+                );
+            } else if prov.polish_status == "unverified_post_qa_edit" {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: unverified post-QA modification (QA checked {checked}, delivered {delivered}); verify edited claims directly."
+                );
+            } else if prov.polish_status == "rejected_preserved_qa_draft" {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: delivered body ({delivered}) preserves QA-checked revision ({checked}) verbatim after rejecting an unsafe polish edit."
+                );
+            } else if prov.polish_status == "non_material_edit" {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: QA checked {checked}; delivered {delivered} after punctuation/whitespace-only polish."
+                );
+            } else if prov.polish_status == "verified_polish" {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: QA checked {checked}; delivered {delivered} after verified claim/citation-preserving polish."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "- QA provenance: delivered body ({delivered}) matches QA-checked revision ({checked}) identically."
                 );
             }
         }
@@ -1512,75 +1743,15 @@ where
         reuse_plan.as_ref(),
         &mut progress,
     )?;
-    let (writer_adapter, ref writer_model) = options.writer;
-    let (judge_adapter, ref judge_model) = options.judge;
-    let allow_refine = reuse_plan
-        .as_ref()
-        .is_none_or(crate::adaptive::StageReusePlan::reuse_unaffected_sections);
-
-    progress(StageProgress {
-        stage_number: 5,
-        stage_name: "refine",
-        detail: "Reading full draft for flow and gaps".into(),
-    });
-    // Stage 5: Refine (skip LLM call on resume when digest-consistent and notes/readthrough.md exists)
-    let refine_gaps = if options.resume
-        && allow_refine
-        && file_non_empty(&layout.notes_dir().join("readthrough.md"))
-    {
-        skipped.push("refine");
-        let draft =
-            fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
-        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
-        let valid_ids: std::collections::HashSet<String> =
-            sources.into_iter().map(|s| s.id).collect();
-        crate::qa::detect_draft_gaps(&draft, &reqs, &valid_ids)
-    } else {
-        match run_refine_stage(layout, &reqs, &profile, writer_adapter, writer_model) {
-            Ok(r) => r.gaps,
-            Err(err) => return Err(handle_stage_error(layout, err)),
-        }
-    };
-
-    progress(StageProgress {
-        stage_number: 6,
-        stage_name: "loop",
-        detail: "Closing targeted gaps within budget".into(),
-    });
-    // Stage 6: Loop
-    let loop_res = match run_loop_stage(
+    let (loop_res, qa_report) = run_late_stages(
         layout,
         &reqs,
         &profile,
-        writer_adapter,
-        writer_model,
-        &refine_gaps,
-        options.max_loops,
-    ) {
-        Ok(r) => r,
-        Err(err) => return Err(handle_stage_error(layout, err)),
-    };
-
-    progress(StageProgress {
-        stage_number: 7,
-        stage_name: "qa",
-        detail: "Checking citations, rubric, and formatting".into(),
-    });
-    // Stage 7: QA
-    let qa_report = match run_qa_stage(layout, &reqs, &profile, judge_adapter, judge_model, true) {
-        Ok(r) => r,
-        Err(err) => return Err(handle_stage_error(layout, err)),
-    };
-
-    progress(StageProgress {
-        stage_number: 8,
-        stage_name: "polish",
-        detail: "Polishing wording under diff guard".into(),
-    });
-    // Stage 8: Polish (guarded by deterministic diff guard)
-    if let Err(err) = run_polish_stage(layout, &profile, writer_adapter, writer_model) {
-        return Err(handle_stage_error(layout, err));
-    }
+        options,
+        reuse_plan.as_ref(),
+        &mut skipped,
+        &mut progress,
+    )?;
 
     progress(StageProgress {
         stage_number: 9,
@@ -1607,6 +1778,114 @@ where
     })
 }
 
+fn run_late_stages<F>(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    options: &PipelineRunOptions<'_>,
+    reuse_plan: Option<&crate::adaptive::StageReusePlan>,
+    skipped: &mut Vec<&'static str>,
+    progress: &mut F,
+) -> Result<(crate::qa::LoopResult, QaReport), DraftError>
+where
+    F: FnMut(StageProgress),
+{
+    let (writer_adapter, ref writer_model) = options.writer;
+    let (judge_adapter, ref judge_model) = options.judge;
+    let allow_refine =
+        reuse_plan.is_none_or(crate::adaptive::StageReusePlan::reuse_unaffected_sections);
+    let allow_qa_reuse = reuse_plan.is_some_and(|p| !p.rerun_qa_and_delivery());
+
+    progress(StageProgress {
+        stage_number: 5,
+        stage_name: "refine",
+        detail: "Reading full draft for flow and gaps".into(),
+    });
+    let refine_gaps = if options.resume
+        && allow_refine
+        && file_non_empty(&layout.notes_dir().join("readthrough.md"))
+    {
+        skipped.push("refine");
+        let draft =
+            fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
+        let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+        let valid_ids: std::collections::HashSet<String> =
+            sources.into_iter().map(|s| s.id).collect();
+        crate::qa::detect_draft_gaps(&draft, reqs, &valid_ids)
+    } else {
+        match run_refine_stage(layout, reqs, profile, writer_adapter, writer_model) {
+            Ok(r) => r.gaps,
+            Err(err) => return Err(handle_stage_error(layout, err)),
+        }
+    };
+
+    progress(StageProgress {
+        stage_number: 6,
+        stage_name: "loop",
+        detail: "Closing targeted gaps within budget".into(),
+    });
+    let loop_res = if options.resume
+        && allow_qa_reuse
+        && layout.receipt_path().is_file()
+        && layout.qa_report_path().is_file()
+    {
+        skipped.push("loop");
+        crate::qa::LoopResult {
+            loops_executed: 0,
+            resolved_gaps: Vec::new(),
+            remaining_gaps: refine_gaps,
+        }
+    } else {
+        match run_loop_stage(
+            layout,
+            reqs,
+            profile,
+            writer_adapter,
+            writer_model,
+            &refine_gaps,
+            options.max_loops,
+        ) {
+            Ok(r) => r,
+            Err(err) => return Err(handle_stage_error(layout, err)),
+        }
+    };
+
+    progress(StageProgress {
+        stage_number: 7,
+        stage_name: "qa",
+        detail: "Checking citations, rubric, and formatting".into(),
+    });
+    let qa_report = if options.resume
+        && allow_qa_reuse
+        && layout.draft_dir().join("qa-checked-draft.md").is_file()
+        && let Some(existing_qa) = QaReport::read_from_file(&layout.qa_report_path())
+    {
+        skipped.push("qa");
+        existing_qa
+    } else {
+        match run_qa_stage(layout, reqs, profile, judge_adapter, judge_model, true) {
+            Ok(r) => r,
+            Err(err) => return Err(handle_stage_error(layout, err)),
+        }
+    };
+
+    progress(StageProgress {
+        stage_number: 8,
+        stage_name: "polish",
+        detail: "Polishing wording under diff guard".into(),
+    });
+    if options.resume
+        && allow_qa_reuse
+        && skipped.contains(&"qa")
+        && layout.notes_dir().join("polish-report.json").is_file()
+    {
+        skipped.push("polish");
+    } else if let Err(err) = run_polish_stage(layout, profile, writer_adapter, writer_model) {
+        return Err(handle_stage_error(layout, err));
+    }
+    Ok((loop_res, qa_report))
+}
+
 fn ensure_plan_written(
     data_dir: &DataDir,
     layout: &JobLayout,
@@ -1628,7 +1907,7 @@ fn handle_stage_error(layout: &JobLayout, err: DraftError) -> DraftError {
     if matches!(err, DraftError::Refusal { .. })
         && let Ok(ledger) = read_ledger(&layout.ledger_path())
     {
-        let _ = write_receipt(layout, &ledger, 0, &[], None, None);
+        let _ = write_receipt_with_provenance(layout, &ledger, 0, &[], None, None, None);
     }
     err
 }
@@ -1710,12 +1989,13 @@ fn rerun_study_guide_only(
     let draft_text = fs::read_to_string(layout.draft_dir().join("full-draft.md"))
         .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
         .unwrap_or_default();
+    let existing_qa = QaReport::read_from_file(&layout.qa_report_path());
     let guide = generate_study_guide(
         reqs,
         profile,
         &sources,
         &draft_text,
-        None,
+        existing_qa.as_ref(),
         voice_options.fun_tone,
     );
     write_atomic(&layout.study_guide_path(), guide.as_bytes())?;
@@ -1724,6 +2004,14 @@ fn rerun_study_guide_only(
         OutputMode::Fill => layout.output_dir().join("filled-draft.md"),
         OutputMode::Compose | OutputMode::Both => layout.output_dir().join("deliverable.md"),
     };
+    let provenance = DeliveryProvenance::build(
+        layout,
+        &draft_text,
+        &draft_text,
+        &deliverable_path,
+        existing_qa.as_ref(),
+        None,
+    );
     let handoff = build_handoff_md(
         layout,
         reqs,
@@ -1731,8 +2019,9 @@ fn rerun_study_guide_only(
         &deliverable_path,
         &draft_text,
         &sources,
+        existing_qa.as_ref(),
         None,
-        None,
+        Some(&provenance),
     );
     write_atomic(&layout.handoff_path(), handoff.as_bytes())?;
     Ok(())
@@ -1795,7 +2084,7 @@ pub fn run_retune(
                     layout, &reqs, &profile, j_adapter, j_model, true,
                 )?)
             } else {
-                None
+                QaReport::read_from_file(&layout.qa_report_path())
             };
             if let Some((w_adapter, w_model)) = writer {
                 rerun_stages.push("polish");
