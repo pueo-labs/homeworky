@@ -2,6 +2,7 @@
 //!
 //! Zero network calls, zero model downloads, and zero API keys passed to the child process.
 
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -44,15 +45,31 @@ pub fn ocr_image_with_binary(
     if !is_safe_ocr_lang(lang) {
         return Err(DocError::Format(format!("invalid OCR language '{lang}'")));
     }
-    if !image_path.is_file() {
+    let meta = fs::symlink_metadata(image_path).map_err(|_| {
+        DocError::Format(format!("image '{}' does not exist", image_path.display()))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(DocError::Format(format!(
+            "refusing symlink OCR image '{}'",
+            image_path.display()
+        )));
+    }
+    if !meta.is_file() {
         return Err(DocError::Format(format!(
             "image '{}' does not exist or is not a regular file",
             image_path.display()
         )));
     }
 
+    let safe_image_arg =
+        if image_path.is_relative() && image_path.to_string_lossy().starts_with('-') {
+            Path::new(".").join(image_path)
+        } else {
+            image_path.to_path_buf()
+        };
+
     let mut cmd = Command::new(binary);
-    cmd.arg(image_path)
+    cmd.arg(&safe_image_arg)
         .arg("stdout")
         .arg("-l")
         .arg(lang.trim())
@@ -67,6 +84,13 @@ pub fn ocr_image_with_binary(
         .spawn()
         .map_err(|err| DocError::Format(format!("failed to spawn local tesseract: {err}")))?;
 
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.take(64 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
     let mut out = Vec::new();
     if let Some(mut stdout) = child.stdout.take() {
         stdout
@@ -74,10 +98,9 @@ pub fn ocr_image_with_binary(
             .take((MAX_OCR_STDOUT_BYTES + 1) as u64)
             .read_to_end(&mut out)?;
     }
-    let mut err_buf = Vec::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        stderr.by_ref().take(64 * 1024).read_to_end(&mut err_buf)?;
-    }
+    let err_buf = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let status = child.wait()?;
     if out.len() > MAX_OCR_STDOUT_BYTES {
         return Err(DocError::Format(

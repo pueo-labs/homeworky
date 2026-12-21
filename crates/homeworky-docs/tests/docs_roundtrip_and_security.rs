@@ -15,7 +15,9 @@ use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
 use homeworky_docs::docx::{export_markdown_to_docx, extract_docx, fill_docx_form};
-use homeworky_docs::ocr::{detect_local_tesseract, is_safe_ocr_lang, ocr_image_local};
+use homeworky_docs::ocr::{
+    detect_local_tesseract, is_safe_ocr_lang, ocr_image_local, ocr_image_with_binary,
+};
 use homeworky_docs::odt::{extract_odt, fill_odt_form};
 use homeworky_docs::pdf::{PdfExtractKind, extract_pdf};
 use homeworky_docs::security::{open_bounded_file, validate_archive_entry_name};
@@ -453,6 +455,71 @@ fn unified_document_extractor_handles_all_file_types_prior_examples_and_errors()
             .to_string()
             .contains("bad format")
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn local_ocr_bridge_handles_mock_tesseract_and_security_guards() {
+    let dir = temp_dir("ocr-mock");
+    let img = dir.join("scan.png");
+    fs::write(&img, b"\x89PNG\r\n\x1a\n").expect("write png");
+
+    #[cfg(windows)]
+    let mock_bin = {
+        let p = dir.join("mock-tess.cmd");
+        fs::write(
+            &p,
+            "@echo off\r\nif \"%~1\"==\"--fail\" (\r\n  echo ocr err 1>&2\r\n  exit /b 2\r\n)\r\nif not \"%OPENAI_API_KEY%\"==\"\" exit /b 9\r\necho Transcribed equation: 2x + 3 = 11\r\n",
+        )
+        .expect("write cmd");
+        p
+    };
+    #[cfg(unix)]
+    let mock_bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("mock-tess");
+        fs::write(
+            &p,
+            "#!/bin/sh\nif [ -n \"$OPENAI_API_KEY\" ]; then exit 9; fi\necho \"Transcribed equation: 2x + 3 = 11\"\n",
+        )
+        .expect("write sh");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    };
+
+    assert!(matches!(
+        ocr_image_with_binary(&mock_bin, &img, "-bad"),
+        Err(DocError::Format(_))
+    ));
+    assert!(matches!(
+        ocr_image_with_binary(&mock_bin, &dir.join("missing.png"), "eng"),
+        Err(DocError::Format(_))
+    ));
+    assert!(matches!(
+        ocr_image_with_binary(&mock_bin, &dir, "eng"),
+        Err(DocError::Format(_))
+    ));
+
+    let text = ocr_image_with_binary(&mock_bin, &img, "eng").expect("mock ocr ok");
+    assert!(text.contains("2x + 3 = 11"), "got: {text}");
+
+    #[cfg(windows)]
+    let fail_bin = {
+        let p = dir.join("mock-tess-fail.cmd");
+        fs::write(&p, "@echo off\r\necho fatal ocr 1>&2\r\nexit /b 3\r\n").expect("write");
+        p
+    };
+    #[cfg(unix)]
+    let fail_bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("mock-tess-fail");
+        fs::write(&p, "#!/bin/sh\necho fatal ocr >&2\nexit 3\n").expect("write");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    };
+    let err = ocr_image_with_binary(&fail_bin, &img, "eng").expect_err("nonzero fail");
+    assert!(err.to_string().contains("fatal ocr"), "err: {err}");
 
     let _ = fs::remove_dir_all(&dir);
 }
