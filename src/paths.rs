@@ -423,6 +423,12 @@ impl DataDir {
         self.root.join("courses")
     }
 
+    /// Opt-in learner tutor memory (`<data-dir>/tutor-notes/`), never auto-deleted.
+    #[must_use]
+    pub fn tutor_notes_dir(&self) -> PathBuf {
+        self.root.join("tutor-notes")
+    }
+
     /// Config file path (`<data-dir>/config.json`), never auto-deleted.
     #[must_use]
     pub fn config_path(&self) -> PathBuf {

@@ -699,3 +699,72 @@ fn gui_human_location_conversational_profile_and_academic_year_growth() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn callbacks_drive_study_buddy_tutor_drawer_and_learner_controlled_notes() {
+    init_headless_platform();
+    let root = temp_root("w34-tutor");
+    let data = DataDir::new(&root);
+    seed_profile_and_delivered_job(
+        &data,
+        "fraction-roofs",
+        "Fractions for Rain Barrel Math (1/2 + 1/3)",
+    );
+
+    let win = MainWindow::new().expect("window");
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().expect("lock").sync_to_window(&win);
+    wire_callbacks(&win, &state);
+
+    let out_before = fs::read_to_string(
+        data.job("fraction-roofs")
+            .expect("j")
+            .output_dir()
+            .join("deliverable.md"),
+    )
+    .unwrap_or_default();
+
+    // Open tutor in Plain mode by default inside Study Guide tab.
+    win.invoke_open_tutor();
+    assert!(win.get_tutor_open());
+    assert_eq!(win.get_tutor_presentation().as_str(), "Plain tutor");
+    assert!(win.get_tutor_transcript().row_count() >= 1);
+
+    // Hint, fraction slip diagnosis (2/5), approach switch, and preview without writing disk.
+    win.invoke_tutor_action(SharedString::from("hint"));
+    win.invoke_tutor_submit_input(SharedString::from("2/5"));
+    win.invoke_tutor_action(SharedString::from("switch"));
+    assert_eq!(win.get_tutor_approach().as_str(), "Visual Bar Model");
+
+    let note_path = homeworky::tutor::TutorNoteStore::new(&data)
+        .note_path("alex", homeworky::tutor::DEFAULT_TUTOR_COURSE_ID)
+        .expect("path");
+    assert!(!note_path.exists());
+
+    // Preview + Decline leaves zero file on disk; Preview + Approve writes private note cleanly.
+    win.invoke_tutor_preview_save();
+    assert!(!win.get_tutor_save_preview().is_empty());
+    win.invoke_tutor_decline_save();
+    assert!(!note_path.exists());
+
+    win.invoke_tutor_preview_save();
+    win.invoke_tutor_approve_save();
+    assert!(note_path.is_file());
+
+    // Deliverable in output/ is untouched; delete & stop work cleanly without guilt.
+    let out_after = fs::read_to_string(
+        data.job("fraction-roofs")
+            .expect("j2")
+            .output_dir()
+            .join("deliverable.md"),
+    )
+    .unwrap_or_default();
+    assert_eq!(out_before, out_after);
+
+    win.invoke_tutor_delete_note();
+    assert!(!note_path.exists());
+    win.invoke_tutor_action(SharedString::from("stop"));
+    assert!(win.get_tutor_stopped());
+
+    let _ = fs::remove_dir_all(&root);
+}

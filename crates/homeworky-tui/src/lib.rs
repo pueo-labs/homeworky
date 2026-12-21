@@ -636,7 +636,14 @@ impl TuiApp {
         };
         let raw = self.current_job().map_or_else(
             || "No study guide available for this job yet.".into(),
-            |j| slice_study_guide(&j.study_guide, self.guide_slice, self.reveal_answer),
+            |j| {
+                let slice_text =
+                    slice_study_guide(&j.study_guide, self.guide_slice, self.reveal_answer);
+                format!(
+                    "{slice_text}\n\n---\nOptional tutor: run `homeworky tutor {}` (plain or buddy; notes save only if approved).",
+                    j.job_id
+                )
+            },
         );
         let para = Paragraph::new(raw)
             .scroll((self.scroll, 0))

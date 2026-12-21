@@ -26,6 +26,9 @@ use homeworky::quiz::{AnswerGrade, grade_response};
 use homeworky::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
 use homeworky::retention::Config;
 use homeworky::schema::Requirements;
+use homeworky::tutor::{
+    TutorIntent, TutorNotePreview, TutorNoteStore, TutorPresentation, TutorSession,
+};
 use homeworky_docs::ocr::detect_local_tesseract;
 use homeworky_routes::{enrich_study_guide_if_valid, resolve_full_route_adapter};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -104,6 +107,12 @@ pub struct GuiState {
     pub tts_busy: Arc<AtomicBool>,
     /// Guard preventing overlapping pipeline cooking threads.
     pub cooking_busy: Arc<AtomicBool>,
+    /// Active optional Study Buddy tutor session for the currently open Study Guide.
+    pub tutor_session: Option<TutorSession>,
+    /// Rendered transcript lines for the active Study Buddy tutor drawer.
+    pub tutor_transcript: Vec<String>,
+    /// Unsaved preview shown when the learner clicks Preview & save note.
+    pub tutor_pending_preview: Option<TutorNotePreview>,
 }
 
 impl GuiState {
@@ -153,6 +162,9 @@ impl GuiState {
             scored_questions: HashSet::new(),
             tts_busy: Arc::new(AtomicBool::new(false)),
             cooking_busy: Arc::new(AtomicBool::new(false)),
+            tutor_session: None,
+            tutor_transcript: Vec::new(),
+            tutor_pending_preview: None,
         }
     }
 
@@ -399,6 +411,7 @@ impl GuiState {
         } else {
             Self::sync_empty_job_state(win);
         }
+        self.sync_tutor_to_window(win);
     }
 
     fn sync_selected_job_details(&self, win: &MainWindow, job: &GuiJob) {
@@ -561,6 +574,36 @@ impl GuiState {
             "Model answer: {}\nWhy: {} (Study guide: {})",
             q.expected_answer, q.explanation, q.lesson_ref
         )));
+    }
+
+    /// Syncs the optional Study Buddy tutor drawer state inside Study Guide tab to `MainWindow`.
+    pub fn sync_tutor_to_window(&self, win: &MainWindow) {
+        let presentation = TutorPresentation::from_buddy(self.study_buddy).label();
+        win.set_tutor_presentation(SharedString::from(presentation));
+        if let Some(session) = &self.tutor_session {
+            win.set_tutor_open(true);
+            win.set_tutor_approach(SharedString::from(session.approach().display_name()));
+            win.set_tutor_resurface_banner(SharedString::from(
+                session.resurface_banner().unwrap_or(""),
+            ));
+            win.set_tutor_stopped(session.is_stopped());
+        } else {
+            win.set_tutor_open(false);
+            win.set_tutor_approach(SharedString::from("Number Line"));
+            win.set_tutor_resurface_banner(SharedString::default());
+            win.set_tutor_stopped(false);
+        }
+        let rows: Vec<SharedString> = self
+            .tutor_transcript
+            .iter()
+            .map(SharedString::from)
+            .collect();
+        win.set_tutor_transcript(ModelRc::new(VecModel::from(rows)));
+        win.set_tutor_save_preview(SharedString::from(
+            self.tutor_pending_preview
+                .as_ref()
+                .map_or("", |p| p.summary_text.as_str()),
+        ));
     }
 
     /// Syncs the staged drop-and-cook file list to `MainWindow`.
@@ -751,6 +794,7 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_intake_and_cook_callbacks(win, state);
     wire_profile_callbacks(win, state);
     wire_study_buddy_callbacks(win, state);
+    wire_tutor_callbacks(win, state);
     wire_course_studio_callbacks(win, state);
 }
 
@@ -769,6 +813,9 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                 guard.combo = 0;
                 guard.scored_questions.clear();
                 guard.expanded_disclosures.clear();
+                guard.tutor_session = None;
+                guard.tutor_transcript.clear();
+                guard.tutor_pending_preview = None;
                 if let Some(w) = weak.upgrade() {
                     w.set_quiz_user_input(SharedString::default());
                     w.set_quiz_feedback(SharedString::default());
@@ -1986,6 +2033,7 @@ fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             };
             if let Some(w) = weak.upgrade() {
                 guard.sync_study_buddy_to_window(&w);
+                guard.sync_tutor_to_window(&w);
                 w.set_status_message(SharedString::from(status));
             }
         });
@@ -2012,9 +2060,228 @@ fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             let _ = save_study_buddy_to_config(&guard.data_dir, StudyBuddy::Off);
             if let Some(w) = weak.upgrade() {
                 guard.sync_study_buddy_to_window(&w);
+                guard.sync_tutor_to_window(&w);
                 w.set_status_message(SharedString::from(
                     "Study Buddy hidden. Re-enable anytime under Routes.",
                 ));
+            }
+        });
+    }
+}
+
+fn wire_tutor_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    wire_tutor_lifecycle_callbacks(win, state);
+    wire_tutor_interaction_callbacks(win, state);
+    wire_tutor_memory_callbacks(win, state);
+}
+
+fn wire_tutor_lifecycle_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_open_tutor(move || {
+            let mut guard = lock_state(&st);
+            let Some(job) = guard.jobs.get(guard.selected_job).cloned() else {
+                return;
+            };
+            let Ok(layout) = guard.data_dir.job(&job.job_id) else {
+                return;
+            };
+            let pres = TutorPresentation::from_buddy(guard.study_buddy);
+            match TutorSession::open(&guard.data_dir, &layout, pres, None, true) {
+                Ok(session) => {
+                    let opener = session.opener();
+                    guard.tutor_transcript = vec![format!("Tutor: {}", opener.message)];
+                    guard.tutor_session = Some(session);
+                    guard.tutor_pending_preview = None;
+                }
+                Err(err) => {
+                    guard.tutor_transcript = vec![format!("Tutor unavailable: {err}")];
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_close_tutor(move || {
+            let mut guard = lock_state(&st);
+            guard.tutor_session = None;
+            guard.tutor_pending_preview = None;
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+}
+
+fn wire_tutor_interaction_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_action(move |action| {
+            let mut guard = lock_state(&st);
+            let intent = match action.as_str() {
+                "hint" => TutorIntent::Hint,
+                "example" => TutorIntent::WorkedExample,
+                "practice" => TutorIntent::Practice,
+                "switch" => TutorIntent::SwitchApproach,
+                "stop" => TutorIntent::Stop,
+                _ => return,
+            };
+            if let Some(session) = guard.tutor_session.as_mut() {
+                let reply = session.respond(intent);
+                guard
+                    .tutor_transcript
+                    .push(format!("Tutor: {}", reply.message));
+            }
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_submit_input(move |input| {
+            let clean = input.trim().to_owned();
+            if clean.is_empty() {
+                return;
+            }
+            let mut guard = lock_state(&st);
+            if guard.tutor_session.is_some() {
+                guard.tutor_transcript.push(format!("You: {clean}"));
+                let reply = if let Some(rest) = clean.strip_prefix("explain ") {
+                    guard
+                        .tutor_session
+                        .as_mut()
+                        .map(|s| s.respond(TutorIntent::ExplainStep(rest.to_owned())))
+                } else {
+                    guard
+                        .tutor_session
+                        .as_mut()
+                        .map(|s| s.respond(TutorIntent::AnswerAttempt(clean)))
+                };
+                if let Some(reply) = reply {
+                    guard
+                        .tutor_transcript
+                        .push(format!("Tutor: {}", reply.message));
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_tutor_input(SharedString::default());
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+}
+
+fn wire_tutor_memory_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_continue_without_note(move || {
+            let mut guard = lock_state(&st);
+            if let Some(session) = guard.tutor_session.as_mut() {
+                session.continue_without_note();
+                guard
+                    .tutor_transcript
+                    .push("Tutor: Continuing this session without a saved study note.".into());
+            }
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_delete_note(move || {
+            let mut guard = lock_state(&st);
+            let scope = guard
+                .tutor_session
+                .as_ref()
+                .map(|s| (s.profile_id().to_owned(), s.course_id().to_owned()));
+            if let Some((prof, course)) = scope {
+                let _ = TutorNoteStore::new(&guard.data_dir).delete_note(&prof, &course);
+                if let Some(session) = guard.tutor_session.as_mut() {
+                    session.continue_without_note();
+                }
+                guard
+                    .tutor_transcript
+                    .push("Tutor: Deleted saved study note for this profile and class.".into());
+            }
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_preview_save(move || {
+            let mut guard = lock_state(&st);
+            let Some(candidate) = guard
+                .tutor_session
+                .as_ref()
+                .map(TutorSession::build_candidate_note)
+            else {
+                return;
+            };
+            let store = TutorNoteStore::new(&guard.data_dir);
+            if let Ok(preview) = store.preview_save(candidate) {
+                guard.tutor_pending_preview = Some(preview);
+            }
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_approve_save(move || {
+            let mut guard = lock_state(&st);
+            let Some(preview) = guard.tutor_pending_preview.take() else {
+                return;
+            };
+            let store = TutorNoteStore::new(&guard.data_dir);
+            let status = match store.approve_save(&preview) {
+                Ok(p) => {
+                    guard.tutor_transcript.push(format!(
+                        "Tutor: Saved study note privately to {}.",
+                        p.display()
+                    ));
+                    "Saved study note privately.".into()
+                }
+                Err(e) => format!("Could not save tutor note: {e}"),
+            };
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
+                w.set_status_message(SharedString::from(status));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tutor_decline_save(move || {
+            let mut guard = lock_state(&st);
+            guard.tutor_pending_preview = None;
+            guard
+                .tutor_transcript
+                .push("Tutor: Declined note save; keeping memory session-only.".into());
+            if let Some(w) = weak.upgrade() {
+                guard.sync_tutor_to_window(&w);
             }
         });
     }

@@ -488,6 +488,13 @@ fn write_full_study_guide_section(
         escape_html_inline(l1_title),
         escape_html_inline(first_source_id)
     );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "### Optional tutor");
+    let _ = writeln!(
+        out,
+        "Want to talk through the key lessons step by step? Run `homeworky tutor {}` (works in plain mode or with an optional Study Buddy; nothing saves outside this job unless you approve).",
+        escape_html_inline(&reqs.job_id)
+    );
 }
 
 fn escape_html_inline(raw: &str) -> String {

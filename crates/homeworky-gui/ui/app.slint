@@ -318,6 +318,16 @@ export component MainWindow inherits Window {
     in-out property <string> study-buddy-name: "";
     in-out property <string> study-buddy-quip: "";
 
+    // Optional interactive Study Buddy tutor drawer (inside Study Guide tab)
+    in-out property <bool> tutor-open: false;
+    in-out property <string> tutor-presentation: "Plain tutor";
+    in-out property <string> tutor-approach: "Number Line";
+    in-out property <string> tutor-resurface-banner: "";
+    in-out property <[string]> tutor-transcript: [];
+    in-out property <string> tutor-input: "";
+    in-out property <string> tutor-save-preview: "";
+    in-out property <bool> tutor-stopped: false;
+
     // Class Context Studio (workspace-mode == 4)
     in-out property <int> selected-course-index: 0;
     in-out property <string> course-edit-id: "";
@@ -381,6 +391,15 @@ export component MainWindow inherits Window {
     callback set-study-buddy(int);
     callback poke-study-buddy();
     callback dismiss-study-buddy();
+    callback open-tutor();
+    callback close-tutor();
+    callback tutor-action(string);
+    callback tutor-submit-input(string);
+    callback tutor-continue-without-note();
+    callback tutor-delete-note();
+    callback tutor-preview-save();
+    callback tutor-approve-save();
+    callback tutor-decline-save();
     callback select-course(int);
     callback new-course();
     callback save-course();
@@ -1403,6 +1422,188 @@ export component MainWindow inherits Window {
                             MarkdownView {
                                 blocks: guide-blocks;
                                 toggle-disclosure(did) => { root.toggle-guide-disclosure(did); }
+                            }
+
+                            Rectangle { height: 1px; background: StudioTheme.border; }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: space-between;
+                                Text {
+                                    text: "Optional study helper on these key lessons (never affects deliverable output/).";
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                if !tutor-open : StudioButton {
+                                    label: "Talk through the key lessons";
+                                    btn-height: 32px;
+                                    clicked => { root.open-tutor(); }
+                                }
+                                if tutor-open : StudioButton {
+                                    label: "Hide Tutor";
+                                    btn-height: 32px;
+                                    clicked => { root.close-tutor(); }
+                                }
+                            }
+
+                            if tutor-open : Rectangle {
+                                border-radius: 8px;
+                                background: StudioTheme.bg-subtle;
+                                border-width: 1px;
+                                border-color: StudioTheme.border;
+
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 10px;
+                                    alignment: start;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: "Study Tutor (" + tutor-presentation + ")  -  Approach: " + tutor-approach;
+                                            color: StudioTheme.fg-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        if tutor-stopped : Text {
+                                            text: "Stopped cleanly";
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if tutor-resurface-banner != "" : Rectangle {
+                                        border-radius: 6px;
+                                        background: StudioTheme.bg-surface;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: tutor-resurface-banner;
+                                                color: StudioTheme.fg-secondary;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                StudioButton {
+                                                    label: "Continue without note";
+                                                    btn-height: 28px;
+                                                    clicked => { root.tutor-continue-without-note(); }
+                                                }
+                                                StudioButton {
+                                                    label: "Delete note";
+                                                    btn-height: 28px;
+                                                    clicked => { root.tutor-delete-note(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    for msg in tutor-transcript : Text {
+                                        text: msg;
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        StudioButton {
+                                            label: "Hint";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-action("hint"); }
+                                        }
+                                        StudioButton {
+                                            label: "Worked example";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-action("example"); }
+                                        }
+                                        StudioButton {
+                                            label: "Practice";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-action("practice"); }
+                                        }
+                                        StudioButton {
+                                            label: "Try another way";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-action("switch"); }
+                                        }
+                                        StudioButton {
+                                            label: "Stop";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-action("stop"); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        StudioInput {
+                                            horizontal-stretch: 1;
+                                            box-height: 36px;
+                                            text <=> tutor-input;
+                                            placeholder: "Type an answer, explanation, or 'try another way'...";
+                                            a11y-label: "Tutor response input";
+                                            accepted(val) => { root.tutor-submit-input(val); }
+                                        }
+                                        StudioButton {
+                                            label: "Send";
+                                            primary: true;
+                                            btn-height: 36px;
+                                            clicked => { root.tutor-submit-input(tutor-input); }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        StudioButton {
+                                            label: "Preview & save note";
+                                            btn-height: 30px;
+                                            clicked => { root.tutor-preview-save(); }
+                                        }
+                                    }
+
+                                    if tutor-save-preview != "" : Rectangle {
+                                        border-radius: 6px;
+                                        background: StudioTheme.bg-surface;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: tutor-save-preview;
+                                                color: StudioTheme.fg-secondary;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                StudioButton {
+                                                    label: "Approve save";
+                                                    primary: true;
+                                                    btn-height: 28px;
+                                                    clicked => { root.tutor-approve-save(); }
+                                                }
+                                                StudioButton {
+                                                    label: "Decline";
+                                                    btn-height: 28px;
+                                                    clicked => { root.tutor-decline-save(); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

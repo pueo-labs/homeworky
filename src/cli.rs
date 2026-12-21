@@ -117,6 +117,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("resume") => run_pipeline_cmd(&data_dir, &rest[1..], true, stdout, stderr),
         Some("retune") => run_retune_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("quiz") => run_quiz_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("tutor") => run_tutor_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("read") => run_read_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("eval") => run_eval_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -1929,6 +1930,16 @@ fn run_quiz_cmd<R: BufRead, W: Write, E: Write>(
     }
 }
 
+fn run_tutor_cmd<R: BufRead, W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    crate::tutor::run_tutor_cli(data_dir, args, stdin, stdout, stderr, FunTone::Plain)
+}
+
 fn run_read_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -2263,6 +2274,9 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "quiz" => Some(
             "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]",
+        ),
+        "tutor" => Some(
+            "usage: homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--without-note] [--interactive | --hint | --example | --practice | --switch | --answer <text> | --explain <text> | --local-url <url> --model <model>] | homeworky tutor notes <list|show|edit|delete|export|restore> --profile <id>",
         ),
         "read" => Some("usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"),
         "eval" => Some(
@@ -3339,7 +3353,7 @@ fn run_course_remember<W: Write, E: Write>(
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | tutor | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -3398,6 +3412,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  quiz                   Opt-in 20+ question Quiz me study sheet or interactive session"
+    );
+    let _ = writeln!(
+        out,
+        "  tutor                  Opt-in Study Buddy tutor on Quick lessons (plain or buddy; learner-controlled memory)"
     );
     let _ = writeln!(
         out,
