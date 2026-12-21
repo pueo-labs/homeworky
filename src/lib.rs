@@ -30,6 +30,7 @@ pub mod retonr;
 pub mod routes;
 pub mod schema;
 pub mod sources;
+pub mod stats;
 pub mod student_workflow;
 pub mod study_guide;
 pub mod tutor;

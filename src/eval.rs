@@ -420,9 +420,29 @@ impl EvalReport {
             .count()
     }
 
+    /// Computes statistical significance (`sign test`, `Wilson 95% CI`) and judge bias
+    /// diagnostics (`position consistency`, `Cohen's kappa`, `primacy bias`, `verbosity bias`).
+    #[must_use]
+    pub fn diagnostics(&self) -> crate::stats::JudgeBiasDiagnostics {
+        let obs: Vec<crate::stats::JudgePairObservation> = self
+            .results
+            .iter()
+            .map(|r| crate::stats::JudgePairObservation {
+                baseline_words: r.baseline_words,
+                pipeline_words: r.pipeline_words,
+                ab_choice: r.ab_choice.clone(),
+                ba_choice: r.ba_choice.clone(),
+                is_pipeline_win: r.verdict == BlindVerdict::PipelineWin,
+                is_baseline_win: r.verdict == BlindVerdict::BaselineWin,
+            })
+            .collect();
+        crate::stats::JudgeBiasDiagnostics::compute(&obs)
+    }
+
     /// Serializes full report to JSON.
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
+        let diag = self.diagnostics();
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(1)),
             ("writer_model".into(), JsonValue::string(&self.writer_model)),
@@ -439,6 +459,7 @@ impl EvalReport {
                 "ties_or_disagreements".into(),
                 JsonValue::u64(self.ties_or_disagreements() as u64),
             ),
+            ("diagnostics".into(), diag.to_json()),
             (
                 "results".into(),
                 JsonValue::Array(
@@ -523,6 +544,31 @@ impl EvalReport {
             );
             let _ = writeln!(out, "- Combined debiased verdict: `{}`", r.verdict.as_str());
         }
+        let diag = self.diagnostics();
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## Statistical and Judge-Bias Diagnostics");
+        let _ = writeln!(
+            out,
+            "- Decisive verdicts: {} / {}; sign-test p = {:.4}, pipeline win-rate 95% Wilson CI = [{:.3}, {:.3}].",
+            diag.decisive_verdicts,
+            diag.total_fixtures,
+            diag.sign_test_p_value,
+            diag.pipeline_win_rate_ci95.0,
+            diag.pipeline_win_rate_ci95.1
+        );
+        let _ = writeln!(
+            out,
+            "- Order consistency: {:.1}% (Cohen's kappa = {:.3}); primacy bias index = {:.3}.",
+            diag.position_consistency_rate * 100.0,
+            diag.order_agreement_kappa,
+            diag.primacy_bias_index
+        );
+        let _ = writeln!(
+            out,
+            "- Verbosity bias rate: {:.1}% chose longer draft (mean chosen/rejected word ratio = {:.2}).",
+            diag.verbosity_bias_rate * 100.0,
+            diag.mean_chosen_to_rejected_len_ratio
+        );
         out
     }
 }

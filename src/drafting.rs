@@ -735,6 +735,7 @@ fn build_single_section(
         choose_best_candidate(
             layout,
             reqs,
+            section_count,
             &sec.title,
             &candidates,
             valid_source_ids,
@@ -1026,25 +1027,74 @@ fn parse_ab_verdict(raw: &str) -> Option<char> {
     None
 }
 
+/// Deterministic candidate quality score weighting valid citations, section word-budget
+/// calibration (without rewarding unbounded length bloat), and stock-phrasing avoidance.
+#[must_use]
+pub fn score_candidate_deterministic<S: std::hash::BuildHasher>(
+    text: &str,
+    min_words: Option<u64>,
+    max_words: Option<u64>,
+    valid_sources: &HashSet<String, S>,
+) -> i64 {
+    let valid_cites = i64::try_from(
+        extract_cited_source_ids(text)
+            .into_iter()
+            .filter(|id| valid_sources.contains(id))
+            .count(),
+    )
+    .unwrap_or(i64::MAX);
+    let stock_hits =
+        i64::try_from(crate::qa::detect_stock_phrasing(text).len()).unwrap_or(i64::MAX);
+    let words = count_words(text) as u64;
+
+    let length_score = match max_words {
+        Some(max) => {
+            if words > 0 && words <= max {
+                if min_words.is_none_or(|min| words >= min) {
+                    14
+                } else {
+                    8
+                }
+            } else if words > max.saturating_mul(3) / 2 {
+                -12
+            } else {
+                0
+            }
+        }
+        None => {
+            if words >= 25 {
+                8
+            } else if words > 0 {
+                4
+            } else {
+                -20
+            }
+        }
+    };
+
+    valid_cites
+        .saturating_mul(10)
+        .saturating_add(length_score)
+        .saturating_sub(stock_hits.saturating_mul(6))
+}
+
 fn choose_best_candidate(
     layout: &JobLayout,
     reqs: &Requirements,
+    section_count: usize,
     section_title: &str,
     candidates: &[(String, String, String)],
     valid_sources: &HashSet<String>,
     judge: Option<(&dyn RouteAdapter, &str)>,
 ) -> Result<(usize, Option<String>), DraftError> {
-    // Deterministic baseline score: valid citations + non-empty substantive length.
-    let mut scores: Vec<u64> = candidates
+    let (total_min, total_max) = target_word_budget(reqs);
+    let secs = (section_count.max(1)) as u64;
+    let sec_min = total_min.map(|m| (m / secs).max(20));
+    let sec_max = total_max.map(|m| (m / secs).max(sec_min.unwrap_or(40)));
+
+    let mut scores: Vec<i64> = candidates
         .iter()
-        .map(|(_, _, text)| {
-            let valid_cites = extract_cited_source_ids(text)
-                .into_iter()
-                .filter(|id| valid_sources.contains(id))
-                .count() as u64;
-            let words = (count_words(text) as u64).min(500) / 25;
-            valid_cites.saturating_mul(10).saturating_add(words)
-        })
+        .map(|(_, _, text)| score_candidate_deterministic(text, sec_min, sec_max, valid_sources))
         .collect();
 
     let mut judge_used = None;
@@ -1052,10 +1102,10 @@ fn choose_best_candidate(
         && candidates.len() >= 2
     {
         judge_used = Some(judge_model.to_owned());
-        // Position-debiased round-robin pairwise checks across all candidate pairs
-        // (i vs j and j vs i) so first-position bias cancels out and candidates >= 3 participate.
-        // Scores rank drafts only (never a predicted grade).
-        let sys = "Compare two anonymous draft candidates (A and B) against the section requirement. Reply with ONLY 'A' or 'B' for the stronger, better-sourced draft. Never assign a school grade.";
+        // Position-debiased round-robin pairwise checks across all candidate pairs: only
+        // award points when swapped AB and BA orderings agree cleanly so primacy/recency
+        // bias cannot leak half-credit.
+        let sys = "Compare two anonymous draft candidates (A and B) against the section requirement. Never favor a draft merely because it is longer; prefer concise, accurate, rubric-grounded prose. Reply with ONLY 'A' or 'B' for the stronger, better-sourced draft. Never assign a school grade.";
         for i in 0..candidates.len() {
             for j in (i + 1)..candidates.len() {
                 let prompt_ab = format!(
@@ -1072,12 +1122,6 @@ fn choose_best_candidate(
                     0.0,
                     32,
                 )?;
-                match parse_ab_verdict(&reply_ab.text) {
-                    Some('A') => scores[i] += 15,
-                    Some('B') => scores[j] += 15,
-                    _ => {}
-                }
-
                 let prompt_ba = format!(
                     "Assignment: {}\nSection: {section_title}\n\nCandidate A:\n{}\n\nCandidate B:\n{}",
                     reqs.title, candidates[j].2, candidates[i].2
@@ -1092,9 +1136,12 @@ fn choose_best_candidate(
                     0.0,
                     32,
                 )?;
-                match parse_ab_verdict(&reply_ba.text) {
-                    Some('A') => scores[j] += 15,
-                    Some('B') => scores[i] += 15,
+                match (
+                    parse_ab_verdict(&reply_ab.text),
+                    parse_ab_verdict(&reply_ba.text),
+                ) {
+                    (Some('A'), Some('B')) => scores[i] += 30,
+                    (Some('B'), Some('A')) => scores[j] += 30,
                     _ => {}
                 }
             }

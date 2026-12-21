@@ -1,0 +1,421 @@
+//! Psychometric reliability, significance testing, and LLM-as-a-Judge bias diagnostics
+//! (`zero external dependencies`).
+//!
+//! Implements:
+//! - Exact two-sided binomial sign-test `p`-value and Wilson 95% score confidence interval.
+//! - Inter-rater reliability via Cohen's kappa (`pairs`) and Krippendorff's alpha
+//!   (nominal and ordinal, supporting arbitrary missingness and variable rater counts).
+//! - AB/BA position-consistency, primacy bias index, and verbosity/length bias diagnostics.
+
+use crate::json::JsonValue;
+
+/// Single AB/BA blind evaluation observation consumed by [`JudgeBiasDiagnostics::compute`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JudgePairObservation {
+    /// Baseline draft word count.
+    pub baseline_words: usize,
+    /// Pipeline draft word count.
+    pub pipeline_words: usize,
+    /// Raw AB verdict (`"A"` = baseline, `"B"` = pipeline, `"TIE"`).
+    pub ab_choice: String,
+    /// Raw BA verdict (`"A"` = pipeline, `"B"` = baseline, `"TIE"`).
+    pub ba_choice: String,
+    /// `true` when the combined verdict was `pipeline_win`.
+    pub is_pipeline_win: bool,
+    /// `true` when the combined verdict was `baseline_win`.
+    pub is_baseline_win: bool,
+}
+
+/// Psychometric and position/verbosity bias summary across a blind pairwise eval suite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JudgeBiasDiagnostics {
+    /// Total fixtures evaluated.
+    pub total_fixtures: usize,
+    /// Fixtures with a consistent directional winner (`pipeline_win + baseline_win`).
+    pub decisive_verdicts: usize,
+    /// Fraction of fixtures where AB and BA mapped to the exact same winner or both called a tie.
+    pub position_consistency_rate: f64,
+    /// Primacy vs recency skew across `2 * N` calls (`(choose_A - choose_B) / (2 * N)`).
+    pub primacy_bias_index: f64,
+    /// Fraction of individual decisive judge calls choosing the strictly longer draft.
+    pub verbosity_bias_rate: f64,
+    /// Mean word-length ratio (`chosen / rejected`) across decisive calls (`1.0` when none).
+    pub mean_chosen_to_rejected_len_ratio: f64,
+    /// Cohen's kappa between AB's mapped choice and BA's mapped choice (`Pipeline`, `Baseline`, `Tie`).
+    pub order_agreement_kappa: f64,
+    /// Exact two-sided binomial sign-test `p`-value across `decisive_verdicts` (`1.0` if `0`).
+    pub sign_test_p_value: f64,
+    /// Wilson 95% score confidence interval for `pipeline_wins / decisive_verdicts`.
+    pub pipeline_win_rate_ci95: (f64, f64),
+}
+
+impl JudgeBiasDiagnostics {
+    /// Computes all bias and significance metrics from per-fixture AB/BA observations.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn compute(observations: &[JudgePairObservation]) -> Self {
+        let total_fixtures = observations.len();
+        if total_fixtures == 0 {
+            return Self {
+                total_fixtures: 0,
+                decisive_verdicts: 0,
+                position_consistency_rate: 1.0,
+                primacy_bias_index: 0.0,
+                verbosity_bias_rate: 0.0,
+                mean_chosen_to_rejected_len_ratio: 1.0,
+                order_agreement_kappa: 1.0,
+                sign_test_p_value: 1.0,
+                pipeline_win_rate_ci95: (0.0, 1.0),
+            };
+        }
+
+        let mut consistent = 0usize;
+        let mut choose_a = 0isize;
+        let mut choose_b = 0isize;
+        let mut chose_longer = 0usize;
+        let mut decisive_calls = 0usize;
+        let mut len_ratio_sum = 0.0_f64;
+        let mut pipeline_wins = 0usize;
+        let mut baseline_wins = 0usize;
+        let mut kappa_pairs = Vec::with_capacity(total_fixtures);
+
+        for obs in observations {
+            if obs.is_pipeline_win {
+                pipeline_wins += 1;
+            } else if obs.is_baseline_win {
+                baseline_wins += 1;
+            }
+
+            let ab_cat = map_ab_category(&obs.ab_choice);
+            let ba_cat = map_ba_category(&obs.ba_choice);
+            if ab_cat == ba_cat {
+                consistent += 1;
+            }
+            kappa_pairs.push((ab_cat, ba_cat));
+
+            record_call_bias(
+                &obs.ab_choice,
+                obs.baseline_words,
+                obs.pipeline_words,
+                &mut choose_a,
+                &mut choose_b,
+                &mut chose_longer,
+                &mut decisive_calls,
+                &mut len_ratio_sum,
+            );
+            record_call_bias(
+                &obs.ba_choice,
+                obs.pipeline_words,
+                obs.baseline_words,
+                &mut choose_a,
+                &mut choose_b,
+                &mut chose_longer,
+                &mut decisive_calls,
+                &mut len_ratio_sum,
+            );
+        }
+
+        let decisive_verdicts = pipeline_wins + baseline_wins;
+        let position_consistency_rate = consistent as f64 / total_fixtures as f64;
+        let primacy_bias_index =
+            (choose_a - choose_b) as f64 / (total_fixtures.saturating_mul(2)) as f64;
+        let (verbosity_bias_rate, mean_chosen_to_rejected_len_ratio) = if decisive_calls == 0 {
+            (0.0, 1.0)
+        } else {
+            (
+                chose_longer as f64 / decisive_calls as f64,
+                len_ratio_sum / decisive_calls as f64,
+            )
+        };
+        let order_agreement_kappa = cohens_kappa(&kappa_pairs, 3);
+        let sign_test_p_value = exact_binomial_two_sided_p(pipeline_wins, decisive_verdicts);
+        let pipeline_win_rate_ci95 = wilson_ci_95(pipeline_wins, decisive_verdicts);
+
+        Self {
+            total_fixtures,
+            decisive_verdicts,
+            position_consistency_rate,
+            primacy_bias_index,
+            verbosity_bias_rate,
+            mean_chosen_to_rejected_len_ratio,
+            order_agreement_kappa,
+            sign_test_p_value,
+            pipeline_win_rate_ci95,
+        }
+    }
+
+    /// Serializes diagnostics to JSON using finite numeric fields.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            (
+                "total_fixtures".into(),
+                JsonValue::u64(self.total_fixtures as u64),
+            ),
+            (
+                "decisive_verdicts".into(),
+                JsonValue::u64(self.decisive_verdicts as u64),
+            ),
+            (
+                "position_consistency_rate".into(),
+                JsonValue::f64(self.position_consistency_rate),
+            ),
+            (
+                "primacy_bias_index".into(),
+                JsonValue::f64(self.primacy_bias_index),
+            ),
+            (
+                "verbosity_bias_rate".into(),
+                JsonValue::f64(self.verbosity_bias_rate),
+            ),
+            (
+                "mean_chosen_to_rejected_len_ratio".into(),
+                JsonValue::f64(self.mean_chosen_to_rejected_len_ratio),
+            ),
+            (
+                "order_agreement_kappa".into(),
+                JsonValue::f64(self.order_agreement_kappa),
+            ),
+            (
+                "sign_test_p_value".into(),
+                JsonValue::f64(self.sign_test_p_value),
+            ),
+            (
+                "pipeline_win_rate_ci95".into(),
+                JsonValue::Array(vec![
+                    JsonValue::f64(self.pipeline_win_rate_ci95.0),
+                    JsonValue::f64(self.pipeline_win_rate_ci95.1),
+                ]),
+            ),
+        ])
+    }
+}
+
+fn map_ab_category(choice: &str) -> usize {
+    match choice {
+        "B" => 0,
+        "A" => 1,
+        _ => 2,
+    }
+}
+
+fn map_ba_category(choice: &str) -> usize {
+    match choice {
+        "A" => 0,
+        "B" => 1,
+        _ => 2,
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+fn record_call_bias(
+    raw_choice: &str,
+    a_words: usize,
+    b_words: usize,
+    choose_a: &mut isize,
+    choose_b: &mut isize,
+    chose_longer: &mut usize,
+    decisive_calls: &mut usize,
+    len_ratio_sum: &mut f64,
+) {
+    let (chosen, rejected) = match raw_choice {
+        "A" => {
+            *choose_a += 1;
+            (a_words, b_words)
+        }
+        "B" => {
+            *choose_b += 1;
+            (b_words, a_words)
+        }
+        _ => return,
+    };
+    *decisive_calls += 1;
+    if chosen > rejected {
+        *chose_longer += 1;
+    }
+    *len_ratio_sum += (chosen.max(1) as f64) / (rejected.max(1) as f64);
+}
+
+/// Computes the exact two-sided binomial sign-test `p`-value under `p = 0.5`.
+///
+/// Returns `1.0` when `total == 0`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn exact_binomial_two_sided_p(wins: usize, total: usize) -> f64 {
+    if total == 0 {
+        return 1.0;
+    }
+    let clamped = wins.min(total);
+    let tail_k = clamped.min(total - clamped);
+
+    let mut ln_fact = vec![0.0_f64; total + 1];
+    for i in 1..=total {
+        ln_fact[i] = ln_fact[i - 1] + (i as f64).ln();
+    }
+    let log_half_pow_n = -(total as f64) * std::f64::consts::LN_2;
+
+    let mut one_sided = 0.0_f64;
+    for k in 0..=tail_k {
+        let log_prob = ln_fact[total] - ln_fact[k] - ln_fact[total - k] + log_half_pow_n;
+        one_sided += log_prob.exp();
+    }
+    (2.0 * one_sided).clamp(0.0, 1.0)
+}
+
+/// Computes the Wilson 95% score confidence interval `(low, high)` for a proportion.
+///
+/// Returns `(0.0, 1.0)` when `total == 0`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn wilson_ci_95(successes: usize, total: usize) -> (f64, f64) {
+    const Z: f64 = 1.959_963_984_540_054;
+    if total == 0 {
+        return (0.0, 1.0);
+    }
+    let k = successes.min(total) as f64;
+    let n = total as f64;
+    let p_hat = k / n;
+    let z2 = Z * Z;
+    let denom = 1.0 + z2 / n;
+    let center = (p_hat + z2 / (2.0 * n)) / denom;
+    let half = (Z / denom) * ((p_hat * (1.0 - p_hat) / n) + z2 / (4.0 * n * n)).sqrt();
+    (
+        (center - half).clamp(0.0, 1.0),
+        (center + half).clamp(0.0, 1.0),
+    )
+}
+
+/// Computes unweighted Cohen's kappa over paired categorical ratings `0..num_categories`.
+///
+/// Returns `1.0` on empty inputs or perfect agreement, and `0.0` when chance agreement equals `1.0`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn cohens_kappa(pairs: &[(usize, usize)], num_categories: usize) -> f64 {
+    if pairs.is_empty() || num_categories == 0 {
+        return 1.0;
+    }
+    let valid: Vec<(usize, usize)> = pairs
+        .iter()
+        .copied()
+        .filter(|&(a, b)| a < num_categories && b < num_categories)
+        .collect();
+    if valid.is_empty() {
+        return 1.0;
+    }
+    let mut r1 = vec![0usize; num_categories];
+    let mut r2 = vec![0usize; num_categories];
+    let mut agree = 0usize;
+    for &(a, b) in &valid {
+        r1[a] += 1;
+        r2[b] += 1;
+        if a == b {
+            agree += 1;
+        }
+    }
+    let n = valid.len() as f64;
+    let p_o = agree as f64 / n;
+    let p_e: f64 = r1
+        .iter()
+        .zip(&r2)
+        .map(|(&c1, &c2)| (c1 as f64) * (c2 as f64))
+        .sum::<f64>()
+        / (n * n);
+    if (p_o - 1.0).abs() <= f64::EPSILON {
+        return 1.0;
+    }
+    if 1.0 - p_e <= f64::EPSILON {
+        return 0.0;
+    }
+    ((p_o - p_e) / (1.0 - p_e)).clamp(-1.0, 1.0)
+}
+
+/// Computes Krippendorff's alpha (`nominal` metric) over `units x raters` with optional `None` gaps.
+#[must_use]
+pub fn krippendorff_alpha_nominal(units: &[Vec<Option<usize>>]) -> f64 {
+    krippendorff_alpha_with_metric(units, false)
+}
+
+/// Computes Krippendorff's alpha (`ordinal` rank-sum metric) over `units x raters` with optional `None` gaps.
+#[must_use]
+pub fn krippendorff_alpha_ordinal(units: &[Vec<Option<usize>>]) -> f64 {
+    krippendorff_alpha_with_metric(units, true)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn krippendorff_alpha_with_metric(units: &[Vec<Option<usize>>], is_ordinal: bool) -> f64 {
+    let valid_units: Vec<Vec<usize>> = units
+        .iter()
+        .map(|u| u.iter().flatten().copied().collect::<Vec<_>>())
+        .filter(|vals| vals.len() >= 2)
+        .collect();
+    if valid_units.is_empty() {
+        return 1.0;
+    }
+
+    let max_cat = valid_units
+        .iter()
+        .flat_map(|u| u.iter().copied())
+        .max()
+        .unwrap_or(0);
+    let mut freqs = vec![0usize; max_cat + 1];
+    let mut total_values = 0usize;
+    for u in &valid_units {
+        total_values += u.len();
+        for &c in u {
+            freqs[c] += 1;
+        }
+    }
+    if total_values < 2 {
+        return 1.0;
+    }
+
+    let mut d_o_weighted = 0.0_f64;
+    for u in &valid_units {
+        let m_minus_1 = (u.len() - 1) as f64;
+        let mut unit_sum = 0.0_f64;
+        for (i, &c1) in u.iter().enumerate() {
+            for (j, &c2) in u.iter().enumerate() {
+                if i != j {
+                    unit_sum += metric_delta(c1, c2, &freqs, is_ordinal);
+                }
+            }
+        }
+        d_o_weighted += unit_sum / m_minus_1;
+    }
+    let n = total_values as f64;
+    let d_o = d_o_weighted / n;
+
+    let mut d_e_sum = 0.0_f64;
+    for (c1, &n1) in freqs.iter().enumerate() {
+        if n1 == 0 {
+            continue;
+        }
+        for (c2, &n2) in freqs.iter().enumerate() {
+            if c1 != c2 && n2 > 0 {
+                d_e_sum += (n1 as f64) * (n2 as f64) * metric_delta(c1, c2, &freqs, is_ordinal);
+            }
+        }
+    }
+    let d_e = d_e_sum / (n * (n - 1.0));
+
+    if d_e <= f64::EPSILON {
+        return if d_o <= f64::EPSILON { 1.0 } else { 0.0 };
+    }
+    1.0 - (d_o / d_e)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn metric_delta(c1: usize, c2: usize, freqs: &[usize], is_ordinal: bool) -> f64 {
+    if c1 == c2 {
+        return 0.0;
+    }
+    if !is_ordinal {
+        return 1.0;
+    }
+    let lo = c1.min(c2);
+    let hi = c1.max(c2);
+    let span: usize = freqs[lo..=hi].iter().sum();
+    let ends = (freqs[c1] + freqs[c2]) as f64 / 2.0;
+    let d = (span as f64) - ends;
+    d * d
+}
