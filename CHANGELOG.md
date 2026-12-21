@@ -2,6 +2,21 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.6.0] - 2026-12-21
+
+### Added
+- **BM25+ retrieval with Maximal Marginal Relevance and SI-unit-aware factuality grounding (`src/passages.rs`, Wave 52)**: added Lv & Zhai BM25+ (`delta = 0.5`) lower-bound TF normalization, Carbonell & Goldstein `mmr_rerank_indices` (`lambda = 0.75`) budget selection eliminating duplicate-chunk crowding, and cross-module `extract_si_quantities` / `convert_si_quantity` verification accepting exact unit conversions (`2.45 g/cm^3 == 2,450 kg/m^3`) while strictly rejecting bad numbers or mismatched dimensions.
+- **Bradley-Terry-Luce ranking, multiple-testing control, paired bootstrap CIs, and calibration (`src/stats.rs`, `src/drafting.rs`, `src/eval.rs`, Wave 53)**: added Hunter MM `fit_bradley_terry` tournament estimation (wired into `choose_best_candidate` for `>= 3` candidates), `holm_bonferroni_adjust`, `benjamini_hochberg_fdr`, deterministic `paired_bootstrap_mean_diff_ci_95` (surfaced as `stock_reduction_ci95` in `EvalReport`), `brier_score`, and `expected_calibration_error`.
+- **`FSRS-4.5` DSR power-law spaced repetition (`src/tutor.rs`, Wave 54)**: added `FsrsRating` and `FsrsMemoryState` (`R(t, S) = (1 + (19/81)*t/S)^(-0.5)`, exact `R(S, S) = 0.90`, `interval_for_retention`, desirable-difficulty spacing updates) coupled onto `BktSkillState` alongside comprehensive `homeworky tutor` and `tutor notes` CLI lifecycle coverage.
+- **Structured thematic Evidence Matrix and contradiction synthesis (`src/synthesis.rs`, `src/drafting.rs`, Issue `#26`, Wave 55)**: builds `research/evidence-matrix.json` and `research/evidence-matrix.md` across assignment tasks, flagging numeric divergence (respecting SI unit equivalence), explicit negation conflicts, and directional reversals, injected as bounded `<evidence_matrix_data>` into Stages 3 and 4.
+- **Global cross-section coherence, repetition, and acronym auditor (`src/coherence.rs`, `src/qa.rs`, `src/deliver.rs`, Issue `#27`, Wave 56)**: emits `notes/coherence-report.json` and `handoff.md` summaries detecting 3-shingle paragraph duplication, unhedged cross-section directional contradictions, undefined repeated acronyms, and conflicting acronym expansions.
+- **Pure-Rust RFC-4180 CSV/TSV and Markdown data-table statistical analyzer (`src/data_checks.rs`, `src/cli.rs`, Issue `#28`, Wave 57)**: computes exact `count`, `mean`, `median`, unbiased `sample_sd`, `min`/`max`, and paired `OLS` regression (`slope`, `intercept`, Pearson `r`, `R^2`) via `homeworky check --csv <path> [--x <col> --y <col>] [--json]` with symlink and 4 MiB file bounds.
+- **Publication-grade citation formatting and `BibTeX` / `CSL-JSON` export (`src/citations.rs`, `src/deliver.rs`, Issue `#29`, Wave 58)**: added `APA 7`, `MLA 9`, `Chicago`, and `IEEE` in-text/bibliography formatters and Stage 9 post-deliverable emission of `output/<job-id>/references.bib` and `output/<job-id>/references.csl.json`.
+- **Unified `v0.6.0` ablation benchmark suite (`tests/wave59_v060_ablations.rs`, Wave 59)**: validates MMR diversity, `0/5` FP + `5/5` TP SI-unit entailment, BTL/FDR/bootstrap/calibration/`FSRS` invariants, Evidence Matrix + Coherence + CSV OLS + `BibTeX`/`CSL-JSON` round-trips.
+
+### Changed
+- Raised verified workspace test coverage to **`85.53%` lines**, **`81.78%` regions**, and **`84.42%` functions** via `cargo llvm-cov --workspace --locked --summary-only`, updated [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md), and filed roadmap frontier issues `#30` and `#31`.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

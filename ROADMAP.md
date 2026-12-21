@@ -157,8 +157,34 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 50: Sentence-level entailment scoping, ablation benchmarks, coverage audit, and `v0.5.0` release (complete)
 - Scoped `find_negation_contradiction` and `find_directional_contradiction` (`src/passages.rs`) to matching sub-sentences, added reproducible ablation benchmarks (`tests/wave50_ablation_and_benchmarks.rs`), verified `84.58%` workspace line coverage via `cargo llvm-cov --workspace --locked`, updated [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md), and bumped manifests to `0.5.0`.
 
+### Wave 52: BM25+ retrieval with Maximal Marginal Relevance (MMR) and SI-unit-aware factuality grounding (complete)
+- Upgraded `src/passages.rs` to Lv & Zhai BM25+ (`delta = 0.5`), added `mmr_rerank_indices` (`lambda = 0.75`) budget selection eliminating duplicate-chunk crowding, and added `extract_si_quantities` / `convert_si_quantity` verification (`tests/wave52_ir_mmr_and_unit_grounding.rs`).
+
+### Wave 53: Bradley-Terry-Luce ranking, Holm/BH adjustment, paired bootstrap CI, and calibration (complete)
+- Added `fit_bradley_terry`, `btl_win_prob`, `holm_bonferroni_adjust`, `benjamini_hochberg_fdr`, `paired_bootstrap_mean_diff_ci_95`, `brier_score`, and `expected_calibration_error` (`src/stats.rs`), 3+ candidate BTL selection in `src/drafting.rs`, and `stock_reduction_ci95` in `EvalReport` (`tests/wave53_btl_fdr_bootstrap_and_calibration.rs`).
+
+### Wave 54: `FSRS-4.5` DSR power-law spaced repetition and tutor CLI/notes coverage (complete)
+- Added `FsrsRating` and `FsrsMemoryState` (`R(t, S) = (1 + (19/81)*t/S)^(-0.5)`, `R(S, S) = 0.90`, desirable-difficulty spacing) coupled onto `BktSkillState` (`src/tutor.rs`) alongside full `homeworky tutor` and `tutor notes` CLI coverage (`tests/wave54_fsrs_and_tutor_coverage.rs`).
+
+### Wave 55: Structured thematic Evidence Matrix and contradiction synthesis (complete, closes Issue #26)
+- Added `src/synthesis.rs` building `research/evidence-matrix.json` and `research/evidence-matrix.md`, flagging polarity, directional, and non-SI-equivalent numeric conflicts before Stage 3 outlining and Stage 4 drafting (`tests/wave55_evidence_matrix_and_contradictions.rs`).
+
+### Wave 56: Global cross-section coherence, repetition, and acronym auditor (complete, closes Issue #27)
+- Added `src/coherence.rs` wired into Stage 7 QA (`notes/coherence-report.json`) and `handoff.md`, flagging `>= 0.65` 3-shingle duplicate paragraphs, unhedged cross-section directional contradictions, undefined acronyms, and conflicting acronym expansions (`tests/wave56_global_coherence_auditor.rs`).
+
+### Wave 57: Pure-Rust RFC-4180 CSV/TSV and Markdown data-table statistical analyzer (complete, closes Issue #28)
+- Added `src/data_checks.rs` computing exact descriptive stats and paired `OLS` regression (`slope`, `intercept`, `pearson_r`, `r_squared`) exposed via `homeworky check --csv <path> [--x <col> --y <col>] [--json]` with regular non-symlink and 4 MiB bounds (`tests/wave57_csv_data_table_analyzer.rs`).
+
+### Wave 58: Publication citation formatting (`APA 7`, `MLA 9`, `Chicago`, `IEEE`) & `BibTeX` / `CSL-JSON` export (complete, closes Issue #29)
+- Added `src/citations.rs` formatting `APA 7`, `MLA 9`, `Chicago`, and `IEEE` citations and exporting `references.bib` and `references.csl.json` alongside delivered outputs (`tests/wave58_citations_bibtex_csl.rs`).
+
+### Wave 59: Unified `v0.6.0` ablation suite, `85.53%` workspace coverage audit, and release readiness (complete)
+- Added `tests/wave59_v060_ablations.rs`, verified `85.53%` workspace line coverage via `cargo llvm-cov --workspace --locked`, updated [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) and docs/skills, and bumped to `0.6.0`.
+
 ## Future and optional waves
 
+- **Optional local embedding hybrid retrieval (Issue `#30`)**: RRF (`k = 60`) over BM25+ lexical scores and strictly loopback Ollama/LM Studio `/v1/embeddings` cosine similarity ahead of MMR selection, falling back deterministically to BM25+ + MMR offline.
+- **Opt-in sandboxed local code verifier & layout-preserving PDF/formula sidecar (Issue `#31`)**: no-network, scrubbed-env, timeout-bounded code verification on CS/quantitative drafts plus optional local Docling/Marker sidecar alongside `homeworky-docs` and `src/vision.rs`.
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.
 - **Self-hostable local web app (maybe later)**: an optional local-only browser UI over the exact same engine, job folder, and receipts (still zero telemetry and zero hosted service).
 - **Shared quota/route crate consolidation**: evaluate sharing route and quota accounting primitives with `devvy` once both schemas stabilize.

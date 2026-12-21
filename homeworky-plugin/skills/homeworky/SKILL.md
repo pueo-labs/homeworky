@@ -31,7 +31,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky run <job-id> --model <model> [--local-url http://127.0.0.1:11434] [--judge-model <other-family-model>]`
    - `homeworky resume <job-id> --model <model>`
 7. Verify and run optional post-delivery actions (never delay or gate the deliverable):
-   - `homeworky check <job-id>` (ALCE + sentence-scoped atomic `FActScore`/`VeriScore` citation support) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>` / `--value <num> --unit <u1> --expected <val> --expected-unit <u2> --allow-si-convert` / `--value <num> --convert-from <u1> --convert-to <u2>`
+   - `homeworky check <job-id>` (BM25+/MMR + ALCE + sentence-scoped atomic `FActScore`/`VeriScore` citation support) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>` / `--value <num> --unit <u1> --expected <val> --expected-unit <u2> --allow-si-convert` / `--value <num> --convert-from <u1> --convert-to <u2>` / `--csv <path> [--x <col> --y <col>]`
    - `homeworky research --job <job-id> --saved-web <path> [url] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>]` (optional dated web evidence)
    - `homeworky course remember <course-id> --job <job-id>`
    - `homeworky retune <job-id> --feedback "<one-line adjustment>"`

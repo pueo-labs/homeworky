@@ -26,6 +26,50 @@ use homeworky_routes::{
     weekly_metered_spend_cents,
 };
 
+fn parse_content_length(headers: &str) -> usize {
+    headers
+        .lines()
+        .find_map(|line| {
+            let (name, val) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("content-length")
+                .then(|| val.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0)
+}
+
+fn drain_http_request(stream: &mut std::net::TcpStream) {
+    let mut raw = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let mut header_end = None;
+    let mut content_len = 0usize;
+    while raw.len() < 65_536 {
+        let Ok(n) = stream.read(&mut chunk) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        let end = match header_end {
+            Some(end) => end,
+            None => match raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                Some(pos) => {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    content_len = parse_content_length(&String::from_utf8_lossy(&raw[..pos]));
+                    end
+                }
+                None => continue,
+            },
+        };
+        if raw.len() >= end.saturating_add(content_len) {
+            break;
+        }
+    }
+}
+
 struct LoopbackStub {
     url: String,
     stop: Arc<AtomicBool>,
@@ -46,13 +90,14 @@ impl LoopbackStub {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let mut buf = vec![0u8; 8192];
-                        let _ = stream.read(&mut buf);
+                        drain_http_request(&mut stream);
                         let resp = format!(
                             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                         let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
