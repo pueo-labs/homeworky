@@ -142,61 +142,69 @@ impl ModelPricing {
     }
 }
 
+/// Reference pricing tiers: `(prefixes, input_cents_per_1m, output_cents_per_1m)`.
+/// Ordered from more-specific to less-specific prefixes.
+const REFERENCE_PRICING_TIERS: &[(&[&str], u64, u64)] = &[
+    (&["gpt-6-luna"], 10, 50),
+    (&["gpt-6.1-terra", "gpt-6-terra"], 100, 500),
+    (&["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-sol"], 200, 1_000),
+    (
+        &["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-astra"],
+        800,
+        4_000,
+    ),
+    (&["gpt-4o-mini", "gpt-4.1-mini", "gpt-5-mini"], 25, 100),
+    (&["gpt-4o", "gpt-4.1", "gpt-5"], 250, 1_000),
+    (&["claude-haiku", "claude-3-5-haiku"], 100, 500),
+    (&["claude-sonnet", "claude-3-7-sonnet"], 300, 1_500),
+    (&["claude-opus"], 500, 2_500),
+    (&["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"], 30, 250),
+    (
+        &[
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-3-flash",
+        ],
+        75,
+        375,
+    ),
+    (&["gemini-2.5-flash", "gemini-2.0-flash"], 30, 120),
+    (&["gemini-2.5-pro"], 150, 1_000),
+    (
+        &[
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-4-",
+            "gemini-helium",
+        ],
+        400,
+        2_000,
+    ),
+    (&["grok-3-mini", "grok-4-fast"], 30, 100),
+    (&["grok-3", "grok-4"], 300, 1_500),
+];
+
 /// Returns conservative reference pricing for well-known metered models, or `None` when unknown
 /// (unknown pricing blocks the metered route until explicit [`ModelPricing`] is supplied).
+///
+/// Prefix checks are ordered from more-specific to less-specific so nested names (for example
+/// `gemini-3.5-flash-lite` before `gemini-3.5-flash`, or `grok-4-fast` before `grok-4`) resolve
+/// to the intended tier.
 #[must_use]
 pub fn known_reference_pricing(model: &str) -> Option<ModelPricing> {
     let lower = model.trim().to_ascii_lowercase();
     let short = lower.rsplit('/').next().unwrap_or(&lower);
-    if short.starts_with("gpt-4o-mini")
-        || short.starts_with("gpt-4.1-mini")
-        || short.starts_with("gpt-5-mini")
-    {
-        Some(ModelPricing {
-            input_cents_per_1m: 25,
-            output_cents_per_1m: 100,
-        })
-    } else if short.starts_with("gpt-4o")
-        || short.starts_with("gpt-4.1")
-        || short.starts_with("gpt-5")
-    {
-        Some(ModelPricing {
-            input_cents_per_1m: 250,
-            output_cents_per_1m: 1_000,
-        })
-    } else if short.starts_with("claude-haiku") || short.starts_with("claude-3-5-haiku") {
-        Some(ModelPricing {
-            input_cents_per_1m: 100,
-            output_cents_per_1m: 500,
-        })
-    } else if short.starts_with("claude-sonnet") || short.starts_with("claude-3-7-sonnet") {
-        Some(ModelPricing {
-            input_cents_per_1m: 300,
-            output_cents_per_1m: 1_500,
-        })
-    } else if short.starts_with("gemini-2.5-flash") || short.starts_with("gemini-2.0-flash") {
-        Some(ModelPricing {
-            input_cents_per_1m: 30,
-            output_cents_per_1m: 120,
-        })
-    } else if short.starts_with("gemini-2.5-pro") {
-        Some(ModelPricing {
-            input_cents_per_1m: 150,
-            output_cents_per_1m: 1_000,
-        })
-    } else if short.starts_with("grok-3-mini") || short.starts_with("grok-4-fast") {
-        Some(ModelPricing {
-            input_cents_per_1m: 30,
-            output_cents_per_1m: 100,
-        })
-    } else if short.starts_with("grok-3") || short.starts_with("grok-4") {
-        Some(ModelPricing {
-            input_cents_per_1m: 300,
-            output_cents_per_1m: 1_500,
-        })
-    } else {
-        None
+    for &(prefixes, input_cents_per_1m, output_cents_per_1m) in REFERENCE_PRICING_TIERS {
+        if prefixes.iter().any(|prefix| short.starts_with(prefix)) {
+            return Some(ModelPricing {
+                input_cents_per_1m,
+                output_cents_per_1m,
+            });
+        }
     }
+    None
 }
 
 /// Validates that `endpoint` uses `https://` for remote hosts (allowing plaintext `http://`
