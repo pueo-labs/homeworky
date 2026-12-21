@@ -54,6 +54,33 @@ impl QuestionKind {
             Self::NearTransfer => "near-transfer",
         }
     }
+
+    /// Calibrated 2PL IRT item difficulty and discrimination heuristic by question category.
+    #[must_use]
+    pub const fn irt_item(self) -> crate::stats::IrtItem {
+        match self {
+            Self::Recall => crate::stats::IrtItem {
+                difficulty: -0.8,
+                discrimination: 1.0,
+            },
+            Self::SpotTheSlip => crate::stats::IrtItem {
+                difficulty: -0.2,
+                discrimination: 1.15,
+            },
+            Self::Why => crate::stats::IrtItem {
+                difficulty: 0.3,
+                discrimination: 1.25,
+            },
+            Self::Apply => crate::stats::IrtItem {
+                difficulty: 0.8,
+                discrimination: 1.3,
+            },
+            Self::NearTransfer => crate::stats::IrtItem {
+                difficulty: 1.2,
+                discrimination: 1.4,
+            },
+        }
+    }
 }
 
 /// Exact reduced rational quantity (`numerator / denominator`, `denominator > 0`).
@@ -1473,6 +1500,35 @@ pub fn save_quiz_session(
     let path = layout.work_dir().join("quiz-session.json");
     write_atomic(&path, summary.to_json().to_pretty_string().as_bytes())?;
     Ok(path)
+}
+
+/// Estimates Bayesian EAP practice readiness across already-answered quiz indices.
+#[must_use]
+pub fn estimate_quiz_readiness(
+    questions: &[QuizQuestion],
+    answered: &[(usize, bool)],
+) -> crate::stats::IrtAbilityEstimate {
+    let pairs: Vec<(crate::stats::IrtItem, bool)> = answered
+        .iter()
+        .filter_map(|&(idx, ok)| questions.get(idx).map(|q| (q.kind.irt_item(), ok)))
+        .collect();
+    crate::stats::estimate_irt_eap(&pairs)
+}
+
+/// Selects the next unanswered quiz question index via Maximum Fisher Information CAT.
+#[must_use]
+pub fn select_next_adaptive_question_index(
+    questions: &[QuizQuestion],
+    answered: &[(usize, bool)],
+) -> Option<usize> {
+    let est = estimate_quiz_readiness(questions, answered);
+    let candidates: Vec<(usize, crate::stats::IrtItem)> = questions
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !answered.iter().any(|&(seen, _)| seen == *idx))
+        .map(|(idx, q)| (idx, q.kind.irt_item()))
+        .collect();
+    crate::stats::select_next_cat_item(est.theta, &candidates)
 }
 
 /// Helper formatting error details cleanly for quiz operations.

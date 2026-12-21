@@ -1118,6 +1118,206 @@ fn fold_latin_diacritics(text: &str) -> String {
         .collect()
 }
 
+/// Estimates syllable count for an English/Latin word token (heuristic for readability indices).
+#[must_use]
+pub fn estimate_syllables_en(word: &str) -> usize {
+    let letters: Vec<char> = word
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if letters.is_empty() {
+        return 0;
+    }
+    let is_vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+    let mut clusters = 0usize;
+    let mut prev_vowel = false;
+    for &ch in &letters {
+        let v = is_vowel(ch);
+        if v && !prev_vowel {
+            clusters += 1;
+        }
+        prev_vowel = v;
+    }
+    let len = letters.len();
+    let ends_silent_e = len > 2
+        && letters[len - 1] == 'e'
+        && !(letters[len - 2] == 'l' && len >= 3 && !is_vowel(letters[len - 3]));
+    if ends_silent_e && clusters > 1 {
+        clusters -= 1;
+    }
+    clusters.max(1)
+}
+
+/// Psycholinguistic readability and length-invariant lexical-diversity profile (`MATTR-50`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReadabilityMetrics {
+    /// Total word tokens analyzed.
+    pub words: usize,
+    /// Detected sentence count (`>= 1` when `words > 0`).
+    pub sentences: usize,
+    /// Mean sentence length in words.
+    pub mean_sentence_words: f64,
+    /// Mean alphanumeric character length per word.
+    pub mean_word_chars: f64,
+    /// Flesch-Kincaid Grade Level (`0.39 * ASL + 11.8 * ASW - 15.59`).
+    pub flesch_kincaid_grade: f64,
+    /// Automated Readability Index (`4.71 * CPW + 0.5 * ASL - 21.43`).
+    pub automated_readability_index: f64,
+    /// Length-invariant Moving-Average Type-Token Ratio (`window = 50` tokens).
+    pub mattr_50: f64,
+}
+
+/// Computes Flesch-Kincaid Grade Level, Automated Readability Index, and exact `MATTR-50`.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn compute_readability_metrics(text: &str) -> ReadabilityMetrics {
+    let mut words = Vec::new();
+    let mut total_chars = 0usize;
+    let mut total_syllables = 0usize;
+    let mut sentences = 0usize;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with("---")
+            || trimmed.starts_with('|')
+        {
+            continue;
+        }
+        let mut saw_line_word = false;
+        let mut ended_sentence = false;
+        for raw in trimmed.split_whitespace() {
+            let core = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            if core.is_empty() {
+                continue;
+            }
+            saw_line_word = true;
+            words.push(core.to_lowercase());
+            total_chars += core.chars().count();
+            total_syllables += estimate_syllables_en(core).max(1);
+            if raw
+                .trim_end_matches(['"', '\'', ')', ']'])
+                .ends_with(['.', '!', '?'])
+            {
+                sentences += 1;
+                ended_sentence = true;
+            } else {
+                ended_sentence = false;
+            }
+        }
+        if saw_line_word && !ended_sentence {
+            sentences += 1;
+        }
+    }
+
+    let word_count = words.len();
+    if word_count == 0 {
+        return ReadabilityMetrics {
+            words: 0,
+            sentences: 0,
+            mean_sentence_words: 0.0,
+            mean_word_chars: 0.0,
+            flesch_kincaid_grade: 0.0,
+            automated_readability_index: 0.0,
+            mattr_50: 0.0,
+        };
+    }
+
+    let sent_count = sentences.max(1);
+    let asl = word_count as f64 / sent_count as f64;
+    let asw = total_syllables as f64 / word_count as f64;
+    let cpw = total_chars as f64 / word_count as f64;
+    let fkgl = (0.39 * asl + 11.8 * asw - 15.59).max(0.0);
+    let ari = (4.71 * cpw + 0.5 * asl - 21.43).max(0.0);
+    let mattr_50 = compute_mattr_window(&words, 50);
+
+    ReadabilityMetrics {
+        words: word_count,
+        sentences: sent_count,
+        mean_sentence_words: asl,
+        mean_word_chars: cpw,
+        flesch_kincaid_grade: fkgl,
+        automated_readability_index: ari,
+        mattr_50,
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn compute_mattr_window(tokens: &[String], window: usize) -> f64 {
+    if tokens.is_empty() {
+        return 0.0;
+    }
+    let mut freq = std::collections::HashMap::<&str, usize>::new();
+    if tokens.len() <= window {
+        for tok in tokens {
+            *freq.entry(tok.as_str()).or_insert(0) += 1;
+        }
+        return freq.len() as f64 / tokens.len() as f64;
+    }
+
+    for tok in &tokens[..window] {
+        *freq.entry(tok.as_str()).or_insert(0) += 1;
+    }
+    let mut sum_ttr = freq.len() as f64 / window as f64;
+    let windows = tokens.len() - window + 1;
+    for idx in 1..windows {
+        let outgoing = tokens[idx - 1].as_str();
+        if let Some(count) = freq.get_mut(outgoing) {
+            if *count <= 1 {
+                freq.remove(outgoing);
+            } else {
+                *count -= 1;
+            }
+        }
+        let incoming = tokens[idx + window - 1].as_str();
+        *freq.entry(incoming).or_insert(0) += 1;
+        sum_ttr += freq.len() as f64 / window as f64;
+    }
+    sum_ttr / windows as f64
+}
+
+/// Produces an advisory readability/lexical calibration note for Latin-script drafts (`>= 40` words).
+///
+/// Calibration hints guide level plausibility checks only and are never treated as grades or detectors.
+#[must_use]
+pub fn assess_level_readability_calibration(text: &str, level: &EducationLevel) -> String {
+    let alpha_total = text.chars().filter(|c| c.is_alphabetic()).count();
+    let ascii_alpha = text.chars().filter(char::is_ascii_alphabetic).count();
+    if alpha_total == 0 || ascii_alpha.saturating_mul(2) < alpha_total {
+        return String::new();
+    }
+    let m = compute_readability_metrics(text);
+    if m.words < 40 {
+        return String::new();
+    }
+
+    let range = match level {
+        EducationLevel::Grade(0..=3) => Some((0.0, 6.0)),
+        EducationLevel::Grade(4..=8) => Some((3.5, 10.5)),
+        EducationLevel::Grade(_) => Some((7.5, 14.5)),
+        EducationLevel::Undergraduate => Some((10.0, 17.0)),
+        EducationLevel::Masters | EducationLevel::Phd => Some((11.5, 22.0)),
+        EducationLevel::Professional(_)
+        | EducationLevel::Custom(_)
+        | EducationLevel::Unspecified => None,
+    };
+    let status = range.map_or("neutral", |(lo, hi)| {
+        if m.flesch_kincaid_grade < lo {
+            "below target readability range"
+        } else if m.flesch_kincaid_grade > hi {
+            "above target readability range"
+        } else {
+            "within target readability range"
+        }
+    });
+    format!(
+        "Readability check (FKGL={:.1}, ARI={:.1}, MATTR-50={:.2}; {status} - calibration hint only, never a grade)",
+        m.flesch_kincaid_grade, m.automated_readability_index, m.mattr_50
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

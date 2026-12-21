@@ -1268,6 +1268,16 @@ fn build_deterministic_qa_report(
         && stock_phrasing_hits.is_empty()
         && header_fields_ok;
 
+    let cal_note =
+        crate::helpers::assess_level_readability_calibration(draft, profile.effective_level());
+    let base_note = critique_text.trim();
+    let level_plausibility_note = match (base_note.is_empty(), cal_note.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => base_note.to_owned(),
+        (true, false) => cal_note,
+        (false, false) => format!("{base_note} | {cal_note}"),
+    };
+
     QaReport {
         schema_version: 1,
         job_id: job_id.to_owned(),
@@ -1281,7 +1291,7 @@ fn build_deterministic_qa_report(
         stock_phrasing_hits,
         rubric_assessments,
         claims_to_verify,
-        level_plausibility_note: critique_text.trim().to_owned(),
+        level_plausibility_note,
         deterministic_ok,
     }
 }

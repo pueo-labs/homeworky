@@ -419,3 +419,139 @@ fn metric_delta(c1: usize, c2: usize, freqs: &[usize], is_ordinal: bool) -> f64 
     let d = (span as f64) - ends;
     d * d
 }
+
+/// Two-parameter logistic (2PL) IRT item descriptor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IrtItem {
+    /// Difficulty parameter `b` on the standard normal ability scale (`[-4, 4]`).
+    pub difficulty: f64,
+    /// Discrimination parameter `a > 0` controlling item-characteristic curve slope.
+    pub discrimination: f64,
+}
+
+/// Bayesian Expected A Posteriori (EAP) ability estimate and Fisher information summary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IrtAbilityEstimate {
+    /// Posterior mean latent mastery `theta` (diagnostic practice estimate, never a grade).
+    pub theta: f64,
+    /// Posterior standard deviation `SE(theta)`.
+    pub standard_error: f64,
+    /// Number of observed binary responses included.
+    pub items_answered: usize,
+    /// Total Fisher information evaluated at `theta`.
+    pub fisher_info: f64,
+}
+
+impl IrtAbilityEstimate {
+    /// Diagnostic practice-readiness tier (never shown or used as a predicted school grade).
+    #[must_use]
+    pub fn readiness_band(&self) -> &'static str {
+        if self.theta < -0.5 {
+            "foundational"
+        } else if self.theta < 0.75 {
+            "proficient"
+        } else {
+            "advanced"
+        }
+    }
+}
+
+/// Computes the 2PL Item Response Theory probability `P(X = 1 | theta, a, b)`.
+#[must_use]
+pub fn irt_2pl_prob(theta: f64, item: IrtItem) -> f64 {
+    let a = item.discrimination.max(0.05);
+    let logit = (a * (theta - item.difficulty)).clamp(-30.0, 30.0);
+    1.0 / (1.0 + (-logit).exp())
+}
+
+/// Computes the 2PL Fisher information `I(theta) = a^2 * P(theta) * (1 - P(theta))`.
+#[must_use]
+pub fn irt_2pl_fisher_info(theta: f64, item: IrtItem) -> f64 {
+    let a = item.discrimination.max(0.05);
+    let p = irt_2pl_prob(theta, item);
+    a * a * p * (1.0 - p)
+}
+
+/// Estimates latent practice readiness `theta` and posterior `SE(theta)` via Bayesian EAP
+/// over a 41-point uniform quadrature on `[-4.0, 4.0]` with an `N(0, 1)` prior.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn estimate_irt_eap(responses: &[(IrtItem, bool)]) -> IrtAbilityEstimate {
+    const GRID_N: usize = 41;
+    const STEP: f64 = 0.2;
+
+    if responses.is_empty() {
+        return IrtAbilityEstimate {
+            theta: 0.0,
+            standard_error: 1.0,
+            items_answered: 0,
+            fisher_info: 0.0,
+        };
+    }
+
+    let mut thetas = [0.0_f64; GRID_N];
+    let mut log_w = [0.0_f64; GRID_N];
+    let mut max_log = f64::NEG_INFINITY;
+
+    for k in 0..GRID_N {
+        let th = -4.0 + (k as f64) * STEP;
+        thetas[k] = th;
+        let mut lw = -0.5 * th * th;
+        for &(item, correct) in responses {
+            let p = irt_2pl_prob(th, item).clamp(1e-12, 1.0 - 1e-12);
+            lw += if correct { p.ln() } else { (1.0 - p).ln() };
+        }
+        log_w[k] = lw;
+        if lw > max_log {
+            max_log = lw;
+        }
+    }
+
+    let mut weights = [0.0_f64; GRID_N];
+    let mut w_sum = 0.0_f64;
+    for k in 0..GRID_N {
+        let w = (log_w[k] - max_log).exp();
+        weights[k] = w;
+        w_sum += w;
+    }
+    let inv = 1.0 / w_sum.max(f64::EPSILON);
+
+    let mut mean = 0.0_f64;
+    for k in 0..GRID_N {
+        weights[k] *= inv;
+        mean += weights[k] * thetas[k];
+    }
+    let mut var = 0.0_f64;
+    for k in 0..GRID_N {
+        let diff = thetas[k] - mean;
+        var += weights[k] * diff * diff;
+    }
+    let fisher_info = responses
+        .iter()
+        .map(|&(item, _)| irt_2pl_fisher_info(mean, item))
+        .sum();
+
+    IrtAbilityEstimate {
+        theta: mean,
+        standard_error: var.max(0.0).sqrt(),
+        items_answered: responses.len(),
+        fisher_info,
+    }
+}
+
+/// Selects the candidate index maximizing 2PL Fisher information at current `theta`
+/// (Maximum Fisher Information Computerized Adaptive Testing).
+#[must_use]
+pub fn select_next_cat_item(theta: f64, candidates: &[(usize, IrtItem)]) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for &(idx, item) in candidates {
+        let info = irt_2pl_fisher_info(theta, item);
+        let replace = best.is_none_or(|(best_idx, best_info)| {
+            info > best_info + 1e-12 || ((info - best_info).abs() <= 1e-12 && idx < best_idx)
+        });
+        if replace {
+            best = Some((idx, info));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
