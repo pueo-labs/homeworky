@@ -41,7 +41,8 @@ use crate::routes::{
 use crate::schema::{QuestionsFile, Requirements};
 use crate::sources::{
     AuthorizedTranscript, NemaloCli, ProvidedReading, ResearchRequest, SavedWebSource,
-    ingest_saved_web_source, read_source_records, refuse_video_scrape, run_research_stage,
+    SourceTemporalMeta, WebSourceRole, ingest_saved_web_source_with_meta, read_source_records,
+    read_web_lookup_status, refuse_video_scrape, run_research_stage,
 };
 use crate::student_workflow::{build_concept_notes_from_sources, build_student_workflow_plan};
 
@@ -1148,6 +1149,7 @@ struct ParsedResearchArgs {
     readings: Vec<ProvidedReading>,
     transcripts: Vec<AuthorizedTranscript>,
     saved_web: Vec<SavedWebSource>,
+    web_meta: SourceTemporalMeta,
     local_url: Option<String>,
     route_id: String,
     model: Option<String>,
@@ -1189,6 +1191,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let mut readings = Vec::new();
     let mut transcripts = Vec::new();
     let mut saved_web = Vec::new();
+    let mut web_meta = SourceTemporalMeta::default();
     let mut local_url: Option<String> = None;
     let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
@@ -1216,7 +1219,8 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
                 return Err((2, msg));
             }
             flag @ ("--job" | "--reading" | "--local-url" | "--route" | "--model"
-            | "--nemalo-root" | "--nemalo-query") => {
+            | "--nemalo-root" | "--nemalo-query" | "--event-date" | "--published-date"
+            | "--updated-date" | "--source-role") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err((2, format!("missing value for {flag}")));
                 };
@@ -1235,6 +1239,15 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
                     "--route" => route_id.clone_from(val),
                     "--model" => model = Some(val.clone()),
                     "--nemalo-root" => nemalo_root = Some(PathBuf::from(val)),
+                    "--event-date" => web_meta.event_date = Some(val.clone()),
+                    "--published-date" => web_meta.published_date = Some(val.clone()),
+                    "--updated-date" => web_meta.updated_date = Some(val.clone()),
+                    "--source-role" => {
+                        let Some(parsed_role) = WebSourceRole::parse(val) else {
+                            return Err((2, format!("unknown --source-role '{val}'")));
+                        };
+                        web_meta.source_role = Some(parsed_role);
+                    }
                     _ => nemalo_queries.push(val.clone()),
                 }
                 idx += 2;
@@ -1246,7 +1259,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let job_id = job_id.ok_or_else(|| {
         (
             2,
-            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]"
+            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]"
                 .into(),
         )
     })?;
@@ -1256,6 +1269,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
         readings,
         transcripts,
         saved_web,
+        web_meta,
         local_url,
         route_id,
         model,
@@ -1296,6 +1310,7 @@ fn parse_transcript_arg(
 fn ingest_cli_saved_web(
     layout: &crate::paths::JobLayout,
     saved_web: &[SavedWebSource],
+    web_meta: &SourceTemporalMeta,
 ) -> Result<usize, String> {
     if saved_web.is_empty() {
         return Ok(0);
@@ -1305,7 +1320,8 @@ fn ingest_cli_saved_web(
         if let Err(err) = read_bounded_text_file(&sw.path, MAX_TEXT_FILE_BYTES) {
             return Err(format_file_read_error("--saved-web", &sw.path, &err));
         }
-        ingest_saved_web_source(layout, sw, &mut existing).map_err(|e| e.to_string())?;
+        ingest_saved_web_source_with_meta(layout, sw, web_meta, &mut existing)
+            .map_err(|e| e.to_string())?;
     }
     Ok(saved_web.len())
 }
@@ -1411,7 +1427,7 @@ fn run_research_cmd<W: Write, E: Write>(
         .as_ref()
         .map(|n| n as &dyn crate::sources::NemaloBackend);
 
-    let saved_web_count = match ingest_cli_saved_web(&layout, &parsed.saved_web) {
+    let saved_web_count = match ingest_cli_saved_web(&layout, &parsed.saved_web, &parsed.web_meta) {
         Ok(n) => n,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -2271,6 +2287,7 @@ struct JobStatusView {
     stage_digests_present: bool,
     adaptive_decisions_count: usize,
     citation_support: Option<CitationSupportSummary>,
+    web_lookup_status: Option<String>,
     deliverable_path: Option<String>,
     study_guide_path: Option<String>,
     handoff_path: Option<String>,
@@ -2317,6 +2334,7 @@ impl JobStatusView {
                     .as_ref()
                     .map_or(JsonValue::Null, CitationSupportSummary::to_json),
             ),
+            ("web_lookup_status".into(), opt_str(&self.web_lookup_status)),
             ("deliverable_path".into(), opt_str(&self.deliverable_path)),
             ("study_guide_path".into(), opt_str(&self.study_guide_path)),
             ("handoff_path".into(), opt_str(&self.handoff_path)),
@@ -2356,6 +2374,7 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
     let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
     let citation_support = read_citation_support_summary(&layout);
+    let web_lookup_status = read_web_lookup_status(&layout).map(|w| w.summary_line());
     let deliverable_path = [
         layout.output_dir().join("deliverable.md"),
         layout.output_dir().join("filled-draft.md"),
@@ -2411,6 +2430,7 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         stage_digests_present,
         adaptive_decisions_count,
         citation_support,
+        web_lookup_status,
         deliverable_path,
         study_guide_path,
         handoff_path,
@@ -2458,6 +2478,9 @@ fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
     }
     if let Some(ref cs) = view.citation_support {
         let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());
+    }
+    if let Some(ref ws) = view.web_lookup_status {
+        let _ = writeln!(stdout, "web_lookup: {}", sanitize_terminal_text(ws));
     }
     if let Some(ref p) = view.deliverable_path {
         let _ = writeln!(stdout, "deliverable: {p}");

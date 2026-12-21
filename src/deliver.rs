@@ -1286,6 +1286,9 @@ fn write_handoff_coverage(
     if let Some(prov) = provenance {
         write_handoff_provenance_line(out, prov);
     }
+    if let Some(web_status) = crate::sources::read_web_lookup_status(layout) {
+        let _ = writeln!(out, "- Web evidence check: {}.", web_status.summary_line());
+    }
 }
 
 fn write_handoff_provenance_line(out: &mut String, prov: &DeliveryProvenance) {

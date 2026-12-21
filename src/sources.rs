@@ -10,6 +10,7 @@
 //! - Refusals from model routes are terminal end states recorded in `ledger.jsonl` with
 //!   no automatic reroute.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -560,6 +561,156 @@ pub fn ingest_saved_web_source(
     source: &SavedWebSource,
     existing: &mut Vec<SourceRecord>,
 ) -> Result<SourceRecord, SourceError> {
+    ingest_saved_web_source_with_meta(layout, source, &SourceTemporalMeta::default(), existing)
+}
+
+/// Authority role attached to a web source so corrections, issuers, independent reporting,
+/// and syndicated copies are distinguished during retrieval and ranking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebSourceRole {
+    /// Dated correction notice superseding an earlier claim or URL.
+    CorrectionNotice,
+    /// Official first-party issuer (vendor, agency, court, standards body).
+    FirstPartyIssuer,
+    /// Independent reporting or secondary analysis.
+    IndependentReporting,
+    /// Syndicated or mirrored copy of an already-issued story.
+    SyndicatedCopy,
+}
+
+impl WebSourceRole {
+    /// Canonical lowercase label stored in source headers and JSON snapshots.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CorrectionNotice => "correction_notice",
+            Self::FirstPartyIssuer => "first_party_issuer",
+            Self::IndependentReporting => "independent_reporting",
+            Self::SyndicatedCopy => "syndicated_copy",
+        }
+    }
+
+    /// Parses a [`WebSourceRole`] from a header or CLI string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "correction_notice" | "correction" => Some(Self::CorrectionNotice),
+            "first_party_issuer" | "first-party" | "issuer" => Some(Self::FirstPartyIssuer),
+            "independent_reporting" | "independent" | "reporting" => {
+                Some(Self::IndependentReporting)
+            }
+            "syndicated_copy" | "syndicated" | "wire" => Some(Self::SyndicatedCopy),
+            _ => None,
+        }
+    }
+
+    const fn priority_rank(self) -> u8 {
+        match self {
+            Self::CorrectionNotice => 0,
+            Self::FirstPartyIssuer => 1,
+            Self::IndependentReporting => 2,
+            Self::SyndicatedCopy => 3,
+        }
+    }
+}
+
+/// Separate date and provenance metadata carried on a web source so an announcement or
+/// republish timestamp never overwrites the underlying event or release date.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceTemporalMeta {
+    /// Authority role (`correction_notice`, `first_party_issuer`, etc.).
+    pub source_role: Option<WebSourceRole>,
+    /// Date when the underlying event or release actually occurred (`YYYY-MM-DD`).
+    pub event_date: Option<String>,
+    /// Date when this page or announcement was published (`YYYY-MM-DD`).
+    pub published_date: Option<String>,
+    /// Date when this page was later updated or republished (`YYYY-MM-DD`).
+    pub updated_date: Option<String>,
+    /// Shared canonical story ID used to collapse syndicated copies to one source.
+    pub canonical_story_id: Option<String>,
+    /// Earlier URL explicitly superseded by a correction notice.
+    pub supersedes_url: Option<String>,
+}
+
+/// Reads optional role and separate event/published/updated dates from a stored source file.
+#[must_use]
+pub fn read_source_temporal_meta(work_dir: &Path, rec: &SourceRecord) -> SourceTemporalMeta {
+    let mut meta = SourceTemporalMeta::default();
+    let path = work_dir.join(&rec.stored_path);
+    let Ok(raw) = fs::read_to_string(path) else {
+        return meta;
+    };
+    for line in raw.lines().take(16) {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("Source Role:") {
+            meta.source_role = WebSourceRole::parse(val);
+        } else if let Some(val) = trimmed.strip_prefix("Event Date:") {
+            let clean = val.trim();
+            if !clean.is_empty() && clean != "unspecified" {
+                meta.event_date = Some(clean.to_owned());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Published Date:") {
+            let clean = val.trim();
+            if !clean.is_empty() && clean != "unspecified" {
+                meta.published_date = Some(clean.to_owned());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Updated Date:") {
+            let clean = val.trim();
+            if !clean.is_empty() && clean != "unspecified" {
+                meta.updated_date = Some(clean.to_owned());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Canonical Story ID:") {
+            let clean = val.trim();
+            if !clean.is_empty() && clean != "none" {
+                meta.canonical_story_id = Some(clean.to_owned());
+            }
+        } else if let Some(val) = trimmed.strip_prefix("Supersedes URL:") {
+            let clean = val.trim();
+            if !clean.is_empty() && clean != "none" {
+                meta.supersedes_url = Some(clean.to_owned());
+            }
+        }
+    }
+    meta
+}
+
+fn format_temporal_header_lines(meta: &SourceTemporalMeta) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    if let Some(role) = meta.source_role {
+        let _ = writeln!(out, "Source Role: {}", role.as_str());
+    }
+    if let Some(ref d) = meta.event_date {
+        let _ = writeln!(out, "Event Date: {d}");
+    }
+    if let Some(ref d) = meta.published_date {
+        let _ = writeln!(out, "Published Date: {d}");
+    }
+    if let Some(ref d) = meta.updated_date {
+        let _ = writeln!(out, "Updated Date: {d}");
+    }
+    if let Some(ref id) = meta.canonical_story_id {
+        let _ = writeln!(out, "Canonical Story ID: {id}");
+    }
+    if let Some(ref url) = meta.supersedes_url {
+        let _ = writeln!(out, "Supersedes URL: {url}");
+    }
+    out
+}
+
+/// Ingests an offline saved web page into `work/<job-id>/research/` while preserving explicit
+/// source role and separate event/published/updated date metadata.
+///
+/// # Errors
+///
+/// Returns [`SourceError`] on unreadable files or write failure.
+pub fn ingest_saved_web_source_with_meta(
+    layout: &JobLayout,
+    source: &SavedWebSource,
+    meta: &SourceTemporalMeta,
+    existing: &mut Vec<SourceRecord>,
+) -> Result<SourceRecord, SourceError> {
     layout.create_work_tree()?;
     let content = read_bounded_text_file(&source.path, MAX_TEXT_FILE_BYTES)?;
     let seq = existing.len() + 1;
@@ -568,10 +719,12 @@ pub fn ingest_saved_web_source(
         format!("research/web-saved-{n:02}.md")
     });
     let full_path = layout.work_dir().join(&rel);
+    let meta_lines = format_temporal_header_lines(meta);
     let doc = format!(
-        "# Saved Web Source [{sid}]: {}\n\nOriginal URL: {}\n\n{}\n",
+        "# Saved Web Source [{sid}]: {}\n\nOriginal URL: {}\n{}\n{}\n",
         source.title,
         source.original_url.trim(),
+        meta_lines,
         content.trim()
     );
     write_atomic(&full_path, doc.as_bytes())?;
@@ -589,6 +742,838 @@ pub fn ingest_saved_web_source(
     append_source_record(&layout.sources_path(), &rec)?;
     existing.push(rec.clone());
     Ok(rec)
+}
+
+/// Classification of whether an assignment calls for fresh public web discovery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FreshnessNeed {
+    /// Static math, closed-book, historical, or supplied-readings workload; zero external lookup.
+    OfflineOnly {
+        /// Explanation of why web lookup is unnecessary.
+        reason: String,
+    },
+    /// Prompt mentions "latest"/"current"/"recent" without an unambiguous date window or scope.
+    ClarifyWindow {
+        /// One concise clarifying question to ask the user.
+        question: String,
+    },
+    /// Assignment explicitly calls for current sources, release changes, or an `as of` date.
+    Recommended {
+        /// Minimal public topic queries extracted from the assignment.
+        topic_queries: Vec<String>,
+        /// Target `YYYY-MM-DD` date if explicitly stated.
+        as_of_date: Option<String>,
+        /// Optional window start (`YYYY-MM-DD`).
+        window_start: Option<String>,
+        /// Optional window end (`YYYY-MM-DD`).
+        window_end: Option<String>,
+    },
+}
+
+/// Inspects requirements and prompt text to determine whether fresh public web lookup is needed.
+///
+/// Ordinary math, supplied-readings, and closed-book assignments stay [`FreshnessNeed::OfflineOnly`].
+#[must_use]
+pub fn detect_freshness_need(reqs: &Requirements, prompt_text: &str) -> FreshnessNeed {
+    let mut combined = format!("{} {} ", reqs.title, prompt_text);
+    for t in &reqs.tasks {
+        combined.push_str(&t.description);
+        combined.push(' ');
+    }
+    for r in &reqs.rubric {
+        combined.push_str(&r.name);
+        combined.push(' ');
+        combined.push_str(&r.description);
+        combined.push(' ');
+    }
+    let lower = combined.to_ascii_lowercase();
+
+    if lower.contains("closed-book")
+        || lower.contains("closed book")
+        || lower.contains("no external")
+        || lower.contains("using only the provided")
+        || lower.contains("using only the supplied")
+    {
+        return FreshnessNeed::OfflineOnly {
+            reason: "closed-book or provided-sources-only assignment".into(),
+        };
+    }
+
+    let freshness_cue = [
+        "current as of",
+        "as of ",
+        "latest ",
+        "what changed",
+        "this week",
+        "today's",
+        "what did they announce",
+        "what shipped",
+        "latest stable",
+        "current version",
+        "recent release",
+        "recent announcement",
+        "recent change",
+        "current events",
+        "correction",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue));
+
+    if !freshness_cue {
+        return FreshnessNeed::OfflineOnly {
+            reason: "static assignment without current-event or live-version rubric requirement"
+                .into(),
+        };
+    }
+
+    let dates = extract_iso_dates(&combined);
+    let has_date_anchor = !dates.is_empty()
+        || lower.contains("jan ")
+        || lower.contains("feb ")
+        || lower.contains("mar ")
+        || lower.contains("apr ")
+        || lower.contains("may ")
+        || lower.contains("jun ")
+        || lower.contains("jul ")
+        || lower.contains("aug ")
+        || lower.contains("sep ")
+        || lower.contains("oct ")
+        || lower.contains("nov ")
+        || lower.contains("dec ")
+        || lower.contains("this week");
+
+    if !has_date_anchor
+        && (lower.contains("latest") || lower.contains("recent") || lower.contains("current"))
+    {
+        return FreshnessNeed::ClarifyWindow {
+            question: "Which target date window and source scope (for example official release notes as of YYYY-MM-DD) should be checked?".into(),
+        };
+    }
+
+    let topic = compact_topic_query(&reqs.title, 120);
+    let (window_start, window_end, as_of_date) = if dates.len() >= 2 {
+        (
+            Some(dates[0].clone()),
+            Some(dates[1].clone()),
+            Some(dates[1].clone()),
+        )
+    } else if dates.len() == 1 {
+        (None, None, Some(dates[0].clone()))
+    } else {
+        (None, None, None)
+    };
+
+    FreshnessNeed::Recommended {
+        topic_queries: vec![topic],
+        as_of_date,
+        window_start,
+        window_end,
+    }
+}
+
+fn extract_iso_dates(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 10 <= bytes.len() {
+        let slice = &bytes[i..i + 10];
+        let is_iso = slice[0..4].iter().all(u8::is_ascii_digit)
+            && slice[4] == b'-'
+            && slice[5..7].iter().all(u8::is_ascii_digit)
+            && slice[7] == b'-'
+            && slice[8..10].iter().all(u8::is_ascii_digit);
+        if is_iso {
+            let s = &text[i..i + 10];
+            if !found.iter().any(|x| x == s) {
+                found.push(s.to_owned());
+            }
+            i += 10;
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+fn compact_topic_query(raw: &str, max_chars: usize) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    clean.chars().take(max_chars).collect()
+}
+
+/// Sanitizes a topic string for an approved public search adapter and blocks any query that
+/// leaks private learner profile data or assignment-private sentinels.
+///
+/// # Errors
+///
+/// Returns [`SourceError::WebFetchNotAuthorized`] if the query is empty or contains private text.
+pub fn build_minimal_public_web_query(
+    raw_topic: &str,
+    profile: Option<&ProfileBind>,
+    extra_private_sentinels: &[&str],
+) -> Result<String, SourceError> {
+    let compact = compact_topic_query(raw_topic, 120);
+    if compact.is_empty() {
+        return Err(SourceError::WebFetchNotAuthorized {
+            url: "web-search".into(),
+            reason: "public web lookup query must not be empty".into(),
+        });
+    }
+
+    let mut sentinels: Vec<String> = extra_private_sentinels
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.chars().count() >= 3)
+        .collect();
+    if let Some(p) = profile {
+        for field in [
+            Some(p.display_name.as_str()),
+            p.course.as_deref(),
+            p.about_me.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let clean = field.trim().to_ascii_lowercase();
+            if clean.chars().count() >= 3 {
+                sentinels.push(clean);
+            }
+        }
+        for note in &p.personal_notes {
+            let clean = note.trim().to_ascii_lowercase();
+            if clean.chars().count() >= 3 {
+                sentinels.push(clean);
+            }
+        }
+    }
+
+    let lower = compact.to_ascii_lowercase();
+    for s in sentinels {
+        if lower.contains(&s) {
+            return Err(SourceError::WebFetchNotAuthorized {
+                url: "web-search".into(),
+                reason:
+                    "blocked external search query containing private profile or assignment context"
+                        .into(),
+            });
+        }
+    }
+    Ok(compact)
+}
+
+/// Minimal public query sent to a [`WebSearchAdapter`] (never contains full assignments,
+/// private excerpts, or profile fields).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSearchQuery {
+    /// Minimal public topic terms (`<= 120` chars).
+    pub topic: String,
+    /// Optional target `YYYY-MM-DD` date window endpoint.
+    pub as_of_date: Option<String>,
+    /// Maximum results requested from the adapter.
+    pub max_results: usize,
+}
+
+/// One candidate document discovered by a [`WebSearchAdapter`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSearchCandidate {
+    /// Page title.
+    pub title: String,
+    /// Canonical or fetched page URL.
+    pub url: String,
+    /// Source authority role.
+    pub role: WebSourceRole,
+    /// Separate event/release date (`YYYY-MM-DD`), never overwritten by page updates.
+    pub event_date: Option<String>,
+    /// Date this page/announcement was published (`YYYY-MM-DD`).
+    pub published_date: Option<String>,
+    /// Date this page was later updated or republished (`YYYY-MM-DD`).
+    pub updated_date: Option<String>,
+    /// Optional shared story ID linking syndicated mirrors to one source.
+    pub canonical_story_id: Option<String>,
+    /// Optional earlier URL corrected or superseded by this notice.
+    pub supersedes_url: Option<String>,
+    /// Bounded UTF-8 text content of the page.
+    pub content: String,
+}
+
+/// Pluggable discovery boundary for optional fresh web lookup (for example via host harness
+/// or offline scripted fixtures; zero network calls unless explicitly enabled).
+pub trait WebSearchAdapter {
+    /// Runs a minimal public query and returns bounded discovery candidates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError`] when discovery is unavailable or fails.
+    fn search(&self, query: &WebSearchQuery) -> Result<Vec<WebSearchCandidate>, SourceError>;
+}
+
+/// Distinct, honest outcome recorded for optional web lookup on a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebLookupStatus {
+    /// Lookup did not run (disabled by policy or offline/static assignment).
+    NotSearched {
+        /// Explanation recorded in status and handoff.
+        reason: String,
+    },
+    /// Lookup was warranted and attempted, but no search adapter was available or reachable.
+    LookupUnavailable {
+        /// Concise unavailability reason.
+        reason: String,
+    },
+    /// Search ran, but returned no valid/allowlisted candidates supporting the query.
+    SearchedInsufficientSupport {
+        /// Minimal public queries sent.
+        queries: Vec<String>,
+        /// Number of raw candidates inspected.
+        checked_count: usize,
+        /// Concise diagnostic note.
+        note: String,
+    },
+    /// Search ran (or reused a frozen snapshot) and stored grounded web sources.
+    SearchedSupported {
+        /// Minimal public queries executed.
+        queries: Vec<String>,
+        /// Raw candidates returned before syndication deduplication.
+        raw_candidates: usize,
+        /// Source IDs ingested into `sources.jsonl` (`["S1", ...]`).
+        ingested_source_ids: Vec<String>,
+        /// Number of syndicated duplicates collapsed into canonical sources.
+        deduplicated_syndicated: usize,
+        /// Exact URLs checked and preserved.
+        checked_urls: Vec<String>,
+        /// SHA-256 digest of `research/web-snapshot.json`.
+        snapshot_digest: String,
+        /// `true` when this run reused a previously frozen snapshot with zero new network calls.
+        reused_snapshot: bool,
+    },
+}
+
+impl WebLookupStatus {
+    /// Canonical lowercase status tag.
+    #[must_use]
+    pub const fn status_tag(&self) -> &'static str {
+        match self {
+            Self::NotSearched { .. } => "not_searched",
+            Self::LookupUnavailable { .. } => "lookup_unavailable",
+            Self::SearchedInsufficientSupport { .. } => "searched_insufficient_support",
+            Self::SearchedSupported { .. } => "searched_supported",
+        }
+    }
+
+    /// Concise single-line human summary for `handoff.md` and `homeworky status`.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        match self {
+            Self::NotSearched { reason } => format!("not searched ({reason})"),
+            Self::LookupUnavailable { reason } => format!("lookup unavailable ({reason})"),
+            Self::SearchedInsufficientSupport {
+                checked_count,
+                note,
+                ..
+            } => format!("searched, insufficient support (checked {checked_count}: {note})"),
+            Self::SearchedSupported {
+                ingested_source_ids,
+                deduplicated_syndicated,
+                checked_urls,
+                reused_snapshot,
+                ..
+            } => {
+                let snap = if *reused_snapshot {
+                    "reused frozen snapshot"
+                } else {
+                    "fresh snapshot"
+                };
+                format!(
+                    "searched ({snap}; {} source(s) [{}], {} syndicated copy/copies collapsed; urls: {})",
+                    ingested_source_ids.len(),
+                    ingested_source_ids.join(", "),
+                    deduplicated_syndicated,
+                    checked_urls.join(", ")
+                )
+            }
+        }
+    }
+
+    /// Serializes to JSON for `research/web-lookup-status.json` and `receipt.json`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("schema_version".into(), JsonValue::u64(1)),
+            ("status".into(), JsonValue::string(self.status_tag())),
+            ("summary".into(), JsonValue::string(self.summary_line())),
+        ];
+        match self {
+            Self::NotSearched { reason } | Self::LookupUnavailable { reason } => {
+                fields.push(("reason".into(), JsonValue::string(reason)));
+            }
+            Self::SearchedInsufficientSupport {
+                queries,
+                checked_count,
+                note,
+            } => {
+                fields.push((
+                    "queries".into(),
+                    JsonValue::Array(queries.iter().map(JsonValue::string).collect()),
+                ));
+                fields.push((
+                    "checked_count".into(),
+                    JsonValue::u64(*checked_count as u64),
+                ));
+                fields.push(("note".into(), JsonValue::string(note)));
+            }
+            Self::SearchedSupported {
+                queries,
+                raw_candidates,
+                ingested_source_ids,
+                deduplicated_syndicated,
+                checked_urls,
+                snapshot_digest,
+                reused_snapshot,
+            } => {
+                fields.push((
+                    "queries".into(),
+                    JsonValue::Array(queries.iter().map(JsonValue::string).collect()),
+                ));
+                fields.push((
+                    "raw_candidates".into(),
+                    JsonValue::u64(*raw_candidates as u64),
+                ));
+                fields.push((
+                    "ingested_source_ids".into(),
+                    JsonValue::Array(ingested_source_ids.iter().map(JsonValue::string).collect()),
+                ));
+                fields.push((
+                    "deduplicated_syndicated".into(),
+                    JsonValue::u64(*deduplicated_syndicated as u64),
+                ));
+                fields.push((
+                    "checked_urls".into(),
+                    JsonValue::Array(checked_urls.iter().map(JsonValue::string).collect()),
+                ));
+                fields.push(("snapshot_digest".into(), JsonValue::string(snapshot_digest)));
+                fields.push(("reused_snapshot".into(), JsonValue::Bool(*reused_snapshot)));
+            }
+        }
+        JsonValue::Object(fields)
+    }
+
+    /// Parses a persisted `research/web-lookup-status.json`.
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        let str_list = |key: &str| -> Vec<String> {
+            val.get_array(key).map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+        };
+        match val.get_str("status")? {
+            "not_searched" => Some(Self::NotSearched {
+                reason: val.get_str("reason").unwrap_or("offline").to_owned(),
+            }),
+            "lookup_unavailable" => Some(Self::LookupUnavailable {
+                reason: val.get_str("reason").unwrap_or("unavailable").to_owned(),
+            }),
+            "searched_insufficient_support" => Some(Self::SearchedInsufficientSupport {
+                queries: str_list("queries"),
+                checked_count: usize::try_from(val.get_u64("checked_count").unwrap_or(0))
+                    .unwrap_or(0),
+                note: val.get_str("note").unwrap_or("").to_owned(),
+            }),
+            "searched_supported" => Some(Self::SearchedSupported {
+                queries: str_list("queries"),
+                raw_candidates: usize::try_from(val.get_u64("raw_candidates").unwrap_or(0))
+                    .unwrap_or(0),
+                ingested_source_ids: str_list("ingested_source_ids"),
+                deduplicated_syndicated: usize::try_from(
+                    val.get_u64("deduplicated_syndicated").unwrap_or(0),
+                )
+                .unwrap_or(0),
+                checked_urls: str_list("checked_urls"),
+                snapshot_digest: val.get_str("snapshot_digest").unwrap_or("").to_owned(),
+                reused_snapshot: val.get_bool("reused_snapshot").unwrap_or(false),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Reads `work/<job-id>/research/web-lookup-status.json` if recorded.
+#[must_use]
+pub fn read_web_lookup_status(layout: &JobLayout) -> Option<WebLookupStatus> {
+    let raw = fs::read_to_string(layout.research_dir().join("web-lookup-status.json")).ok()?;
+    let val = json::parse(&raw).ok()?;
+    WebLookupStatus::from_json(&val)
+}
+
+/// Collapses syndicated copies sharing `canonical_story_id` or identical content fingerprint into
+/// one canonical source and ranks correction notices and first-party issuers ahead of copies.
+///
+/// Returns `(ranked_unique_candidates, collapsed_syndicated_count)`.
+#[must_use]
+pub fn deduplicate_and_rank_web_candidates(
+    candidates: &[WebSearchCandidate],
+) -> (Vec<WebSearchCandidate>, usize) {
+    let mut best_by_key: HashMap<String, WebSearchCandidate> = HashMap::new();
+    let mut collapsed = 0usize;
+
+    for cand in candidates {
+        let key = cand
+            .canonical_story_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || {
+                    let norm: String = cand
+                        .content
+                        .split_whitespace()
+                        .map(str::to_ascii_lowercase)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("body:{}", crate::passages::sha256_hex(norm.as_bytes()))
+                },
+                |id| format!("story:{}", id.trim().to_ascii_lowercase()),
+            );
+
+        if let Some(existing) = best_by_key.get_mut(&key) {
+            collapsed += 1;
+            let cand_better = cand.role.priority_rank() < existing.role.priority_rank()
+                || (cand.role.priority_rank() == existing.role.priority_rank()
+                    && cand.published_date > existing.published_date);
+            if cand_better {
+                *existing = cand.clone();
+            }
+        } else {
+            best_by_key.insert(key, cand.clone());
+        }
+    }
+
+    let mut ranked: Vec<WebSearchCandidate> = best_by_key.into_values().collect();
+    ranked.sort_by(|a, b| {
+        a.role
+            .priority_rank()
+            .cmp(&b.role.priority_rank())
+            .then_with(|| b.published_date.cmp(&a.published_date))
+            .then_with(|| b.event_date.cmp(&a.event_date))
+            .then_with(|| a.url.cmp(&b.url))
+    });
+    (ranked, collapsed)
+}
+
+fn write_web_lookup_status(
+    layout: &JobLayout,
+    status: &WebLookupStatus,
+) -> Result<(), SourceError> {
+    fs::create_dir_all(layout.research_dir())?;
+    write_atomic(
+        &layout.research_dir().join("web-lookup-status.json"),
+        status.to_json().to_pretty_string().as_bytes(),
+    )?;
+    Ok(())
+}
+
+/// Runs optional, permission-gated fresh public web lookup for an assignment:
+/// - Makes **0** external calls when `policy.enabled == false` or when the assignment is static/offline.
+/// - Reuses a frozen `research/web-snapshot.json` on revisions with **0** calls unless `refresh_web == true`.
+/// - Enforces minimal public queries (never leaking profile/private assignment text), host
+///   allowlists, video-scrape refusal, and syndication deduplication.
+/// - Records `NotSearched`, `LookupUnavailable`, `SearchedInsufficientSupport`, or `SearchedSupported`
+///   honestly in `research/web-lookup-status.json`.
+///
+/// # Errors
+///
+/// Returns [`SourceError::WebFetchNotAuthorized`] if a query attempts to leak private context,
+/// or [`SourceError::Io`] on filesystem failure.
+#[allow(clippy::too_many_arguments)]
+pub fn run_optional_fresh_web_lookup(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    prompt_text: &str,
+    profile: Option<&ProfileBind>,
+    policy: &WebFetchPolicy,
+    adapter: Option<&dyn WebSearchAdapter>,
+    explicit_queries: &[String],
+    private_sentinels: &[&str],
+    refresh_web: bool,
+    existing: &mut Vec<SourceRecord>,
+) -> Result<WebLookupStatus, SourceError> {
+    layout.create_work_tree()?;
+
+    if !policy.enabled {
+        let status = WebLookupStatus::NotSearched {
+            reason: "web lookup permission disabled for this job".into(),
+        };
+        write_web_lookup_status(layout, &status)?;
+        return Ok(status);
+    }
+
+    let (queries, as_of_date) = resolve_web_queries(reqs, prompt_text, explicit_queries);
+    if queries.is_empty() {
+        let status = WebLookupStatus::NotSearched {
+            reason: "static or closed-book assignment requires no external lookup".into(),
+        };
+        write_web_lookup_status(layout, &status)?;
+        return Ok(status);
+    }
+
+    let snapshot_path = layout.research_dir().join("web-snapshot.json");
+    if !refresh_web && let Some(reused) = try_reuse_frozen_web_snapshot(&snapshot_path) {
+        write_web_lookup_status(layout, &reused)?;
+        return Ok(reused);
+    }
+
+    let mut clean_queries = Vec::with_capacity(queries.len());
+    for raw_q in &queries {
+        clean_queries.push(build_minimal_public_web_query(
+            raw_q,
+            profile,
+            private_sentinels,
+        )?);
+    }
+
+    let Some(searcher) = adapter else {
+        let status = WebLookupStatus::LookupUnavailable {
+            reason: "no external web search adapter available".into(),
+        };
+        write_web_lookup_status(layout, &status)?;
+        return Ok(status);
+    };
+
+    let mut raw_candidates = Vec::new();
+    for topic in &clean_queries {
+        let q = WebSearchQuery {
+            topic: topic.clone(),
+            as_of_date: as_of_date.clone(),
+            max_results: 8,
+        };
+        match searcher.search(&q) {
+            Ok(mut hits) => raw_candidates.append(&mut hits),
+            Err(err) => {
+                let status = WebLookupStatus::LookupUnavailable {
+                    reason: err.to_string(),
+                };
+                write_web_lookup_status(layout, &status)?;
+                return Ok(status);
+            }
+        }
+    }
+
+    let raw_count = raw_candidates.len();
+    let allowed_candidates = filter_allowed_web_candidates(raw_candidates, policy)?;
+    let (deduped, collapsed) = deduplicate_and_rank_web_candidates(&allowed_candidates);
+
+    if deduped.is_empty() {
+        let status = WebLookupStatus::SearchedInsufficientSupport {
+            queries: clean_queries,
+            checked_count: raw_count,
+            note: "no allowlisted non-empty candidates matched the public query".into(),
+        };
+        write_web_lookup_status(layout, &status)?;
+        return Ok(status);
+    }
+
+    persist_web_lookup_results(
+        layout,
+        &clean_queries,
+        raw_count,
+        collapsed,
+        &deduped,
+        &snapshot_path,
+        existing,
+    )
+}
+
+fn resolve_web_queries(
+    reqs: &Requirements,
+    prompt_text: &str,
+    explicit_queries: &[String],
+) -> (Vec<String>, Option<String>) {
+    if !explicit_queries.is_empty() {
+        let dates = extract_iso_dates(prompt_text);
+        return (explicit_queries.to_vec(), dates.last().cloned());
+    }
+    match detect_freshness_need(reqs, prompt_text) {
+        FreshnessNeed::OfflineOnly { .. } | FreshnessNeed::ClarifyWindow { .. } => {
+            (Vec::new(), None)
+        }
+        FreshnessNeed::Recommended {
+            topic_queries,
+            as_of_date,
+            ..
+        } => (topic_queries, as_of_date),
+    }
+}
+
+fn try_reuse_frozen_web_snapshot(snapshot_path: &Path) -> Option<WebLookupStatus> {
+    let raw = fs::read_to_string(snapshot_path).ok()?;
+    let val = json::parse(&raw).ok()?;
+    let queries = val
+        .get_array("queries")?
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .map(str::to_owned)
+        .collect();
+    let ingested_source_ids = val
+        .get_array("ingested_source_ids")?
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .map(str::to_owned)
+        .collect();
+    let checked_urls = val
+        .get_array("checked_urls")?
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .map(str::to_owned)
+        .collect();
+    let raw_candidates = usize::try_from(val.get_u64("raw_candidates").unwrap_or(0)).unwrap_or(0);
+    let deduplicated_syndicated =
+        usize::try_from(val.get_u64("deduplicated_syndicated").unwrap_or(0)).unwrap_or(0);
+    let snapshot_digest = format!("sha256:{}", crate::passages::sha256_hex(raw.as_bytes()));
+    Some(WebLookupStatus::SearchedSupported {
+        queries,
+        raw_candidates,
+        ingested_source_ids,
+        deduplicated_syndicated,
+        checked_urls,
+        snapshot_digest,
+        reused_snapshot: true,
+    })
+}
+
+fn filter_allowed_web_candidates(
+    candidates: Vec<WebSearchCandidate>,
+    policy: &WebFetchPolicy,
+) -> Result<Vec<WebSearchCandidate>, SourceError> {
+    let mut kept = Vec::new();
+    for cand in candidates {
+        let lower_url = cand.url.to_ascii_lowercase();
+        if lower_url.contains("youtube.com")
+            || lower_url.contains("youtu.be")
+            || lower_url.contains("khanacademy.org")
+        {
+            refuse_video_scrape(&cand.url)?;
+        }
+        let Some(host) = extract_url_host(&cand.url) else {
+            continue;
+        };
+        let host_ok = policy
+            .allowed_hosts
+            .iter()
+            .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(&host));
+        if !host_ok || cand.content.trim().is_empty() || cand.content.len() > policy.max_bytes {
+            continue;
+        }
+        kept.push(cand);
+    }
+    Ok(kept)
+}
+
+fn persist_web_lookup_results(
+    layout: &JobLayout,
+    queries: &[String],
+    raw_candidates: usize,
+    deduplicated_syndicated: usize,
+    deduped: &[WebSearchCandidate],
+    snapshot_path: &Path,
+    existing: &mut Vec<SourceRecord>,
+) -> Result<WebLookupStatus, SourceError> {
+    let mut ingested_source_ids = Vec::with_capacity(deduped.len());
+    let mut checked_urls = Vec::with_capacity(deduped.len());
+    let mut seen_urls: HashSet<String> =
+        existing.iter().map(|s| s.url_or_citation.clone()).collect();
+
+    for cand in deduped {
+        let url_clean = cand.url.trim().to_owned();
+        if !seen_urls.insert(url_clean.clone()) {
+            continue;
+        }
+        let seq = existing.len() + 1;
+        let sid = format!("S{seq}");
+        let rel = next_unused_rel_path(layout.work_dir(), |n| {
+            format!("research/web-lookup-{n:02}.md")
+        });
+        let full_path = layout.work_dir().join(&rel);
+        let meta = SourceTemporalMeta {
+            source_role: Some(cand.role),
+            event_date: cand.event_date.clone(),
+            published_date: cand.published_date.clone(),
+            updated_date: cand.updated_date.clone(),
+            canonical_story_id: cand.canonical_story_id.clone(),
+            supersedes_url: cand.supersedes_url.clone(),
+        };
+        let meta_lines = format_temporal_header_lines(&meta);
+        let doc = format!(
+            "# Authorized Web Evidence [{sid}]: {}\n\nOriginal URL: {url_clean}\n{}\n{}\n",
+            cand.title,
+            meta_lines,
+            cand.content.trim()
+        );
+        write_atomic(&full_path, doc.as_bytes())?;
+
+        let host = extract_url_host(&url_clean).unwrap_or_else(|| "web".into());
+        let rec = SourceRecord {
+            id: sid.clone(),
+            kind: SourceKind::AuthorizedWebFetch,
+            title: cand.title.clone(),
+            url_or_citation: url_clean.clone(),
+            retrieved_at_epoch_secs: now_epoch_secs(),
+            route: format!("authorized-web:{host}"),
+            excerpt: first_excerpt(&cand.content, 200),
+            stored_path: rel,
+        };
+        append_source_record(&layout.sources_path(), &rec)?;
+        existing.push(rec);
+        ingested_source_ids.push(sid);
+        checked_urls.push(url_clean);
+    }
+
+    let snapshot_doc = JsonValue::Object(vec![
+        ("schema_version".into(), JsonValue::u64(1)),
+        (
+            "queries".into(),
+            JsonValue::Array(queries.iter().map(JsonValue::string).collect()),
+        ),
+        (
+            "raw_candidates".into(),
+            JsonValue::u64(raw_candidates as u64),
+        ),
+        (
+            "deduplicated_syndicated".into(),
+            JsonValue::u64(deduplicated_syndicated as u64),
+        ),
+        (
+            "ingested_source_ids".into(),
+            JsonValue::Array(ingested_source_ids.iter().map(JsonValue::string).collect()),
+        ),
+        (
+            "checked_urls".into(),
+            JsonValue::Array(checked_urls.iter().map(JsonValue::string).collect()),
+        ),
+    ]);
+    let snap_bytes = snapshot_doc.to_pretty_string();
+    write_atomic(snapshot_path, snap_bytes.as_bytes())?;
+    let snapshot_digest = format!(
+        "sha256:{}",
+        crate::passages::sha256_hex(snap_bytes.as_bytes())
+    );
+
+    let status = WebLookupStatus::SearchedSupported {
+        queries: queries.to_vec(),
+        raw_candidates,
+        ingested_source_ids,
+        deduplicated_syndicated,
+        checked_urls,
+        snapshot_digest,
+        reused_snapshot: false,
+    };
+    write_web_lookup_status(layout, &status)?;
+    Ok(status)
 }
 
 /// Performs an explicitly authorized, host-scoped narrow web evidence fetch and stores the
@@ -906,7 +1891,7 @@ fn prepare_research_source_context(
         &layout.research_dir().join("retrieved-passages.json"),
         log_json.to_pretty_string().as_bytes(),
     );
-    crate::passages::format_passage_context(&retrieved)
+    crate::passages::format_passage_context_with_work_dir(Some(layout.work_dir()), &retrieved)
 }
 
 fn run_fanout_research(

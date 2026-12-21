@@ -713,7 +713,10 @@ fn build_single_section(
     let source_ctx = if delivered_passages.is_empty() {
         fallback_source_ctx.to_owned()
     } else {
-        crate::passages::format_passage_context(&delivered_passages)
+        crate::passages::format_passage_context_with_work_dir(
+            Some(layout.work_dir()),
+            &delivered_passages,
+        )
     };
     let candidates = fan_out_section_candidates(
         layout,

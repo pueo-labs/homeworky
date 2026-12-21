@@ -343,7 +343,7 @@ pub fn split_document_passages(raw_text: &str, max_passage_chars: usize) -> Vec<
 }
 
 fn is_wrapper_metadata_line(trimmed: &str, byte_offset: usize) -> bool {
-    if byte_offset > 360 {
+    if byte_offset > 560 {
         return false;
     }
     trimmed.starts_with("# Reading [S")
@@ -354,6 +354,12 @@ fn is_wrapper_metadata_line(trimmed: &str, byte_offset: usize) -> bool {
         || trimmed.starts_with("# Research Notes [S")
         || trimmed.starts_with("Source file:")
         || trimmed.starts_with("Original URL:")
+        || trimmed.starts_with("Source Role:")
+        || trimmed.starts_with("Event Date:")
+        || trimmed.starts_with("Published Date:")
+        || trimmed.starts_with("Updated Date:")
+        || trimmed.starts_with("Canonical Story ID:")
+        || trimmed.starts_with("Supersedes URL:")
         || trimmed.starts_with("Asset:")
         || trimmed.starts_with("Lesson link:")
         || trimmed.starts_with("Profile pitch:")
@@ -657,9 +663,20 @@ fn clip_passage_if_needed(mut p: PassageRef, remaining_budget: usize) -> Passage
 }
 
 /// Renders retrieved passages for inclusion in Stage 2 research or Stage 4 section drafting
+/// Renders retrieved passages for inclusion in Stage 2 research or Stage 4 section drafting
 /// prompts, preserving source ID, kind, locator, artifact version, and exact passage text.
 #[must_use]
 pub fn format_passage_context(passages: &[PassageRef]) -> String {
+    format_passage_context_with_work_dir(None, passages)
+}
+
+/// Renders retrieved passages while including separate `role`, `event_date`, `published_date`,
+/// and `updated_date` metadata read from stored source files under `work_dir` when present.
+#[must_use]
+pub fn format_passage_context_with_work_dir(
+    work_dir: Option<&Path>,
+    passages: &[PassageRef],
+) -> String {
     use std::fmt::Write as _;
 
     if passages.is_empty() {
@@ -672,9 +689,35 @@ pub fn format_passage_context(passages: &[PassageRef]) -> String {
         } else {
             "model-note; cite primary sources first"
         };
+        let mut date_notes = String::new();
+        if let Some(wd) = work_dir {
+            let rec = SourceRecord {
+                id: p.source_id.clone(),
+                kind: p.kind,
+                title: p.title.clone(),
+                url_or_citation: p.url_or_citation.clone(),
+                retrieved_at_epoch_secs: 0,
+                route: String::new(),
+                excerpt: String::new(),
+                stored_path: p.stored_path.clone(),
+            };
+            let meta = crate::sources::read_source_temporal_meta(wd, &rec);
+            if let Some(role) = meta.source_role {
+                let _ = write!(date_notes, ", role={}", role.as_str());
+            }
+            if let Some(ref d) = meta.event_date {
+                let _ = write!(date_notes, ", event_date={d}");
+            }
+            if let Some(ref d) = meta.published_date {
+                let _ = write!(date_notes, ", published_date={d}");
+            }
+            if let Some(ref d) = meta.updated_date {
+                let _ = write!(date_notes, ", updated_date={d}");
+            }
+        }
         let _ = writeln!(
             out,
-            "- [{}] {} ({}, {}, {}, version {}, {}): {}",
+            "- [{}] {} ({}, {}, {}{date_notes}, version {}, {}): {}",
             p.source_id,
             p.title,
             p.kind.as_str(),
@@ -686,6 +729,268 @@ pub fn format_passage_context(passages: &[PassageRef]) -> String {
         );
     }
     out
+}
+
+/// Specific temporal question intent evaluated by [`audit_temporal_source_grounding`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemporalQuestionKind {
+    /// "What did they announce?" (requires citing a page whose `published_date` falls in the window).
+    WhatWasAnnounced,
+    /// "What shipped?" (requires `event_date` evidence, never confusing republishing with shipping).
+    WhatShipped,
+    /// "What is the latest stable version as of <date>?" (requires latest `event_date <= as_of_date`).
+    LatestStableAsOf,
+    /// "What is current as of <date>?" (requires citing newer applicable `CorrectionNotice` when present).
+    CurrentWithCorrections,
+}
+
+/// Outcome of verifying whether a temporal answer cites sources whose relevant date fields
+/// support the question (rather than just picking the page with the newest timestamp).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemporalAuditResult {
+    /// `true` when the cited sources have date fields supporting the exact temporal question.
+    pub passed: bool,
+    /// Explanation of why grounding passed or failed.
+    pub reason: String,
+    /// Source IDs cited in the audited answer.
+    pub cited_ids: Vec<String>,
+}
+
+/// Verifies that `answer` cites `[S<n>]` sources whose role and separate `event_date`,
+/// `published_date`, or `updated_date` actually support `kind` inside the target window.
+#[must_use]
+pub fn audit_temporal_source_grounding(
+    work_dir: &Path,
+    kind: TemporalQuestionKind,
+    answer: &str,
+    sources: &[SourceRecord],
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    as_of_date: Option<&str>,
+) -> TemporalAuditResult {
+    let cited_ids = extract_cited_source_ids(answer);
+    if cited_ids.is_empty() {
+        return TemporalAuditResult {
+            passed: false,
+            reason: "answer cites no [S<n>] source evidence".into(),
+            cited_ids,
+        };
+    }
+
+    let metas: Vec<(&SourceRecord, crate::sources::SourceTemporalMeta)> = sources
+        .iter()
+        .map(|s| (s, crate::sources::read_source_temporal_meta(work_dir, s)))
+        .collect();
+    let cited_metas: Vec<(&SourceRecord, &crate::sources::SourceTemporalMeta)> = metas
+        .iter()
+        .filter(|(s, _)| cited_ids.contains(&s.id))
+        .map(|(s, m)| (*s, m))
+        .collect();
+    if cited_metas.is_empty() {
+        return TemporalAuditResult {
+            passed: false,
+            reason: "cited source IDs were not found in sources.jsonl".into(),
+            cited_ids,
+        };
+    }
+
+    match kind {
+        TemporalQuestionKind::WhatWasAnnounced => {
+            audit_what_was_announced(&cited_metas, cited_ids, window_start, window_end)
+        }
+        TemporalQuestionKind::WhatShipped => audit_what_shipped(
+            answer,
+            &metas,
+            &cited_metas,
+            cited_ids,
+            window_start,
+            window_end,
+        ),
+        TemporalQuestionKind::LatestStableAsOf => {
+            audit_latest_stable(&metas, &cited_metas, cited_ids, as_of_date)
+        }
+        TemporalQuestionKind::CurrentWithCorrections => {
+            audit_current_with_corrections(&metas, &cited_metas, cited_ids, as_of_date)
+        }
+    }
+}
+
+fn date_in_window(date: &str, start: Option<&str>, end: Option<&str>) -> bool {
+    let ge_start = start.is_none_or(|s| date >= s);
+    let le_end = end.is_none_or(|e| date <= e);
+    ge_start && le_end
+}
+
+fn audit_what_was_announced(
+    cited: &[(&SourceRecord, &crate::sources::SourceTemporalMeta)],
+    cited_ids: Vec<String>,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+) -> TemporalAuditResult {
+    let ok = cited.iter().any(|(_, m)| {
+        m.published_date
+            .as_deref()
+            .is_some_and(|d| date_in_window(d, window_start, window_end))
+    });
+    if ok {
+        TemporalAuditResult {
+            passed: true,
+            reason: "cited announcement published inside target window".into(),
+            cited_ids,
+        }
+    } else {
+        TemporalAuditResult {
+            passed: false,
+            reason: "cited source lacks a published_date inside the requested announcement window"
+                .into(),
+            cited_ids,
+        }
+    }
+}
+
+fn audit_what_shipped(
+    answer: &str,
+    all_sources: &[(&SourceRecord, crate::sources::SourceTemporalMeta)],
+    cited: &[(&SourceRecord, &crate::sources::SourceTemporalMeta)],
+    cited_ids: Vec<String>,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+) -> TemporalAuditResult {
+    let shipped_in_window: Vec<&str> = all_sources
+        .iter()
+        .filter(|(_, m)| {
+            m.event_date
+                .as_deref()
+                .is_some_and(|d| date_in_window(d, window_start, window_end))
+        })
+        .map(|(s, _)| s.id.as_str())
+        .collect();
+
+    if shipped_in_window.is_empty() {
+        let lower = answer.to_ascii_lowercase();
+        let denies_new_ship = [
+            "no newly shipped",
+            "no new release",
+            "no new version shipped",
+            "did not ship",
+            "none shipped",
+            "nothing shipped",
+            "not ship",
+        ]
+        .iter()
+        .any(|cue| lower.contains(cue));
+        let cites_event_date = cited.iter().any(|(_, m)| m.event_date.is_some());
+        if denies_new_ship && cites_event_date {
+            return TemporalAuditResult {
+                passed: true,
+                reason: "correctly notes no new release shipped inside window and cites prior release event_date(s)".into(),
+                cited_ids,
+            };
+        }
+        return TemporalAuditResult {
+            passed: false,
+            reason: "no source supports a shipment inside this window; answer must not treat an announcement as a new release".into(),
+            cited_ids,
+        };
+    }
+
+    let ok = cited
+        .iter()
+        .any(|(s, _)| shipped_in_window.contains(&s.id.as_str()));
+    TemporalAuditResult {
+        passed: ok,
+        reason: if ok {
+            "cited release with event_date inside window".into()
+        } else {
+            "answer did not cite the release whose event_date fell inside window".into()
+        },
+        cited_ids,
+    }
+}
+
+fn audit_latest_stable(
+    all_sources: &[(&SourceRecord, crate::sources::SourceTemporalMeta)],
+    cited: &[(&SourceRecord, &crate::sources::SourceTemporalMeta)],
+    cited_ids: Vec<String>,
+    as_of_date: Option<&str>,
+) -> TemporalAuditResult {
+    let latest_event = all_sources
+        .iter()
+        .filter(|(_, m)| {
+            m.source_role != Some(crate::sources::WebSourceRole::SyndicatedCopy)
+                && m.event_date
+                    .as_deref()
+                    .is_some_and(|d| as_of_date.is_none_or(|cap| d <= cap))
+        })
+        .filter_map(|(_, m)| m.event_date.as_deref())
+        .max();
+
+    let Some(target_event) = latest_event else {
+        return TemporalAuditResult {
+            passed: false,
+            reason: "no dated release event_date available up to as_of_date".into(),
+            cited_ids,
+        };
+    };
+
+    let cited_latest = cited
+        .iter()
+        .any(|(_, m)| m.event_date.as_deref() == Some(target_event));
+    if cited_latest {
+        TemporalAuditResult {
+            passed: true,
+            reason: format!("cited source matches latest release event_date {target_event}"),
+            cited_ids,
+        }
+    } else {
+        TemporalAuditResult {
+            passed: false,
+            reason: format!(
+                "cited source does not match latest release event_date {target_event}; newer announcement pages do not supersede a later release"
+            ),
+            cited_ids,
+        }
+    }
+}
+
+fn audit_current_with_corrections(
+    all_sources: &[(&SourceRecord, crate::sources::SourceTemporalMeta)],
+    cited: &[(&SourceRecord, &crate::sources::SourceTemporalMeta)],
+    cited_ids: Vec<String>,
+    as_of_date: Option<&str>,
+) -> TemporalAuditResult {
+    let applicable_corrections: Vec<&str> = all_sources
+        .iter()
+        .filter(|(_, m)| {
+            m.source_role == Some(crate::sources::WebSourceRole::CorrectionNotice)
+                && m.published_date
+                    .as_deref()
+                    .or(m.event_date.as_deref())
+                    .is_none_or(|d| as_of_date.is_none_or(|cap| d <= cap))
+        })
+        .map(|(s, _)| s.id.as_str())
+        .collect();
+
+    if applicable_corrections.is_empty() {
+        return TemporalAuditResult {
+            passed: true,
+            reason: "no newer applicable correction notice found".into(),
+            cited_ids,
+        };
+    }
+
+    let ok = cited
+        .iter()
+        .any(|(s, _)| applicable_corrections.contains(&s.id.as_str()));
+    TemporalAuditResult {
+        passed: ok,
+        reason: if ok {
+            "cited applicable dated correction notice".into()
+        } else {
+            "answer omitted an applicable dated correction notice".into()
+        },
+        cited_ids,
+    }
 }
 
 /// Renders the legacy first-excerpt baseline context strictly bounded to `char_budget`,

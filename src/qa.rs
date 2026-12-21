@@ -2199,6 +2199,9 @@ pub fn write_receipt_with_provenance(
     if let Some(prov) = provenance {
         fields.push(("provenance".into(), prov.clone()));
     }
+    if let Some(web_status) = crate::sources::read_web_lookup_status(layout) {
+        fields.push(("web_lookup".into(), web_status.to_json()));
+    }
     let receipt = JsonValue::Object(fields);
 
     let path = layout.receipt_path();
