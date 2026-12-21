@@ -1171,6 +1171,100 @@ impl MasteryBand {
     }
 }
 
+/// Learner review rating driving FSRS-4.5 stability and difficulty updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FsrsRating {
+    /// Complete lapse / recall failure (increases difficulty, shrinks stability).
+    Again,
+    /// Recalled with noticeable effort or scaffolding hint.
+    Hard,
+    /// Unassisted recall at target effort.
+    Good,
+    /// Immediate effortless recall.
+    Easy,
+}
+
+/// FSRS-4.5 Difficulty-Stability-Retrievability (`DSR`) power-law spaced-repetition state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FsrsMemoryState {
+    /// Item difficulty bounded in `[1.0, 10.0]` (neutral baseline `5.0`).
+    pub difficulty: f64,
+    /// Memory stability `S` in days (interval at `90%` recall under `FSRS-4.5`).
+    pub stability_days: f64,
+    /// Total logged review updates.
+    pub reps: u32,
+    /// Total lapse (`Again`) events.
+    pub lapses: u32,
+}
+
+impl Default for FsrsMemoryState {
+    fn default() -> Self {
+        Self {
+            difficulty: 5.0,
+            stability_days: 1.0,
+            reps: 0,
+            lapses: 0,
+        }
+    }
+}
+
+impl FsrsMemoryState {
+    const FACTOR: f64 = 19.0 / 81.0;
+    const DECAY: f64 = -0.5;
+
+    /// Computes FSRS-4.5 power-law recall probability `(1 + FACTOR * elapsed_days / S)^DECAY`.
+    /// Equals `0.90` cleanly when `elapsed_days == stability_days`.
+    #[must_use]
+    pub fn retrievability(&self, elapsed_days: f64) -> f64 {
+        let t = elapsed_days.max(0.0);
+        let s = self.stability_days.max(0.25);
+        (1.0 + Self::FACTOR * t / s).powf(Self::DECAY)
+    }
+
+    /// Computes the optimal review interval in days yielding `target_retention` in `[0.50, 0.99]`.
+    #[must_use]
+    pub fn interval_for_retention(&self, target_retention: f64) -> f64 {
+        let r = target_retention.clamp(0.50, 0.99);
+        let s = self.stability_days.max(0.25);
+        (s / Self::FACTOR) * (r.powf(1.0 / Self::DECAY) - 1.0)
+    }
+
+    /// Updates `(difficulty, stability_days, reps, lapses)` using desirable-difficulty
+    /// spacing (`1 - R(t, S)`) and mean-reverting difficulty updates.
+    pub fn review(&mut self, rating: FsrsRating, elapsed_days: f64) {
+        let r = self.retrievability(elapsed_days);
+        let d = self.difficulty.clamp(1.0, 10.0);
+        let s = self.stability_days.clamp(0.4, 365.0);
+
+        let (d_next, s_next) = match rating {
+            FsrsRating::Again => {
+                let d_n = (d + 1.2).clamp(1.0, 10.0);
+                self.lapses = self.lapses.saturating_add(1);
+                let s_n = (0.35 * s.powf(0.6) * (11.0 - d_n).max(1.0) / 6.0).clamp(0.4, s);
+                (d_n, s_n)
+            }
+            FsrsRating::Hard => {
+                let d_n = (d + 0.4).clamp(1.0, 10.0);
+                let s_n = s * (1.0 + 0.45 * ((11.0 - d_n) / 10.0) * (1.0 + 2.5 * (1.0 - r)));
+                (d_n, s_n)
+            }
+            FsrsRating::Good => {
+                let d_n = (0.9 * d + 0.1 * 5.0).clamp(1.0, 10.0);
+                let s_n = s * (1.0 + 0.90 * ((11.0 - d_n) / 10.0) * (1.0 + 4.0 * (1.0 - r)));
+                (d_n, s_n)
+            }
+            FsrsRating::Easy => {
+                let d_n = (d - 0.6).clamp(1.0, 10.0);
+                let s_n = s * (1.0 + 1.35 * ((11.0 - d_n) / 10.0) * (1.0 + 4.5 * (1.0 - r)));
+                (d_n, s_n)
+            }
+        };
+        self.difficulty = d_next;
+        self.stability_days = s_next.clamp(0.4, 365.0);
+        self.reps = self.reps.saturating_add(1);
+    }
+}
+
 /// Corbett and Anderson Bayesian Knowledge Tracing state paired with exponential forgetting-curve stability.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BktSkillState {
@@ -1190,6 +1284,8 @@ pub struct BktSkillState {
     pub hint_assisted_attempts: u64,
     /// Memory stability `S` in days for exponential recall decay `exp(-t / S)`.
     pub stability_days: f64,
+    /// Parallel FSRS-4.5 Difficulty-Stability-Retrievability state.
+    pub fsrs: FsrsMemoryState,
 }
 
 impl Default for BktSkillState {
@@ -1203,6 +1299,7 @@ impl Default for BktSkillState {
             unassisted_correct: 0,
             hint_assisted_attempts: 0,
             stability_days: 1.0,
+            fsrs: FsrsMemoryState::default(),
         }
     }
 }
@@ -1219,10 +1316,12 @@ impl BktSkillState {
         let next = if hint_used && correct {
             self.hint_assisted_attempts = self.hint_assisted_attempts.saturating_add(1);
             self.stability_days = (self.stability_days * 1.25).min(60.0);
+            self.fsrs.review(FsrsRating::Hard, 0.5);
             prior + (1.0 - prior) * (0.5 * self.p_transit)
         } else if correct {
             self.unassisted_correct = self.unassisted_correct.saturating_add(1);
             self.stability_days = (self.stability_days * 2.2).min(60.0);
+            self.fsrs.review(FsrsRating::Good, 1.0);
             let denom = prior * (1.0 - self.p_slip) + (1.0 - prior) * self.p_guess;
             let posterior = (prior * (1.0 - self.p_slip)) / denom.max(f64::EPSILON);
             posterior + (1.0 - posterior) * self.p_transit
@@ -1231,6 +1330,7 @@ impl BktSkillState {
                 self.hint_assisted_attempts = self.hint_assisted_attempts.saturating_add(1);
             }
             self.stability_days = (self.stability_days * 0.55).max(0.5);
+            self.fsrs.review(FsrsRating::Again, 1.0);
             let denom = prior * self.p_slip + (1.0 - prior) * (1.0 - self.p_guess);
             let posterior = (prior * self.p_slip) / denom.max(f64::EPSILON);
             posterior + (1.0 - posterior) * (0.25 * self.p_transit)
@@ -1263,6 +1363,18 @@ impl BktSkillState {
         (-self.stability_days.max(0.5) * 0.85_f64.ln())
             .round()
             .clamp(1.0, 30.0) as u64
+    }
+
+    /// Estimates power-law FSRS-4.5 retrievability `R(elapsed_days, S)`.
+    #[must_use]
+    pub fn fsrs_retrievability_after_days(&self, elapsed_days: f64) -> f64 {
+        self.fsrs.retrievability(elapsed_days)
+    }
+
+    /// Computes FSRS-4.5 optimal review interval in days targeting `target_retention`.
+    #[must_use]
+    pub fn fsrs_interval_for_retention(&self, target_retention: f64) -> f64 {
+        self.fsrs.interval_for_retention(target_retention)
     }
 
     /// Rounded percentage representation (`0..=100`) of current `p_known`.
