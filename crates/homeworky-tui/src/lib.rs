@@ -8,6 +8,7 @@
 //!   and Local Routes Inventory.
 //! - Clear empty and error states; never gates the deliverable behind optional learning aids.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::time::Duration;
@@ -23,6 +24,7 @@ use homeworky::retention::Config;
 use homeworky::routes::{SystemProbeEnv, detect_routes};
 use homeworky::schema::Requirements;
 use homeworky::sources::read_source_records;
+use homeworky::tutor::{TutorIntent, TutorPresentation, TutorSession};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -223,8 +225,20 @@ pub struct TuiApp {
     pub study_buddy: StudyBuddy,
     /// Animation frame tick for subtle ASCII buddy blink in the footer.
     pub buddy_tick: u64,
-    /// Read-only route inventory lines.
+    /// Route inventory lines displayed in Tab 5.
     pub route_lines: Vec<String>,
+    /// Stored data directory for reloading and optional Study Buddy tutor sessions.
+    pub data_dir: DataDir,
+    /// Whether the interactive Study Buddy tutor drawer is open inside Study Guide.
+    pub tutor_active: bool,
+    /// Active optional Study Buddy tutor session (never gates deliverable or Quiz Me).
+    pub tutor_session: Option<TutorSession>,
+    /// Transcript lines rendered inside the TUI Study Tutor drawer.
+    pub tutor_log: Vec<String>,
+    /// Whether the learner is typing a free-text tutor response (`i` -> `Enter`).
+    pub tutor_input_mode: bool,
+    /// Buffered learner input when `tutor_input_mode` is active.
+    pub tutor_input_buf: String,
     /// Status banner message.
     pub status_message: String,
 }
@@ -286,6 +300,12 @@ impl TuiApp {
             study_buddy,
             buddy_tick: 0,
             route_lines,
+            data_dir: data_dir.clone(),
+            tutor_active: false,
+            tutor_session: None,
+            tutor_log: Vec::new(),
+            tutor_input_mode: false,
+            tutor_input_buf: String::new(),
             status_message,
         }
     }
@@ -345,7 +365,19 @@ impl TuiApp {
     }
 
     /// Handles one logical navigation key. Returns `true` when the user requests quit (`q`).
+    /// Processes a single character key command; returns `true` if the user wants to quit.
     pub fn handle_key(&mut self, key: char) -> bool {
+        if self.tutor_active && self.tab == ActiveTab::StudyGuide {
+            if self.tutor_input_mode {
+                if !key.is_control() {
+                    self.tutor_input_buf.push(key);
+                }
+                return false;
+            }
+            if self.handle_tutor_key(key) {
+                return false;
+            }
+        }
         match key {
             'q' | 'Q' => return true,
             't' | 'T' => {
@@ -363,6 +395,7 @@ impl TuiApp {
                     self.selected_job = (self.selected_job + 1) % self.jobs.len();
                     self.quiz_index = 0;
                     self.reveal_answer = false;
+                    self.reset_tutor();
                 } else {
                     self.scroll = self.scroll.saturating_add(2);
                 }
@@ -372,6 +405,7 @@ impl TuiApp {
                     self.selected_job = (self.selected_job + self.jobs.len() - 1) % self.jobs.len();
                     self.quiz_index = 0;
                     self.reveal_answer = false;
+                    self.reset_tutor();
                 } else {
                     self.scroll = self.scroll.saturating_sub(2);
                 }
@@ -425,9 +459,127 @@ impl TuiApp {
                     )
                 };
             }
+            'u' | 'U' if self.tab == ActiveTab::StudyGuide => {
+                self.toggle_tutor();
+            }
             _ => {}
         }
         false
+    }
+
+    fn reset_tutor(&mut self) {
+        self.tutor_active = false;
+        self.tutor_session = None;
+        self.tutor_log.clear();
+        self.tutor_input_mode = false;
+        self.tutor_input_buf.clear();
+    }
+
+    /// Toggles the optional interactive Study Buddy tutor drawer in Tab 3 (`StudyGuide`).
+    pub fn toggle_tutor(&mut self) {
+        if self.tutor_active {
+            self.tutor_active = false;
+            self.tutor_input_mode = false;
+            self.status_message = "Study Tutor hidden.".into();
+            return;
+        }
+        let Some(job_id) = self.current_job().map(|j| j.job_id.clone()) else {
+            self.status_message = "Select a job first to open Study Tutor.".into();
+            return;
+        };
+        let Ok(layout) = self.data_dir.job(&job_id) else {
+            return;
+        };
+        let pres = TutorPresentation::from_buddy(self.study_buddy);
+        match TutorSession::open(&self.data_dir, &layout, pres, None, true) {
+            Ok(session) => {
+                let opener = session.opener();
+                self.tutor_log.clear();
+                if let Some(banner) = &opener.resurface_banner {
+                    self.tutor_log.push(banner.clone());
+                }
+                self.tutor_log.push(format!("Tutor: {}", opener.message));
+                self.tutor_session = Some(session);
+                self.tutor_active = true;
+                self.status_message =
+                    "Study Tutor ready (h hint | e example | p practice | w switch | i answer | x stop).".into();
+            }
+            Err(err) => {
+                self.status_message = format!("Study Tutor unavailable: {err}");
+            }
+        }
+    }
+
+    fn handle_tutor_key(&mut self, key: char) -> bool {
+        match key {
+            'u' | 'U' => {
+                self.toggle_tutor();
+                true
+            }
+            'h' => self.dispatch_tutor_intent(TutorIntent::Hint),
+            'e' => self.dispatch_tutor_intent(TutorIntent::WorkedExample),
+            'p' => self.dispatch_tutor_intent(TutorIntent::Practice),
+            'w' => self.dispatch_tutor_intent(TutorIntent::SwitchApproach),
+            'x' => self.dispatch_tutor_intent(TutorIntent::Stop),
+            'n' => {
+                if let Some(session) = self.tutor_session.as_mut() {
+                    session.continue_without_note();
+                    self.tutor_log
+                        .push("Tutor: Continuing without any saved study note.".into());
+                }
+                true
+            }
+            'i' => {
+                self.tutor_input_mode = true;
+                self.tutor_input_buf.clear();
+                self.status_message =
+                    "Type answer or 'explain <why>' and press Enter (Esc cancels).".into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn dispatch_tutor_intent(&mut self, intent: TutorIntent) -> bool {
+        let Some(session) = self.tutor_session.as_mut() else {
+            return false;
+        };
+        let reply = session.respond(intent);
+        self.tutor_log.push(format!("Tutor: {}", reply.message));
+        if reply.stopped {
+            self.status_message = "Study Tutor stopped cleanly.".into();
+        }
+        true
+    }
+
+    /// Submits the buffered learner response in `tutor_input_mode` on Enter.
+    pub fn submit_tutor_input(&mut self) {
+        let text = self.tutor_input_buf.trim().to_owned();
+        self.tutor_input_buf.clear();
+        self.tutor_input_mode = false;
+        if text.is_empty() {
+            return;
+        }
+        self.tutor_log.push(format!("You: {text}"));
+        let intent = if let Some(rest) = text.strip_prefix("explain ") {
+            TutorIntent::ExplainStep(rest.to_owned())
+        } else {
+            TutorIntent::AnswerAttempt(text)
+        };
+        let _ = self.dispatch_tutor_intent(intent);
+    }
+
+    /// Deletes the last character when typing a tutor response in `tutor_input_mode`.
+    pub fn backspace_tutor_input(&mut self) {
+        if self.tutor_input_mode {
+            self.tutor_input_buf.pop();
+        }
+    }
+
+    /// Exits `tutor_input_mode` cleanly on Esc without quitting the TUI.
+    pub fn cancel_tutor_input(&mut self) {
+        self.tutor_input_mode = false;
+        self.tutor_input_buf.clear();
     }
 
     /// Renders the complete TUI frame onto `frame`.
@@ -640,11 +792,35 @@ impl TuiApp {
                 let slice_text =
                     slice_study_guide(&j.study_guide, self.guide_slice, self.reveal_answer);
                 format!(
-                    "{slice_text}\n\n---\nOptional tutor: run `homeworky tutor {}` (plain or buddy; notes save only if approved).",
+                    "{slice_text}\n\n---\nOptional tutor: press `u` here or run `homeworky tutor {}`.",
                     j.job_id
                 )
             },
         );
+        if self.tutor_active {
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+                .split(area);
+            let para = Paragraph::new(raw)
+                .scroll((self.scroll, 0))
+                .wrap(Wrap { trim: false })
+                .style(base)
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(border))
+                        .title(Span::styled(
+                            format!(
+                                " Study Guide & Quick Lessons [{slice_label}] (u: hide tutor) "
+                            ),
+                            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                        )),
+                );
+            frame.render_widget(para, split[0]);
+            self.render_tutor_panel(frame, split[1], accent, border, base);
+            return;
+        }
         let para = Paragraph::new(raw)
             .scroll((self.scroll, 0))
             .wrap(Wrap { trim: false })
@@ -654,11 +830,44 @@ impl TuiApp {
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(border))
                     .title(Span::styled(
-                        format!(" Study Guide & Quick Lessons [{slice_label}] (s: size | Space: reveal) "),
+                        format!(" Study Guide & Quick Lessons [{slice_label}] (s: size | Space: reveal | u: tutor) "),
                         Style::default().fg(accent).add_modifier(Modifier::BOLD),
                     )),
             );
         frame.render_widget(para, area);
+    }
+
+    fn render_tutor_panel(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        accent: Color,
+        border: Color,
+        base: Style,
+    ) {
+        let approach = self
+            .tutor_session
+            .as_ref()
+            .map_or("Number Line", |s| s.approach().display_name());
+        let mut body = self.tutor_log.join("\n");
+        if self.tutor_input_mode {
+            let _ = write!(body, "\n> {}_", self.tutor_input_buf);
+        } else {
+            body.push_str("\n[Keys: h hint | e example | p practice | w switch | i answer | n no-note | x stop | u hide]");
+        }
+        let panel = Paragraph::new(body)
+            .wrap(Wrap { trim: false })
+            .style(base)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(border))
+                    .title(Span::styled(
+                        format!(" Study Tutor (Approach: {approach}) "),
+                        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                    )),
+            );
+        frame.render_widget(panel, area);
     }
 
     fn render_quiz(
@@ -1005,16 +1214,29 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
                 return Ok(());
             }
             let quit = match key.code {
-                KeyCode::Char('r' | 'R') => {
+                KeyCode::Char('r' | 'R') if !app.tutor_input_mode => {
                     app.reload(data_dir);
                     false
                 }
                 KeyCode::Char(c) => {
+                    let was_typing = app.tutor_input_mode;
                     let should_quit = app.handle_key(c);
-                    if matches!(c, 't' | 'T' | 'm' | 'b' | 'B') {
+                    if !was_typing && matches!(c, 't' | 'T' | 'm' | 'b' | 'B') {
                         app.save_prefs(data_dir);
                     }
                     should_quit
+                }
+                KeyCode::Enter if app.tutor_input_mode => {
+                    app.submit_tutor_input();
+                    false
+                }
+                KeyCode::Backspace if app.tutor_input_mode => {
+                    app.backspace_tutor_input();
+                    false
+                }
+                KeyCode::Esc if app.tutor_input_mode => {
+                    app.cancel_tutor_input();
+                    false
                 }
                 KeyCode::Tab => app.handle_key('\t'),
                 KeyCode::Down => app.handle_key('j'),

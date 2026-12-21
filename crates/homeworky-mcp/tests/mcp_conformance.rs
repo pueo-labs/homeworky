@@ -12,7 +12,7 @@ use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, Profile, ProfileStore};
 use homeworky_mcp::{
     AnswerParams, HomeworkyMcpServer, JobIdParams, PlanParams, QuizParams, ResumeParams, SKILL_MD,
-    SKILL_URI, StartParams, serve_http_loopback,
+    SKILL_URI, StartParams, TutorParams, serve_http_loopback,
 };
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -151,7 +151,7 @@ async fn streamable_http_2026_07_28_discover_tools_and_skills_conform() {
     .await;
     assert_eq!(list_status, StatusCode::OK, "tools/list body: {list_text}");
     for tool in [
-        "plan", "start", "status", "answer", "resume", "receipt", "quiz",
+        "plan", "start", "status", "answer", "resume", "receipt", "quiz", "tutor",
     ] {
         assert!(list_text.contains(tool), "missing tool {tool}");
     }
@@ -255,6 +255,7 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
     assert_eq!(resumed.quick_lessons_lint_issues, 0);
 
     verify_delivered_status_receipt_quiz(&server, "rainwater-mcp").await;
+    verify_stateless_mcp_tutor(&server, &data).await;
     verify_mcp_security_boundaries(&server, &data).await;
 
     let _ = fs::remove_dir_all(data.root());
@@ -408,6 +409,38 @@ async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_i
     );
 }
 
+async fn verify_stateless_mcp_tutor(server: &HomeworkyMcpServer, data: &DataDir) {
+    let opened = server
+        .tutor(Parameters(TutorParams {
+            job_id: "rainwater-mcp".into(),
+            action: "open".into(),
+            input: None,
+            buddy: Some("pip".into()),
+        }))
+        .await
+        .expect("tutor open")
+        .0;
+    assert!(opened.message.contains("[Pip]"));
+    assert!(
+        opened
+            .message
+            .contains("Want a hint, a worked example, or a practice problem?")
+    );
+
+    let switched = server
+        .tutor(Parameters(TutorParams {
+            job_id: "rainwater-mcp".into(),
+            action: "switch".into(),
+            input: None,
+            buddy: None,
+        }))
+        .await
+        .expect("tutor switch")
+        .0;
+    assert_eq!(switched.approach, "Visual Bar Model");
+    assert!(!data.tutor_notes_dir().exists());
+}
+
 async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
     assert!(
         server
@@ -444,6 +477,17 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
         .err()
         .expect("missing quiz job");
     assert!(missing_quiz.message.contains("not found"));
+    let missing_tutor = server
+        .tutor(Parameters(TutorParams {
+            job_id: "nonexistent-job-id".into(),
+            action: "open".into(),
+            input: None,
+            buddy: None,
+        }))
+        .await
+        .err()
+        .expect("missing tutor job");
+    assert!(missing_tutor.message.contains("not found"));
 }
 
 async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &DataDir) {

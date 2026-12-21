@@ -23,7 +23,7 @@ use axum::Router;
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
-use homeworky::fun::FunTone;
+use homeworky::fun::{FunTone, StudyBuddy};
 use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
 use homeworky::passages::read_citation_support_summary;
@@ -36,6 +36,7 @@ use homeworky::routes::{LocalOpenAiAdapter, SystemProbeEnv, detect_routes};
 use homeworky::schema::{QuestionsFile, Requirements};
 use homeworky::sources::read_source_records;
 use homeworky::study_guide::lint_quick_lessons;
+use homeworky::tutor::{TutorIntent, TutorPresentation, TutorReply, TutorSession};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::model::{
@@ -306,6 +307,36 @@ pub struct QuizOutput {
     pub tone: String,
     /// Rendered Markdown study sheet with `<details><summary>Show answer</summary>` blocks.
     pub markdown_sheet: String,
+}
+
+/// Input for the stateless opt-in `tutor` tool (never reads or writes persistent `tutor-notes/`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TutorParams {
+    /// Validated job identifier.
+    pub job_id: String,
+    /// Single-turn tutor action: `open`, `hint`, `example`, `practice`, `switch`, `answer`, `explain`, or `stop`.
+    pub action: String,
+    /// Optional learner response required for `answer` or `explain`.
+    pub input: Option<String>,
+    /// Optional Study Buddy persona (`plain`, `pip`, `byte`, `nibble`, `kitsune`; defaults to `plain`).
+    pub buddy: Option<String>,
+}
+
+/// Structured output for `tutor` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TutorOutput {
+    /// Job identifier.
+    pub job_id: String,
+    /// Active presentation label (`Plain tutor` or `StudyBuddy`).
+    pub presentation: String,
+    /// Active pedagogical approach (`Number Line`, `Visual Bar Model`, or `Common-Unit Steps`).
+    pub approach: String,
+    /// Grounded tutor response text.
+    pub message: String,
+    /// Whether `stop` ended the session cleanly.
+    pub stopped: bool,
+    /// Whether the submitted attempt resolved the lesson check cleanly.
+    pub resolved_check: bool,
 }
 
 /// Stateless MCP `2026-07-28` server over a local `homeworky` [`DataDir`].
@@ -875,6 +906,102 @@ impl HomeworkyMcpServer {
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))??;
         Ok(Json(out))
+    }
+
+    /// Stateless session-only Study Buddy tutor turn over a job's Quick lessons (never touches `tutor-notes/`).
+    #[tool(
+        name = "tutor",
+        description = "Stateless opt-in Study Buddy tutor over a job's Quick lessons (session-only; never reads or writes persistent tutor-notes/). Actions: open, hint, example, practice, switch, answer, explain, stop."
+    )]
+    pub async fn tutor(
+        &self,
+        Parameters(params): Parameters<TutorParams>,
+    ) -> Result<Json<TutorOutput>, McpError> {
+        let data_dir = (*self.data_dir).clone();
+        let out = tokio::task::spawn_blocking(move || -> Result<TutorOutput, McpError> {
+            let layout = data_dir
+                .job(&params.job_id)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            if !layout.work_dir().exists() && !layout.output_dir().exists() {
+                return Err(McpError::invalid_params(
+                    format!("job '{}' not found", params.job_id),
+                    None,
+                ));
+            }
+            let pres = parse_mcp_tutor_presentation(params.buddy.as_deref())?;
+            let mut session = TutorSession::open(&data_dir, &layout, pres, None, false)
+                .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+            let reply = execute_mcp_tutor_action(&mut session, &params.action, params.input)?;
+            Ok(TutorOutput {
+                job_id: params.job_id,
+                presentation: pres.label(),
+                approach: reply.approach.display_name().to_owned(),
+                message: reply.message,
+                stopped: reply.stopped,
+                resolved_check: reply.resolved_check,
+            })
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
+    }
+}
+
+fn parse_mcp_tutor_presentation(raw: Option<&str>) -> Result<TutorPresentation, McpError> {
+    match raw.map(str::trim) {
+        None | Some("" | "plain" | "off") => Ok(TutorPresentation::Plain),
+        Some(name) => {
+            let buddy = StudyBuddy::parse(name);
+            if buddy == StudyBuddy::Off {
+                Err(McpError::invalid_params(
+                    format!("unknown buddy '{name}' (expected plain|pip|byte|nibble|kitsune)"),
+                    None,
+                ))
+            } else {
+                Ok(TutorPresentation::from_buddy(buddy))
+            }
+        }
+    }
+}
+
+fn execute_mcp_tutor_action(
+    session: &mut TutorSession,
+    action: &str,
+    input: Option<String>,
+) -> Result<TutorReply, McpError> {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "open" => Ok(session.opener()),
+        "hint" => Ok(session.respond(TutorIntent::Hint)),
+        "example" => Ok(session.respond(TutorIntent::WorkedExample)),
+        "practice" => Ok(session.respond(TutorIntent::Practice)),
+        "switch" => Ok(session.respond(TutorIntent::SwitchApproach)),
+        "stop" => Ok(session.respond(TutorIntent::Stop)),
+        "answer" => {
+            let text = input.unwrap_or_default();
+            if text.trim().is_empty() {
+                return Err(McpError::invalid_params(
+                    "action 'answer' requires non-empty input",
+                    None,
+                ));
+            }
+            Ok(session.respond(TutorIntent::AnswerAttempt(text)))
+        }
+        "explain" => {
+            let text = input.unwrap_or_default();
+            if text.trim().is_empty() {
+                return Err(McpError::invalid_params(
+                    "action 'explain' requires non-empty input",
+                    None,
+                ));
+            }
+            Ok(session.respond(TutorIntent::ExplainStep(text)))
+        }
+        other => Err(McpError::invalid_params(
+            format!(
+                "unknown tutor action '{other}' (expected open|hint|example|practice|switch|answer|explain|stop)"
+            ),
+            None,
+        )),
     }
 }
 

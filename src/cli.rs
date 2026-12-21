@@ -29,7 +29,10 @@ use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validat
 use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
-use crate::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
+use crate::read_aloud::{
+    PiperVoiceConfig, ReadSlice, SpeechSegment, build_read_aloud_script, detect_local_piper,
+    detect_local_tts, speak_local, synthesize_piper_wav,
+};
 use crate::retention::{
     Config, JobMeta, now_epoch_secs, prune_apply, prune_dry_run, resolve_data_dir,
     resolve_local_url, set_job_pinned,
@@ -2006,9 +2009,96 @@ fn run_read_cmd<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
+    let parsed = match parse_read_cli_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            let _ = writeln!(stderr, "{msg}");
+            return 2;
+        }
+    };
+    let layout = match data_dir.job(&parsed.job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let guide = match std::fs::read_to_string(layout.study_guide_path()) {
+        Ok(g) => g,
+        Err(err) => {
+            if !layout.work_dir().exists() && !layout.output_dir().exists() {
+                let _ = writeln!(
+                    stderr,
+                    "error: job '{}' not found (see homeworky status)",
+                    parsed.job_id
+                );
+            } else {
+                let _ = writeln!(
+                    stderr,
+                    "error: {}",
+                    format_file_read_error("study-guide.md", &layout.study_guide_path(), &err)
+                );
+            }
+            return 1;
+        }
+    };
+
+    let segments = build_read_aloud_script(&guide, parsed.slice);
+    if parsed.script_only {
+        for seg in &segments {
+            let _ = writeln!(
+                stdout,
+                "[pause={}ms] {}",
+                seg.pause_after_ms,
+                sanitize_terminal_text(&seg.text)
+            );
+        }
+        return 0;
+    }
+    if let Some(model_path) = parsed.piper_model {
+        return run_piper_read_aloud(
+            &layout,
+            &segments,
+            model_path,
+            parsed.piper_bin,
+            parsed.out_wav,
+            stdout,
+            stderr,
+        );
+    }
+
+    let backend = detect_local_tts();
+    let _ = writeln!(
+        stdout,
+        "Speaking {} segments via local TTS backend '{}'...",
+        segments.len(),
+        backend.as_str()
+    );
+    match speak_local(&segments, backend) {
+        Ok(()) => 0,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+struct ReadCliArgs {
+    job_id: String,
+    slice: ReadSlice,
+    script_only: bool,
+    piper_model: Option<PathBuf>,
+    piper_bin: Option<PathBuf>,
+    out_wav: Option<PathBuf>,
+}
+
+fn parse_read_cli_args(args: &[String]) -> Result<ReadCliArgs, String> {
     let mut job_id: Option<String> = None;
     let mut slice = ReadSlice::TwoMinutes;
     let mut script_only = false;
+    let mut piper_model: Option<PathBuf> = None;
+    let mut piper_bin: Option<PathBuf> = None;
+    let mut out_wav: Option<PathBuf> = None;
     let mut idx = 0;
 
     while idx < args.len() {
@@ -2029,72 +2119,66 @@ fn run_read_cmd<W: Write, E: Write>(
                 script_only = true;
                 idx += 1;
             }
+            flag @ ("--piper-model" | "--piper-bin" | "--out") => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err(format!("error: missing value for {flag}"));
+                };
+                match flag {
+                    "--piper-model" => piper_model = Some(PathBuf::from(val)),
+                    "--piper-bin" => piper_bin = Some(PathBuf::from(val)),
+                    "--out" => out_wav = Some(PathBuf::from(val)),
+                    _ => {}
+                }
+                idx += 2;
+            }
             other if !other.starts_with('-') && job_id.is_none() => {
                 job_id = Some(other.to_owned());
                 idx += 1;
             }
-            other => {
-                let _ = writeln!(stderr, "error: unknown flag '{other}'");
-                return 2;
-            }
+            other => return Err(format!("error: unknown flag '{other}'")),
         }
     }
+    let job_id = job_id.ok_or_else(|| {
+        "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]".to_owned()
+    })?;
+    Ok(ReadCliArgs {
+        job_id,
+        slice,
+        script_only,
+        piper_model,
+        piper_bin,
+        out_wav,
+    })
+}
 
-    let Some(job_id) = job_id else {
+fn run_piper_read_aloud<W: Write, E: Write>(
+    layout: &crate::paths::JobLayout,
+    segments: &[SpeechSegment],
+    model_path: PathBuf,
+    piper_bin: Option<PathBuf>,
+    out_wav: Option<PathBuf>,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(binary) = piper_bin.or_else(detect_local_piper) else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"
+            "error: no local piper binary found on PATH (pass --piper-bin <path> or install piper)"
         );
-        return 2;
+        return 1;
     };
-    let layout = match data_dir.job(&job_id) {
-        Ok(l) => l,
-        Err(err) => {
-            let _ = writeln!(stderr, "error: {err}");
-            return 1;
-        }
-    };
-    let guide = match std::fs::read_to_string(layout.study_guide_path()) {
-        Ok(g) => g,
-        Err(err) => {
-            if !layout.work_dir().exists() && !layout.output_dir().exists() {
-                let _ = writeln!(
-                    stderr,
-                    "error: job '{job_id}' not found (see homeworky status)"
-                );
-            } else {
-                let _ = writeln!(
-                    stderr,
-                    "error: {}",
-                    format_file_read_error("study-guide.md", &layout.study_guide_path(), &err)
-                );
-            }
-            return 1;
-        }
-    };
-
-    let segments = build_read_aloud_script(&guide, slice);
-    if script_only {
-        for seg in &segments {
+    let dest = out_wav.unwrap_or_else(|| layout.output_dir().join("study-guide.wav"));
+    let cfg = PiperVoiceConfig { binary, model_path };
+    match synthesize_piper_wav(segments, &cfg, &dest) {
+        Ok(written) => {
             let _ = writeln!(
                 stdout,
-                "[pause={}ms] {}",
-                seg.pause_after_ms,
-                sanitize_terminal_text(&seg.text)
+                "Synthesized {} segments to '{}' via local Piper neural TTS.",
+                segments.len(),
+                written.display()
             );
+            0
         }
-        return 0;
-    }
-
-    let backend = detect_local_tts();
-    let _ = writeln!(
-        stdout,
-        "Speaking {} segments via local TTS backend '{}'...",
-        segments.len(),
-        backend.as_str()
-    );
-    match speak_local(&segments, backend) {
-        Ok(()) => 0,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             1
@@ -2338,7 +2422,9 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "tutor" => Some(
             "usage: homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--without-note] [--interactive | --hint | --example | --practice | --switch | --answer <text> | --explain <text> | --local-url <url> --model <model>] | homeworky tutor notes <list|show|edit|delete|export|restore> --profile <id>",
         ),
-        "read" => Some("usage: homeworky read <job-id> [--2m | --15m | --full] [--script]"),
+        "read" => Some(
+            "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
+        ),
         "eval" => Some(
             "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
         ),

@@ -5,7 +5,9 @@
 //! cloud calls unless explicitly opted in.
 
 use std::fmt;
+use std::fs;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -32,7 +34,7 @@ pub struct SpeechSegment {
     pub pause_after_ms: u64,
 }
 
-/// Detected local OS TTS backend.
+/// Detected local speech backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalTtsBackend {
     /// macOS `say`.
@@ -41,6 +43,8 @@ pub enum LocalTtsBackend {
     WindowsSapi,
     /// Linux speech-dispatcher `spd-say`.
     LinuxSpdSay,
+    /// Local neural voice synthesis via `piper` ONNX models.
+    Piper,
     /// No OS TTS binary detected.
     Unavailable,
 }
@@ -53,9 +57,140 @@ impl LocalTtsBackend {
             Self::MacOsSay => "macos-say",
             Self::WindowsSapi => "windows-sapi",
             Self::LinuxSpdSay => "linux-spd-say",
+            Self::Piper => "piper",
             Self::Unavailable => "unavailable",
         }
     }
+}
+
+/// Configuration for local neural speech synthesis via `piper`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PiperVoiceConfig {
+    /// Executable path for `piper` (from `detect_local_piper()` or explicit CLI `--piper-bin`).
+    pub binary: PathBuf,
+    /// Local ONNX voice model file path (`.onnx`).
+    pub model_path: PathBuf,
+}
+
+/// Locates a user-installed local `piper` CLI binary on `PATH` without executing it.
+#[must_use]
+pub fn detect_local_piper() -> Option<PathBuf> {
+    find_in_path("piper")
+}
+
+/// Validates a local Piper `.onnx` model file (no symlinks, regular file only).
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError::InvalidConfig`] or [`ReadAloudError::Io`] on invalid paths.
+pub fn validate_piper_model_path(path: &Path) -> Result<(), ReadAloudError> {
+    let meta = fs::symlink_metadata(path).map_err(|_| {
+        ReadAloudError::InvalidConfig(format!("piper model '{}' not found", path.display()))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(ReadAloudError::InvalidConfig(format!(
+            "refusing symlink piper model '{}'",
+            path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(ReadAloudError::InvalidConfig(format!(
+            "piper model '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    let has_onnx = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"));
+    if !has_onnx {
+        return Err(ReadAloudError::InvalidConfig(format!(
+            "piper model '{}' must use a .onnx extension",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Synthesizes [`SpeechSegment`]s offline to a WAV file using local `piper`.
+///
+/// Strips metered API key environment variables, validates the `.onnx` model and non-symlink
+/// target path, pipes cleaned UTF-8 text via `stdin`, and verifies non-empty WAV output.
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError`] on invalid model/output paths or subprocess failure.
+pub fn synthesize_piper_wav(
+    segments: &[SpeechSegment],
+    config: &PiperVoiceConfig,
+    output_wav: &Path,
+) -> Result<PathBuf, ReadAloudError> {
+    validate_piper_model_path(&config.model_path)?;
+    if output_wav.exists()
+        && fs::symlink_metadata(output_wav).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(ReadAloudError::InvalidConfig(format!(
+            "refusing symlink WAV destination '{}'",
+            output_wav.display()
+        )));
+    }
+    if let Some(parent) = output_wav.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut joined = String::new();
+    for seg in segments {
+        let clean: String = seg
+            .text
+            .chars()
+            .filter(|&c| c != '\0' && (!c.is_control() || c == ' '))
+            .collect();
+        let t = clean.trim();
+        if !t.is_empty() {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(t);
+        }
+    }
+    if joined.is_empty() {
+        return Err(ReadAloudError::InvalidConfig(
+            "nothing readable found in selected study guide slice".into(),
+        ));
+    }
+
+    let mut cmd = Command::new(&config.binary);
+    strip_api_key_env(&mut cmd);
+    let mut child = cmd
+        .arg("--model")
+        .arg(&config.model_path)
+        .arg("--output_file")
+        .arg(output_wav)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(joined.as_bytes())?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let err_tail = String::from_utf8_lossy(&output.stderr);
+        return Err(ReadAloudError::InvalidConfig(format!(
+            "piper exited with {}: {}",
+            output.status.code().unwrap_or(-1),
+            err_tail.trim()
+        )));
+    }
+    let size = fs::metadata(output_wav).map_or(0, |m| m.len());
+    if size == 0 {
+        return Err(ReadAloudError::InvalidConfig(
+            "piper produced an empty WAV output file".into(),
+        ));
+    }
+    Ok(output_wav.to_path_buf())
 }
 
 /// Detects the preferred local OS TTS engine without making any network call.
@@ -286,6 +421,11 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
                 return Err(ReadAloudError::CommandFailed("powershell SAPI"));
             }
         }
+        LocalTtsBackend::Piper => {
+            return Err(ReadAloudError::InvalidConfig(
+                "use synthesize_piper_wav with a Piper .onnx voice model".into(),
+            ));
+        }
         LocalTtsBackend::Unavailable => return Err(ReadAloudError::NoLocalEngine),
     }
     Ok(())
@@ -296,6 +436,8 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
 pub enum ReadAloudError {
     /// No local OS TTS engine was found.
     NoLocalEngine,
+    /// Invalid Piper model path, destination, or TTS configuration.
+    InvalidConfig(String),
     /// Local OS TTS command returned a non-zero exit status.
     CommandFailed(&'static str),
     /// Process I/O error.
@@ -309,6 +451,7 @@ impl fmt::Display for ReadAloudError {
                 f,
                 "no local OS speech engine found (install speech-dispatcher `spd-say` on Linux, enable `say` on macOS, or SAPI on Windows)"
             ),
+            Self::InvalidConfig(msg) => write!(f, "TTS config error: {msg}"),
             Self::CommandFailed(cmd) => write!(f, "local TTS command '{cmd}' failed"),
             Self::Io(err) => write!(f, "TTS I/O error: {err}"),
         }

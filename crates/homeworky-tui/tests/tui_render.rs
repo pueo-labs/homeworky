@@ -236,3 +236,63 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
 
     let _ = fs::remove_dir_all(data.root());
 }
+
+#[test]
+fn tui_interactive_study_buddy_tutor_renders_and_handles_keys() {
+    let data = temp_data_dir("tutor");
+    let profile = Profile {
+        id: "sam".into(),
+        name: "Sam".into(),
+        level: EducationLevel::Grade(6),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data)
+        .save(&profile)
+        .expect("save profile");
+    run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "fractions-tui".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "fractions.txt".into(),
+                content: "Math worksheet: Add unlike fractions 1/2 + 1/3.\n1. Solve 1/2 + 1/3.\n"
+                    .into(),
+            }],
+            explicit_date: Some("2026-12-21".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 21,
+            },
+        },
+    )
+    .expect("intake");
+
+    let mut app = TuiApp::load(&data);
+    assert!(!app.handle_key('3'));
+    assert!(!app.handle_key('u'));
+    assert!(app.tutor_active);
+    assert!(!app.handle_key('w'));
+    assert!(!app.handle_key('i'));
+    assert!(app.tutor_input_mode);
+    for ch in "2/5".chars() {
+        assert!(!app.handle_key(ch));
+    }
+    app.submit_tutor_input();
+    assert!(!app.tutor_input_mode);
+    assert!(app.tutor_log.iter().any(|l| l.contains("smaller than 1/2")));
+
+    let backend = TestBackend::new(120, 34);
+    let mut terminal = Terminal::new(backend).expect("backend");
+    terminal.draw(|f| app.render(f)).expect("draw tutor");
+    let buf = format!("{:?}", terminal.backend().buffer());
+    assert!(buf.contains("Study Tutor"));
+    assert!(buf.contains("Visual Bar Model"));
+
+    assert!(!app.handle_key('x'));
+    assert!(!data.tutor_notes_dir().exists());
+
+    let _ = fs::remove_dir_all(data.root());
+}
