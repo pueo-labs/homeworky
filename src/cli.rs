@@ -135,6 +135,26 @@ fn sanitize_terminal_text(text: &str) -> String {
         .collect()
 }
 
+fn require_existing_job(
+    data_dir: &DataDir,
+    job_id: &str,
+) -> Result<crate::paths::JobLayout, String> {
+    let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
+    if !layout.work_dir().exists() || !layout.requirements_path().is_file() {
+        return Err(format!("job '{job_id}' not found (see homeworky status)"));
+    }
+    Ok(layout)
+}
+
+fn format_file_read_error(flag: &str, path: &Path, err: &std::io::Error) -> String {
+    let reason = match err.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        _ => err.to_string(),
+    };
+    format!("cannot read {flag} '{}': {reason}", path.display())
+}
+
 fn extract_global_data_dir(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), String> {
     let mut data_dir = None;
     let mut rest = Vec::with_capacity(args.len());
@@ -665,6 +685,13 @@ fn run_intake_cmd<R: BufRead, W: Write, E: Write>(
         }
     };
 
+    if let Some(cid) = parsed.course_id.as_deref()
+        && let Err(err) = CourseStore::new(data_dir).load(cid)
+    {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+
     let req = IntakeRequest {
         job_id: parsed.job_id,
         sources: parsed.sources,
@@ -1075,7 +1102,7 @@ fn run_plan_cmd<W: Write, E: Write>(
         );
         return 2;
     };
-    let layout = match data_dir.job(&job_id) {
+    let layout = match require_existing_job(data_dir, &job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1250,8 +1277,12 @@ fn parse_transcript_arg(
         .cloned()
         .unwrap_or_else(|| "user-supplied".to_owned());
     let step = if url == "user-supplied" { 2 } else { 3 };
-    let text = read_bounded_text_file(Path::new(p), MAX_TEXT_FILE_BYTES)
-        .map_err(|err| (1, format!("failed to read transcript '{p}': {err}")))?;
+    let text = read_bounded_text_file(Path::new(p), MAX_TEXT_FILE_BYTES).map_err(|err| {
+        (
+            1,
+            format_file_read_error("--transcript", Path::new(p), &err),
+        )
+    })?;
     Ok((
         AuthorizedTranscript {
             title: p.clone(),
@@ -1271,6 +1302,9 @@ fn ingest_cli_saved_web(
     }
     let mut existing = read_source_records(&layout.sources_path()).unwrap_or_default();
     for sw in saved_web {
+        if let Err(err) = read_bounded_text_file(&sw.path, MAX_TEXT_FILE_BYTES) {
+            return Err(format_file_read_error("--saved-web", &sw.path, &err));
+        }
         ingest_saved_web_source(layout, sw, &mut existing).map_err(|e| e.to_string())?;
     }
     Ok(saved_web.len())
@@ -1294,6 +1328,15 @@ fn resolve_research_route(
     Ok(Some((adapter, m.clone())))
 }
 
+fn validate_cli_readings(readings: &[ProvidedReading]) -> Result<(), String> {
+    for reading in readings {
+        if let Err(err) = read_bounded_text_file(&reading.path, MAX_TEXT_FILE_BYTES) {
+            return Err(format_file_read_error("--reading", &reading.path, &err));
+        }
+    }
+    Ok(())
+}
+
 fn run_research_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -1307,13 +1350,17 @@ fn run_research_cmd<W: Write, E: Write>(
             return code;
         }
     };
-    let layout = match data_dir.job(&parsed.job_id) {
+    let layout = match require_existing_job(data_dir, &parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             return 1;
         }
     };
+    if let Err(err) = validate_cli_readings(&parsed.readings) {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
     let reqs = match Requirements::read_from_file(&layout.requirements_path()) {
         Ok(r) => r,
         Err(err) => {
@@ -1511,7 +1558,7 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             return 2;
         }
     };
-    let layout = match data_dir.job(&parsed.job_id) {
+    let layout = match require_existing_job(data_dir, &parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1669,7 +1716,7 @@ fn run_retune_cmd<W: Write, E: Write>(
             return 2;
         }
     };
-    let layout = match data_dir.job(&parsed.job_id) {
+    let layout = match require_existing_job(data_dir, &parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1810,7 +1857,7 @@ fn run_quiz_cmd<R: BufRead, W: Write, E: Write>(
             return 2;
         }
     };
-    let layout = match data_dir.job(&parsed.job_id) {
+    let layout = match require_existing_job(data_dir, &parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1923,7 +1970,18 @@ fn run_read_cmd<W: Write, E: Write>(
     let guide = match std::fs::read_to_string(layout.study_guide_path()) {
         Ok(g) => g,
         Err(err) => {
-            let _ = writeln!(stderr, "error: failed to read study-guide.md: {err}");
+            if !layout.work_dir().exists() && !layout.output_dir().exists() {
+                let _ = writeln!(
+                    stderr,
+                    "error: job '{job_id}' not found (see homeworky status)"
+                );
+            } else {
+                let _ = writeln!(
+                    stderr,
+                    "error: {}",
+                    format_file_read_error("study-guide.md", &layout.study_guide_path(), &err)
+                );
+            }
             return 1;
         }
     };
@@ -2819,7 +2877,7 @@ fn run_workflow_cmd<W: Write, E: Write>(
         );
         return 2;
     };
-    let layout = match data_dir.job(&job_id) {
+    let layout = match require_existing_job(data_dir, &job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -3100,6 +3158,18 @@ fn run_course_add_doc<W: Write, E: Write>(
         let _ = writeln!(stderr, "error: --file <path> is required");
         return 2;
     };
+    if let Err(err) = store.load(id) {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+    if let Err(err) = read_bounded_text_file(&path, MAX_TEXT_FILE_BYTES) {
+        let _ = writeln!(
+            stderr,
+            "error: {}",
+            format_file_read_error("--file", &path, &err)
+        );
+        return 1;
+    }
     match store.add_material_file(id, &path, title.as_deref(), role) {
         Ok(mat) => {
             let _ = writeln!(
@@ -3136,7 +3206,7 @@ fn run_course_attach<W: Write, E: Write>(
         let _ = writeln!(stderr, "usage: homeworky course attach <id> --job <job-id>");
         return 2;
     };
-    let layout = match data_dir.job(job_id) {
+    let layout = match require_existing_job(data_dir, job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -3188,7 +3258,7 @@ fn run_course_remember<W: Write, E: Write>(
         );
         return 2;
     };
-    let layout = match data_dir.job(job_id) {
+    let layout = match require_existing_job(data_dir, job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");

@@ -338,10 +338,29 @@ pub fn run_intake(
         return Err(IntakeError::NoSources);
     }
 
+    preflight_sources(&request.sources)?;
+
     let layout = data_dir.job(&request.job_id)?;
+    let work_existed = layout.work_dir().exists();
     layout.create_work_tree()?;
 
-    let ingested = ingest_sources(&layout, &request.sources)?;
+    match finish_intake(&layout, profile, request) {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            if !work_existed {
+                let _ = fs::remove_dir_all(layout.work_dir());
+            }
+            Err(err)
+        }
+    }
+}
+
+fn finish_intake(
+    layout: &JobLayout,
+    profile: &Profile,
+    request: &IntakeRequest,
+) -> Result<IntakeResult, IntakeError> {
+    let ingested = ingest_sources(layout, &request.sources)?;
     let (brief, requirements, profile_bind) =
         build_brief_and_requirements(profile, request, &ingested);
 
@@ -356,12 +375,12 @@ pub fn run_intake(
 
     write_atomic(&layout.framing_brief_path(), brief.to_markdown().as_bytes())?;
     requirements.write_to_file(&layout.requirements_path())?;
-    profile_bind.write_to_job(&layout)?;
+    profile_bind.write_to_job(layout)?;
     questions_file.write_to_file(&layout.questions_path())?;
-    JobMeta::new(&request.job_id, now_epoch_secs()).write_to_job(&layout)?;
+    JobMeta::new(&request.job_id, now_epoch_secs()).write_to_job(layout)?;
 
     Ok(IntakeResult {
-        layout,
+        layout: layout.clone(),
         brief,
         requirements,
         profile_bind,
@@ -441,23 +460,68 @@ fn classify_text_source_role(label: &str, content: &str) -> SourceRole {
     SourceRole::CurrentAssignment
 }
 
-fn verify_regular_bounded_file(path: &Path) -> Result<(), IntakeError> {
-    let meta = fs::metadata(path)?;
+fn concise_io_reason(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::NotFound => "No such file or directory".to_owned(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_owned(),
+        _ => err.to_string(),
+    }
+}
+
+fn verify_regular_bounded_file(path: &Path, flag: &'static str) -> Result<(), IntakeError> {
+    let meta = fs::metadata(path).map_err(|err| IntakeError::SourceFile {
+        flag,
+        path: path.to_path_buf(),
+        reason: concise_io_reason(&err),
+    })?;
     if !meta.is_file() {
-        return Err(IntakeError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("intake source '{}' is not a regular file", path.display()),
-        )));
+        return Err(IntakeError::SourceFile {
+            flag,
+            path: path.to_path_buf(),
+            reason: "not a regular file".into(),
+        });
     }
     if meta.len() > MAX_INTAKE_FILE_BYTES {
-        return Err(IntakeError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "intake source '{}' exceeds maximum size of {} bytes",
-                path.display(),
-                MAX_INTAKE_FILE_BYTES
-            ),
-        )));
+        return Err(IntakeError::SourceFile {
+            flag,
+            path: path.to_path_buf(),
+            reason: format!("exceeds maximum size of {MAX_INTAKE_FILE_BYTES} bytes"),
+        });
+    }
+    Ok(())
+}
+
+fn preflight_sources(sources: &[IntakeSource]) -> Result<(), IntakeError> {
+    for src in sources {
+        match src {
+            IntakeSource::TextFile(path) => {
+                verify_regular_bounded_file(path, "--file")?;
+                let _ = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--file",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
+            }
+            IntakeSource::PriorExampleFile(path) => {
+                verify_regular_bounded_file(path, "--example")?;
+                let _ = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--example",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
+            }
+            IntakeSource::UnreadFile { path, .. } => {
+                verify_regular_bounded_file(path, "--attach")?;
+                let _ = fs::File::open(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--attach",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
+            }
+            IntakeSource::PastedText { .. }
+            | IntakeSource::PriorExampleText { .. }
+            | IntakeSource::UnfetchedLink(_) => {}
+        }
     }
     Ok(())
 }
@@ -510,8 +574,12 @@ impl IngestAccumulator<'_> {
     fn ingest_one(&mut self, idx: usize, src: &IntakeSource) -> Result<(), IntakeError> {
         match src {
             IntakeSource::TextFile(path) => {
-                verify_regular_bounded_file(path)?;
-                let content = fs::read_to_string(path)?;
+                verify_regular_bounded_file(path, "--file")?;
+                let content = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--file",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
                 let label = file_label(path, "source.txt");
                 let role = classify_text_source_role(&label, &content);
                 self.record_text(
@@ -535,8 +603,12 @@ impl IngestAccumulator<'_> {
                 )
             }
             IntakeSource::PriorExampleFile(path) => {
-                verify_regular_bounded_file(path)?;
-                let content = fs::read_to_string(path)?;
+                verify_regular_bounded_file(path, "--example")?;
+                let content = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--example",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
                 let label = file_label(path, "example.txt");
                 self.record_text(
                     "prior_example_file",
@@ -556,10 +628,16 @@ impl IngestAccumulator<'_> {
                 content.clone(),
             ),
             IntakeSource::UnreadFile { path, kind } => {
-                verify_regular_bounded_file(path)?;
+                verify_regular_bounded_file(path, "--attach")?;
                 let orig_name = file_label(path, "attachment");
                 let safe_name = sanitize_attachment_name(idx + 1, &orig_name);
-                fs::copy(path, self.layout.brief_dir().join(&safe_name))?;
+                fs::copy(path, self.layout.brief_dir().join(&safe_name)).map_err(|err| {
+                    IntakeError::SourceFile {
+                        flag: "--attach",
+                        path: path.clone(),
+                        reason: concise_io_reason(&err),
+                    }
+                })?;
                 let orig_display = path.to_string_lossy().into_owned();
                 self.unread_notes
                     .push((safe_name.clone(), *kind, orig_display.clone()));
@@ -1413,6 +1491,9 @@ pub fn answer_question(
     answer: &str,
 ) -> Result<OpenGap, IntakeError> {
     let layout = data_dir.job(job_id)?;
+    if !layout.work_dir().exists() || !layout.requirements_path().is_file() {
+        return Err(IntakeError::JobNotFound(job_id.to_owned()));
+    }
     let mut qfile = QuestionsFile::read_from_file(&layout.questions_path())?;
     let mut reqs = Requirements::read_from_file(&layout.requirements_path())?;
 
@@ -1727,6 +1808,17 @@ fn collect_implied_requirements(
 pub enum IntakeError {
     /// No input sources were provided.
     NoSources,
+    /// Target job was not found on disk.
+    JobNotFound(String),
+    /// Missing or unreadable input source file.
+    SourceFile {
+        /// CLI flag associated with the source (`--file`, `--example`, `--attach`).
+        flag: &'static str,
+        /// Path provided by the caller.
+        path: PathBuf,
+        /// Concise failure description.
+        reason: String,
+    },
     /// Question ID not found in `questions.json`.
     QuestionNotFound(String),
     /// Invalid identifier or layout rule.
@@ -1745,6 +1837,10 @@ impl fmt::Display for IntakeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSources => write!(f, "intake requires at least one source"),
+            Self::JobNotFound(id) => write!(f, "job '{id}' not found (see homeworky status)"),
+            Self::SourceFile { flag, path, reason } => {
+                write!(f, "cannot read {flag} '{}': {reason}", path.display())
+            }
             Self::QuestionNotFound(id) => write!(f, "question '{id}' not found in questions.json"),
             Self::Path(err) => write!(f, "{err}"),
             Self::Schema(err) => write!(f, "{err}"),

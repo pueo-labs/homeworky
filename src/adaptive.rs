@@ -715,8 +715,7 @@ pub fn run_multipart_adaptive_parts(
     model: &str,
     parts: &[AssignmentPart],
 ) -> Result<MultipartAdaptiveResult, DraftError> {
-    let trusted_cfg = Config::load_or_default(data_dir)
-        .map_err(|e| DraftError::Io(std::io::Error::other(e.to_string())))?;
+    let trusted_cfg = Config::load_or_default(data_dir)?;
     if let Err(denied) = verify_route_authorized_for_run(&trusted_cfg, adapter.id()) {
         return Err(DraftError::Route(RouteError::Protocol(denied.to_string())));
     }

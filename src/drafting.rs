@@ -1340,6 +1340,8 @@ fn invoke_and_log(
 pub enum DraftError {
     /// Invalid or missing precondition.
     InvalidInput(&'static str),
+    /// Target job was not found on disk.
+    JobNotFound(String),
     /// Terminal policy refusal from a route (never auto-rerouted).
     Refusal {
         /// Host or binary.
@@ -1357,6 +1359,12 @@ pub enum DraftError {
     Plan(crate::planner::PlanError),
     /// Path error.
     Path(crate::paths::PathError),
+    /// Schema read/parse error.
+    Schema(crate::schema::SchemaError),
+    /// Profile bind error.
+    Profile(crate::profile::ProfileError),
+    /// Retention/config error.
+    Retention(crate::retention::RetentionError),
     /// Filesystem I/O error.
     Io(io::Error),
 }
@@ -1365,6 +1373,7 @@ impl fmt::Display for DraftError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidInput(msg) => write!(f, "drafting input error: {msg}"),
+            Self::JobNotFound(id) => write!(f, "job '{id}' not found (see homeworky status)"),
             Self::Refusal {
                 host,
                 model,
@@ -1374,6 +1383,9 @@ impl fmt::Display for DraftError {
             Self::Source(err) => write!(f, "{err}"),
             Self::Plan(err) => write!(f, "{err}"),
             Self::Path(err) => write!(f, "{err}"),
+            Self::Schema(err) => write!(f, "{err}"),
+            Self::Profile(err) => write!(f, "{err}"),
+            Self::Retention(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
         }
     }
@@ -1402,6 +1414,24 @@ impl From<crate::planner::PlanError> for DraftError {
 impl From<crate::paths::PathError> for DraftError {
     fn from(value: crate::paths::PathError) -> Self {
         Self::Path(value)
+    }
+}
+
+impl From<crate::schema::SchemaError> for DraftError {
+    fn from(value: crate::schema::SchemaError) -> Self {
+        Self::Schema(value)
+    }
+}
+
+impl From<crate::profile::ProfileError> for DraftError {
+    fn from(value: crate::profile::ProfileError) -> Self {
+        Self::Profile(value)
+    }
+}
+
+impl From<crate::retention::RetentionError> for DraftError {
+    fn from(value: crate::retention::RetentionError) -> Self {
+        Self::Retention(value)
     }
 }
 

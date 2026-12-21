@@ -1224,7 +1224,7 @@ fn map_source_error(err: SourceError) -> DraftError {
             model,
             reason,
         },
-        other => DraftError::Io(io::Error::other(other.to_string())),
+        other => DraftError::Source(other),
     }
 }
 
@@ -1462,14 +1462,14 @@ fn prepare_pipeline_run(
     ),
     DraftError,
 > {
-    let reqs = Requirements::read_from_file(&layout.requirements_path())
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
-    let profile = ProfileBind::read_from_job(layout)
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+    if !layout.work_dir().exists() || !layout.requirements_path().is_file() {
+        return Err(DraftError::JobNotFound(layout.job_id().to_owned()));
+    }
+    let reqs = Requirements::read_from_file(&layout.requirements_path())?;
+    let profile = ProfileBind::read_from_job(layout)?;
 
     check_prior_terminal_refusal(layout)?;
-    let trusted_cfg = Config::load_or_default(data_dir)
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+    let trusted_cfg = Config::load_or_default(data_dir)?;
     for route_id in [options.writer.0.id(), options.judge.0.id()] {
         if let Err(denied) =
             crate::authority::verify_route_authorized_for_run(&trusted_cfg, route_id)
@@ -1613,8 +1613,7 @@ fn ensure_plan_written(
     reqs: &Requirements,
 ) -> Result<(), DraftError> {
     if !layout.plan_path().is_file() {
-        let config = Config::load_or_default(data_dir)
-            .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+        let config = Config::load_or_default(data_dir)?;
         let ledger = read_workspace_ledger(data_dir);
         let env = SystemProbeEnv;
         let inv = detect_routes(&env, &config, None, std::time::Duration::from_secs(1));
@@ -1758,17 +1757,18 @@ pub fn run_retune(
             "retune feedback must not be empty",
         ));
     }
-    let reqs = Requirements::read_from_file(&layout.requirements_path())
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
-    let profile = ProfileBind::read_from_job(layout)
-        .map_err(|e| DraftError::Io(io::Error::other(e.to_string())))?;
+    if !layout.work_dir().exists() || !layout.requirements_path().is_file() {
+        return Err(DraftError::JobNotFound(layout.job_id().to_owned()));
+    }
+    let reqs = Requirements::read_from_file(&layout.requirements_path())?;
+    let profile = ProfileBind::read_from_job(layout)?;
 
     check_prior_terminal_refusal(layout)?;
     let scope = RetuneScope::classify(&clean_feedback);
     if scope == RetuneScope::DraftAndQa && writer.is_none() {
-        return Err(DraftError::Io(io::Error::other(
+        return Err(DraftError::InvalidInput(
             "retune affecting draft content requires a configured writer route",
-        )));
+        ));
     }
     let archive_dir = archive_previous_outputs(layout)?;
 
@@ -1813,11 +1813,9 @@ pub fn run_retune(
             )?;
         }
         RetuneScope::DraftAndQa => {
-            let (w_adapter, w_model) = writer.ok_or_else(|| {
-                DraftError::Io(io::Error::other(
-                    "retune affecting draft content requires a configured writer route",
-                ))
-            })?;
+            let (w_adapter, w_model) = writer.ok_or(DraftError::InvalidInput(
+                "retune affecting draft content requires a configured writer route",
+            ))?;
             let (j_adapter, j_model) = judge.unwrap_or((w_adapter, w_model));
             rerun_stages.push("refine");
             let refine = run_refine_stage(layout, &reqs, &profile, w_adapter, w_model)?;
