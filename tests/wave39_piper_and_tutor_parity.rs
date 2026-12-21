@@ -13,7 +13,7 @@ use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, Profile, ProfileStore};
 use homeworky::read_aloud::{
     LocalTtsBackend, PiperVoiceConfig, ReadAloudError, SpeechSegment, detect_local_piper,
-    synthesize_piper_wav, validate_piper_model_path,
+    speak_local, synthesize_piper_wav, validate_piper_model_path,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -152,4 +152,41 @@ fn piper_synthesize_and_cli_read_produce_wav_safely() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn read_aloud_error_display_and_speak_local_guards() {
+    assert!(
+        ReadAloudError::NoLocalEngine
+            .to_string()
+            .contains("no local OS speech engine")
+    );
+    assert!(
+        ReadAloudError::InvalidConfig("bad model".into())
+            .to_string()
+            .contains("bad model")
+    );
+    assert!(
+        ReadAloudError::CommandFailed("spd-say")
+            .to_string()
+            .contains("spd-say")
+    );
+    assert!(
+        ReadAloudError::Io(std::io::Error::other("broken pipe"))
+            .to_string()
+            .contains("broken pipe")
+    );
+
+    let segs = [SpeechSegment {
+        text: "hello".into(),
+        pause_after_ms: 0,
+    }];
+    assert!(matches!(
+        speak_local(&segs, LocalTtsBackend::Piper),
+        Err(ReadAloudError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        speak_local(&segs, LocalTtsBackend::Unavailable),
+        Err(ReadAloudError::NoLocalEngine)
+    ));
 }

@@ -74,6 +74,8 @@ fn skills_are_identical_and_primary_docs_avoid_em_or_en_dashes() {
         "docs/cli-and-surfaces.md",
         "docs/security.md",
         "docs/output-and-retention.md",
+        "docs/support-matrix.md",
+        "docs/open-questions.md",
         "docs/design/quick-lessons.md",
         "skills/homeworky/SKILL.md",
         "homeworky-plugin/skills/homeworky/SKILL.md",

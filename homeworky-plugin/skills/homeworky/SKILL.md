@@ -20,8 +20,8 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky course add-doc <course-id> --file <doc.md> --role <syllabus|textbook|lecture-notes|formula-sheet|reference>`
 3. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`
-4. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`; bind a class library with `--course`):
-   - `homeworky intake --job <job-id> --profile <id> [--course <course-id>] --file <prompt.txt> [--example <prior.txt>] [--level "<override>"]`
+4. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`; bind a class library with `--course`; optionally transcribe attached PNG/JPEG/WEBP scans locally with `--vision-model`):
+   - `homeworky intake --job <job-id> --profile <id> [--course <course-id>] --file <prompt.txt> [--example <prior.txt>] [--attach <path>] [--vision-model <local-vl-model> --local-url http://127.0.0.1:11434] [--level "<override>"]`
    - Answer open questions via `homeworky answer <job-id> --id Q1 --value "<answer>"`
    - Optionally inspect the A+ Student workflow plan and distill `research/concept-notes.md` via `homeworky workflow <job-id> --write-notes`
 5. Preview the quota plan (dry-run, zero calls) or check job status:
@@ -37,7 +37,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky retune <job-id> --feedback "<one-line adjustment>"`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor; memory stays session-only unless approved in `tutor-notes/`)
-   - `homeworky read <job-id> [--2m | --15m | --full] [--script]`
+   - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`
    - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`
 

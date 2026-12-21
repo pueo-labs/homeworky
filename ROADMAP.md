@@ -4,7 +4,7 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
-## Completed waves (Waves 0 through 36)
+## Completed waves (Waves 0 through 40)
 
 ### Wave 0: Foundations (complete)
 - Repository setup, Apache-2.0 license, architecture/non-goals/research notes, zero-dependency Rust CLI naming the nine stages, and CI checks (`fmt`, `clippy`, `test`).
@@ -118,11 +118,22 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 36: Compact README screenshot gallery and documentation sync (complete)
 - Kept two representative desktop screenshots in `README.md` with a dedicated six-view [screenshots gallery](docs/screenshots.md) and synchronized documentation and skill instructions across Waves 31 through 36 (`tests/wave36_docs_and_readme.rs`).
 
+### Wave 37: Public v0.3.0 release and issue resolution (complete)
+- Shipped `v0.3.0` with green 3-OS GitHub CI (`50875817443`), closed issues #19 through #24, and published native 3-OS binaries and installers via tag `v0.3.0`.
+
+### Wave 38: Strictly local vision-model intake (complete)
+- Added zero-dependency `src/vision.rs` with RFC 4648 base64 encoding, PNG/JPEG/WEBP magic-byte verification, 10 MiB / symlink guards, and loopback-only OpenAI multimodal `/v1/chat/completions`, wired into `homeworky intake --vision-model` and Desktop Studio while preserving raw scans untouched in `brief/` (`tests/wave38_local_vision_intake.rs`).
+
+### Wave 39: Local Piper neural TTS and interactive TUI/MCP Study Buddy tutor parity (complete)
+- Added local neural voice synthesis via `piper` ONNX models (`synthesize_piper_wav` and `homeworky read --piper-model --out`) with non-symlink `.onnx` checks and scrubbed env keys (`src/read_aloud.rs`, `tests/wave39_piper_and_tutor_parity.rs`).
+- Added interactive Study Buddy tutor controls directly in `homeworky-tui` (`u` in Study Guide, `h/e/p/w/i/n/x`) and exposed stateless session-only `tutor` in `homeworky-mcp` (`crates/homeworky-tui`, `crates/homeworky-mcp`).
+
+### Wave 40: Workspace coverage audit, refreshed screenshots, hardening, and docs sync (complete)
+- Verified workspace Rust line coverage via `cargo llvm-cov --workspace --locked`, regenerated all six 1280x800 desktop PNGs against live engine data, ran cross-crate security/dash audits, and updated `docs/support-matrix.md`, `docs/open-questions.md`, `docs/security.md`, `docs/cli-and-surfaces.md`, `README.md`, and `SKILL.md`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.
-- **Local vision-model intake**: optional local multimodal intake (for example via local Ollama vision models) for handwritten math, diagrams, and scanned worksheets alongside existing offline `tesseract` OCR.
-- **Local neural TTS option**: optional user-installed local neural voice engine (such as Piper) alongside existing OS TTS (`say`, Windows SAPI, `spd-say`).
 - **Self-hostable local web app (maybe later)**: an optional local-only browser UI over the exact same engine, job folder, and receipts (still zero telemetry and zero hosted service).
 - **Shared quota/route crate consolidation**: evaluate sharing route and quota accounting primitives with `devvy` once both schemas stabilize.
 

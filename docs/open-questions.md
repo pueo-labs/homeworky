@@ -1,6 +1,6 @@
 # Open questions
 
-In priority order, each with its current status and recommendation. Waves 0 through 25 resolved the core architectural, surface, free-text level, passage-retrieval/ALCE, typed authority-boundary, adaptive check, A+ student workflow, per-class context library, pure-Rust document format, and isolated TLS route questions; remaining open items cover future optional capabilities (vision intake, YouTube editor OAuth, neural local TTS, and crate sharing with devvy).
+In priority order, each with its current status and recommendation. Waves 0 through 40 resolved the core architectural, surface, free-text level, passage-retrieval/ALCE, typed authority-boundary, adaptive check, A+ student workflow, per-class context library, pure-Rust document format, isolated TLS route, local vision intake, and local neural TTS questions; remaining open items cover optional future capabilities (YouTube editor OAuth and crate sharing with devvy).
 
 ## 1. License
 
@@ -21,9 +21,9 @@ Baseline shipped in Waves 2 and 7 (`src/retonr.rs`, `src/deliver.rs`, `README.md
 
 Resolved across Waves 7 and 15: the core `homeworky` CLI stays zero external dependencies (Markdown compose plus optional system `pandoc --sandbox` export), while companion workspace crate `crates/homeworky-docs` (`unsafe_code = "forbid"`, pure Rust `lopdf`, `quick-xml`, and `zip` with `zlib-rs`) delivers bounded PDF text and `AcroForm` extraction, DOCX text and rubric-table extraction, package-preserving DOCX `<w:sdt>`/legacy and ODT form fill-in, and native pure-Rust `.docx` export wired directly into `homeworky-gui`. The survey is in [research/2026-12-06-document-formats.md](research/2026-12-06-document-formats.md).
 
-## 5. Image, photo, screenshot, and scanned-PDF intake (partially resolved)
+## 5. Image, photo, screenshot, and scanned-PDF intake (resolved)
 
-Baseline shipped in Waves 1 and 15: intake preserves images, screenshots, and scanned PDFs untouched in `brief/` and records open gaps (`src/intake.rs`); `crates/homeworky-docs` adds a strictly local, opt-in `tesseract` CLI bridge (`run_local_tesseract_ocr`, off by default, bounded output, scrubbed API key env). Still open: optional local or opted-in vision-model intake for handwritten math and diagrams.
+Resolved across Waves 1, 15, and 38: intake preserves images, screenshots, and scanned PDFs untouched in `brief/` (`src/intake.rs`), `crates/homeworky-docs` provides an opt-in local `tesseract` CLI bridge (`run_local_tesseract_ocr`), and `src/vision.rs` adds strictly local loopback OpenAI-compatible vision transcription (`homeworky intake --vision-model <model>` and Desktop Studio) with 10 MiB, PNG/JPEG/WEBP magic-byte, and symlink checks.
 
 ## 6. Video lessons, transcripts, and terms (partially resolved)
 
@@ -33,9 +33,9 @@ Baseline shipped in Wave 4 (`src/sources.rs`): video scraping is unconditionally
 
 Resolved in Wave 4 (`src/sources.rs`): optional, local, read-only `NemaloCli` integration off by default, calling only official Nemalo commands (`content search` and `content read`) with zero vendored code or Go dependencies.
 
-## 8. Read-aloud engine for the study guide (partially resolved)
+## 8. Read-aloud engine for the study guide (resolved)
 
-Baseline shipped in Wave 7 (`src/read_aloud.rs`): local OS TTS (`say` on macOS, Windows SAPI via PowerShell stdin, `spd-say` on Linux) plus `--script` output, zero TTS crates added. Still open: optional user-installed neural local TTS binary (such as Piper).
+Resolved across Waves 7 and 39 (`src/read_aloud.rs`): local OS TTS (`say` on macOS, Windows SAPI via PowerShell stdin, `spd-say` on Linux), `--script` output, and opt-in local neural synthesis via user-installed `piper` `.onnx` voices (`homeworky read --piper-model <voice.onnx> [--out <speech.wav>]`), with zero TTS crate dependencies.
 
 ## 9. When the assignment's level and the profile disagree (resolved)
 

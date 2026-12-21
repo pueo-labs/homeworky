@@ -278,3 +278,38 @@ fn cli_intake_with_local_vision_preserves_raw_image_and_extracts_tasks_atomicall
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn vision_error_display_variants_preserve_context() {
+    assert!(
+        VisionError::HostedRouteDisallowed("openai".into())
+            .to_string()
+            .contains("openai")
+    );
+    assert!(
+        VisionError::InvalidModel("bad/model".into())
+            .to_string()
+            .contains("bad/model")
+    );
+    assert!(
+        VisionError::InvalidImage("empty".into())
+            .to_string()
+            .contains("empty")
+    );
+    let refusal = VisionError::Refusal {
+        host: "127.0.0.1".into(),
+        model: "qwen2.5vl:7b".into(),
+        reason: "content_filter".into(),
+    };
+    assert!(refusal.to_string().contains("content_filter"));
+    assert!(
+        VisionError::Protocol("missing choices".into())
+            .to_string()
+            .contains("missing choices")
+    );
+    assert!(
+        VisionError::Io(std::io::Error::other("disk full"))
+            .to_string()
+            .contains("disk full")
+    );
+}

@@ -1,6 +1,6 @@
 # Architecture
 
-Implemented across Waves 0 through 36 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-docs`, `crates/homeworky-routes`, `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
+Implemented across Waves 0 through 40 (`src/` core library and CLI with zero external dependencies, plus companion workspace crates `crates/homeworky-docs`, `crates/homeworky-routes`, `crates/homeworky-mcp`, `crates/homeworky-tui`, and `crates/homeworky-gui`, and `homeworky-plugin/`). Facts about outside tools carry the evidence tags from the [research README](research/README.md). Agent and contributor rules, including the invariants, are in [AGENTS.md](../AGENTS.md); enforced security controls are documented in [security.md](security.md) and surface details in [cli-and-surfaces.md](cli-and-surfaces.md).
 
 ## Shape
 
@@ -77,7 +77,7 @@ Accepted sources:
 - A phone photo or a screenshot of a worksheet, prompt, or board
 - A link
 
-In `homeworky-gui`, `crates/homeworky-docs` extracts text, rubric tables, and form fields from `.pdf`, `.docx`, and `.odt` locally in pure Rust and supports opt-in offline `tesseract` OCR for scanned PDFs and images; unextracted photos and scans stay preserved in `brief/` and surface as gaps. Local multimodal vision intake remains tracked under [open questions](open-questions.md).
+In `homeworky-gui`, `crates/homeworky-docs` extracts text, rubric tables, and form fields from `.pdf`, `.docx`, and `.odt` locally in pure Rust and supports opt-in offline `tesseract` OCR for scanned PDFs and images. For handwritten scans and diagrams, `src/vision.rs` (`homeworky intake --vision-model <model>` and the Desktop New Assignment input) transcribes images through strictly loopback OpenAI-compatible vision endpoints (`BillingPool::Local`) while keeping original photos untouched in `brief/`. Local read-aloud (`src/read_aloud.rs`) supports OS speech backends plus opt-in local neural voice synthesis via `piper` ONNX models (`--piper-model <voice.onnx>`), and the optional Study Buddy tutor runs across CLI, Desktop Studio, TUI, and stateless MCP.
 
 From those sources, plus the bound profile and any prior work or class materials the user includes, intake writes a framing brief:
 
