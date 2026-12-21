@@ -2,6 +2,21 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+Deliverable reliability, QA-provenance binding, date-aware evidence verification, optional Study Buddy tutor, security hardening, and refreshed documentation (Waves 31 through 36).
+
+### Added
+
+- **Optional Study Buddy tutor pilot with learner-controlled memory (Wave 34, `src/tutor.rs`, `src/study_guide.rs`, `crates/homeworky-gui`, `crates/homeworky-tui`, `tests/wave34_study_buddy_tutor.rs`)**: added opt-in `homeworky tutor` (`Plain` first and `StudyBuddy` personas), `"Talk through the key lessons"` entry inside the Desktop Study Guide view, subtle TUI Study Guide pointer, concise grounded openers, guilt-free `stop`, approach switching (`Number Line`, `Visual Bar Model`, `Common-Unit Steps`), fraction mis-step diagnosis built on `ExactRational`, anti-parasocial and local-only boundaries, private `tutor-notes/<profile-id>/<course-id>.json` storage with preview-before-save approval, resurface Edit/Delete/Continue-without-note controls, bounded export/restore, and an offline held-out transfer evaluation.
+- **Optional permission-gated fresh public web lookup and date-disambiguation checks (Wave 33, `src/sources.rs`, `src/passages.rs`, `src/deliver.rs`, `src/qa.rs`, `src/cli.rs`, `tests/wave33_fresh_web_lookup.rs`)**: added fresh web lookup when assignments need current public sources with minimal stripped queries, syndication deduplication, distinct `event_date` / `published_date` / `updated_date` and `WebSourceRole` metadata, frozen workspace web snapshots, and structured `web_lookup_status` surfacing in `handoff.md`, `receipt.json`, and `homeworky status`.
+- **QA-bound handoffs, receipts, and claim-preserving diff guard (Wave 32, `src/qa.rs`, `src/passages.rs`, `src/deliver.rs`, `tests/wave32_handoff_qa_binding.rs`)**: bound `handoff.md`, `deliverable-meta.json`, and `receipt.json` to `draft/qa-checked-draft.md` SHA-256 provenance, rejected polish edits that drop negations, alter qualifier scope, or swap `[S<n>]` citations while keeping `qa-checked-draft.md` intact, and preserved zero-call resume on unchanged restarts.
+- **Desktop screenshots gallery and documentation sync (Wave 36, `README.md`, `docs/screenshots.md`, `tests/wave36_docs_and_readme.rs`)**: narrowed `README.md` to two representative screenshots while moving all six views into [docs/screenshots.md](docs/screenshots.md), and synchronized docs and portable `SKILL.md` copies.
+
+### Fixed
+
+- **Atomic intake rollback and single-prefix CLI/MCP errors (Waves 31 & 35, `src/intake.rs`, `src/drafting.rs`, `src/deliver.rs`, `src/student_workflow.rs`, `src/cli.rs`, `crates/homeworky-mcp`, `tests/wave31_intake_and_cli_errors.rs`, `tests/security_and_bug_regressions.rs`)**: rolled back newly created `work/<job-id>/` folders when intake preflight or source reading fails, eliminated double `I/O error:` prefixes across CLI and MCP job commands, bounded temporal metadata and web-status readers, enforced symlink and 64-note bundle limits in `TutorNoteStore`, and synced `subcommand_help` flags.
+
 ## [0.2.0] - 2026-12-15
 
 Major feature, workflow, native desktop studio, multilingual eval library, and 3-OS release milestone (Waves 11 through 30).
