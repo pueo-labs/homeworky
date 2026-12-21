@@ -2,6 +2,16 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.4.0] - 2026-12-21
+
+### Added
+- Strictly local vision-model intake (`src/vision.rs`, `homeworky intake --vision-model`, and desktop intake Vision Model input) supporting PNG, JPEG, and WEBP scans over loopback HTTP endpoints while keeping raw image files untouched in `brief/`.
+- Local offline neural speech synthesis via Piper (`src/read_aloud.rs`, `homeworky read --piper-model --piper-bin --out`) with `.onnx` regular-file and symlink validation plus environment-stripped `stdin` text piping.
+- Cross-surface Study Buddy tutor parity: interactive Study Buddy tutor controls in the terminal UI (`crates/homeworky-tui` Tab 3) and stateless session-only MCP `tutor` tool (`crates/homeworky-mcp`) that never reads or writes saved tutor notes.
+
+### Changed
+- Audited workspace test coverage (`83.83%` lines, `80.29%` regions, `81.96%` functions), regenerated and verified all 6 desktop screenshots, and synchronized support matrix, CLI, security, architecture, roadmap, README, and skill docs.
+
 ## [0.3.0] - 2026-12-21
 
 Deliverable reliability, QA-provenance binding, date-aware evidence verification, optional Study Buddy tutor, security hardening, and refreshed documentation (Waves 31 through 36).
