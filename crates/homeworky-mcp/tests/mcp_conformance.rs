@@ -11,8 +11,8 @@ use homeworky::cli;
 use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, Profile, ProfileStore};
 use homeworky_mcp::{
-    AnswerParams, HomeworkyMcpServer, JobIdParams, PlanParams, QuizParams, ResumeParams, SKILL_MD,
-    SKILL_URI, StartParams, TutorParams, serve_http_loopback,
+    AnswerParams, CheckParams, HomeworkyMcpServer, JobIdParams, MAX_MCP_CHECK_BYTES, PlanParams,
+    QuizParams, ResumeParams, SKILL_MD, SKILL_URI, StartParams, TutorParams, serve_http_loopback,
 };
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -151,7 +151,7 @@ async fn streamable_http_2026_07_28_discover_tools_and_skills_conform() {
     .await;
     assert_eq!(list_status, StatusCode::OK, "tools/list body: {list_text}");
     for tool in [
-        "plan", "start", "status", "answer", "resume", "receipt", "quiz", "tutor",
+        "plan", "start", "status", "answer", "resume", "receipt", "quiz", "tutor", "check",
     ] {
         assert!(list_text.contains(tool), "missing tool {tool}");
     }
@@ -439,6 +439,83 @@ async fn verify_stateless_mcp_tutor(server: &HomeworkyMcpServer, data: &DataDir)
         .0;
     assert_eq!(switched.approach, "Visual Bar Model");
     assert!(!data.tutor_notes_dir().exists());
+
+    verify_mcp_check_modes(server).await;
+}
+
+async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
+    let job_chk = server
+        .check(Parameters(CheckParams {
+            mode: "job".into(),
+            job_id: Some("rainwater-mcp".into()),
+            expr: None,
+            value: None,
+            from_unit: None,
+            to_unit: None,
+            table_text: None,
+            x_col: None,
+            y_col: None,
+        }))
+        .await
+        .expect("check job")
+        .0;
+    assert_eq!(job_chk.mode, "job");
+    assert!(job_chk.summary.contains("coherence="));
+    assert!(job_chk.details.get("citation_support").is_some());
+
+    let math_chk = server
+        .check(Parameters(CheckParams {
+            mode: "math".into(),
+            job_id: None,
+            expr: Some("2^3 + 3/4".into()),
+            value: None,
+            from_unit: None,
+            to_unit: None,
+            table_text: None,
+            x_col: None,
+            y_col: None,
+        }))
+        .await
+        .expect("check math")
+        .0;
+    assert!(math_chk.passed);
+    assert_eq!(math_chk.details["exact"], "35/4");
+
+    let si_chk = server
+        .check(Parameters(CheckParams {
+            mode: "si_convert".into(),
+            job_id: None,
+            expr: None,
+            value: Some("2.5".into()),
+            from_unit: Some("km".into()),
+            to_unit: Some("m".into()),
+            table_text: None,
+            x_col: None,
+            y_col: None,
+        }))
+        .await
+        .expect("check si")
+        .0;
+    assert!(si_chk.passed);
+    assert_eq!(si_chk.details["exact"], "2500");
+
+    let table_chk = server
+        .check(Parameters(CheckParams {
+            mode: "table".into(),
+            job_id: None,
+            expr: None,
+            value: None,
+            from_unit: None,
+            to_unit: None,
+            table_text: Some("| x | y |\n|---|---|\n| 1 | 3 |\n| 2 | 5 |\n| 3 | 7 |\n".into()),
+            x_col: Some("x".into()),
+            y_col: Some("y".into()),
+        }))
+        .await
+        .expect("check table")
+        .0;
+    assert!(table_chk.passed);
+    assert_eq!(table_chk.details["regression"]["slope"], 2.0);
 }
 
 async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
@@ -488,6 +565,57 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
         .err()
         .expect("missing tutor job");
     assert!(missing_tutor.message.contains("not found"));
+
+    let missing_check_job = server
+        .check(Parameters(CheckParams {
+            mode: "job".into(),
+            job_id: Some("nonexistent-job-id".into()),
+            expr: None,
+            value: None,
+            from_unit: None,
+            to_unit: None,
+            table_text: None,
+            x_col: None,
+            y_col: None,
+        }))
+        .await
+        .err()
+        .expect("missing check job");
+    assert!(missing_check_job.message.contains("not found"));
+
+    assert!(
+        server
+            .check(Parameters(CheckParams {
+                mode: "unknown_mode".into(),
+                job_id: None,
+                expr: None,
+                value: None,
+                from_unit: None,
+                to_unit: None,
+                table_text: None,
+                x_col: None,
+                y_col: None,
+            }))
+            .await
+            .is_err()
+    );
+
+    assert!(
+        server
+            .check(Parameters(CheckParams {
+                mode: "table".into(),
+                job_id: None,
+                expr: None,
+                value: None,
+                from_unit: None,
+                to_unit: None,
+                table_text: Some("a,b\n".repeat(MAX_MCP_CHECK_BYTES / 2)),
+                x_col: None,
+                y_col: None,
+            }))
+            .await
+            .is_err()
+    );
 }
 
 async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &DataDir) {

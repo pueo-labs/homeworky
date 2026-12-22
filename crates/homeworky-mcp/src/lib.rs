@@ -6,8 +6,8 @@
 //!   extension), with `2025-11-25` compatibility for legacy `initialize` clients.
 //! - No sampling and no roots capabilities advertised.
 //! - Bounded default tool grant: exposes only stateless job verbs (`plan`, `start`, `status`,
-//!   `answer`, `resume`, `receipt`, and opt-in `quiz`). No profile admin, no credentials,
-//!   and no arbitrary filesystem access.
+//!   `answer`, `resume`, `receipt`, read-only `check`, opt-in `quiz`, and stateless `tutor`).
+//!   No profile admin, no credentials, no shell code execution, and no arbitrary filesystem access.
 //! - Form-mode elicitation for non-secret gaps only, backed by `questions.json` shared with
 //!   `homeworky answer`.
 //! - All logs go strictly to `stderr`; `stdout` is reserved exclusively for MCP stdio framing.
@@ -21,12 +21,15 @@ use std::time::Duration;
 
 use axum::Router;
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use homeworky::checks::{ExactRat, convert_si_quantity, eval_exact_arithmetic};
+use homeworky::coherence::audit_document_coherence;
 use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
+use homeworky::data_checks::{analyze_table, parse_delimited_table, parse_markdown_table};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
 use homeworky::fun::{FunTone, StudyBuddy};
 use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
-use homeworky::passages::read_citation_support_summary;
+use homeworky::passages::{read_citation_support_summary, verify_draft_citation_support};
 use homeworky::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
 use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use homeworky::profile::{CivilDate, EducationLevel, ProfileBind, ProfileStore};
@@ -287,6 +290,45 @@ pub struct ReceiptOutput {
     pub receipt_path: String,
     /// Parsed `receipt.json` payload (host/model per call, refusals, `retonr` limits).
     pub receipt: serde_json::Value,
+}
+
+/// Maximum text input payload accepted by the stateless MCP `check` tool (256 KiB).
+pub const MAX_MCP_CHECK_BYTES: usize = 256 * 1024;
+
+/// Input for the read-only deterministic `check` tool (`job`, `math`, `si_convert`, `table`).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheckParams {
+    /// Verification mode: `job`, `math`, `si_convert`, or `table`.
+    pub mode: String,
+    /// Validated job identifier (required when `mode == "job"`).
+    pub job_id: Option<String>,
+    /// Exact rational arithmetic expression (required when `mode == "math"`).
+    pub expr: Option<String>,
+    /// Numeric value string for `si_convert` (required when `mode == "si_convert"`).
+    pub value: Option<String>,
+    /// Source SI unit string (required when `mode == "si_convert"`).
+    pub from_unit: Option<String>,
+    /// Target SI unit string (required when `mode == "si_convert"`).
+    pub to_unit: Option<String>,
+    /// Bounded Markdown pipe table or RFC-4180 CSV/TSV text (required when `mode == "table"`).
+    pub table_text: Option<String>,
+    /// Predictor column name for optional `OLS` linear regression in `table` mode.
+    pub x_col: Option<String>,
+    /// Response column name for optional `OLS` linear regression in `table` mode.
+    pub y_col: Option<String>,
+}
+
+/// Structured output for `check` (`outputSchema`).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CheckOutput {
+    /// Verification mode executed.
+    pub mode: String,
+    /// Whether deterministic verification checks succeeded.
+    pub passed: bool,
+    /// Concise human-readable verification summary.
+    pub summary: String,
+    /// Structured verification details (`citation_support`, `coherence`, `exact`, `regression`, etc.).
+    pub details: serde_json::Value,
 }
 
 /// Input for the opt-in `quiz` tool.
@@ -964,6 +1006,228 @@ impl HomeworkyMcpServer {
         .map_err(|e| McpError::internal_error(e.to_string(), None))??;
         Ok(Json(out))
     }
+
+    /// Read-only deterministic verification (`job`, `math`, `si_convert`, `table`; zero exec/network).
+    #[tool(
+        name = "check",
+        description = "Read-only deterministic verification without code execution or network access. Modes: job (citation support, global coherence, evidence matrix), math (exact arithmetic), si_convert (exact SI conversion), or table (Markdown/CSV/TSV stats + OLS)."
+    )]
+    pub async fn check(
+        &self,
+        Parameters(params): Parameters<CheckParams>,
+    ) -> Result<Json<CheckOutput>, McpError> {
+        let data_dir = (*self.data_dir).clone();
+        let mode = params.mode.trim().to_ascii_lowercase();
+        let out = tokio::task::spawn_blocking(move || match mode.as_str() {
+            "job" => run_mcp_check_job(&data_dir, &params),
+            "math" => run_mcp_check_math(&params),
+            "si_convert" => run_mcp_check_si_convert(&params),
+            "table" => run_mcp_check_table(&params),
+            other => Err(McpError::invalid_params(
+                format!("unknown check mode '{other}' (expected job|math|si_convert|table)"),
+                None,
+            )),
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))??;
+        Ok(Json(out))
+    }
+}
+
+fn format_exact_rat(rat: ExactRat) -> String {
+    if rat.den == 1 {
+        rat.num.to_string()
+    } else {
+        format!("{}/{}", rat.num, rat.den)
+    }
+}
+
+fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOutput, McpError> {
+    let job_id = params
+        .job_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::invalid_params("mode 'job' requires job_id", None))?;
+    let layout = data_dir
+        .job(job_id)
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+    if !layout.work_dir().exists() && !layout.output_dir().exists() {
+        return Err(McpError::invalid_params(
+            format!("job '{job_id}' not found"),
+            None,
+        ));
+    }
+
+    let draft_path = [
+        layout.output_dir().join("deliverable.md"),
+        layout.output_dir().join("filled-draft.md"),
+        layout.draft_dir().join("full-draft.md"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .ok_or_else(|| McpError::invalid_params(format!("no draft found for '{job_id}'"), None))?;
+    let draft = read_bounded_text_file(&draft_path, MAX_TEXT_FILE_BYTES)
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+    let citation_report = verify_draft_citation_support(layout.work_dir(), &draft, &sources);
+    let citation = citation_report.to_summary();
+    let coherence = audit_document_coherence(&draft);
+    let matrix_json: serde_json::Value = read_bounded_text_file(
+        &layout.research_dir().join("evidence-matrix.json"),
+        MAX_TEXT_FILE_BYTES,
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or(serde_json::Value::Null);
+
+    let citation_val: serde_json::Value =
+        serde_json::from_str(&citation.to_json().to_compact_string())
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    let coherence_val: serde_json::Value =
+        serde_json::from_str(&coherence.to_json().to_compact_string())
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+    let passed =
+        citation_report.all_cited_claims_supported() && coherence.coherence_score_pct >= 70;
+    let summary = format!(
+        "{}; coherence={}%, {} finding(s)",
+        citation.one_line_summary(),
+        coherence.coherence_score_pct,
+        coherence.findings.len()
+    );
+    Ok(CheckOutput {
+        mode: "job".into(),
+        passed,
+        summary,
+        details: serde_json::json!({
+            "job_id": job_id,
+            "citation_support": citation_val,
+            "coherence": coherence_val,
+            "evidence_matrix": matrix_json,
+        }),
+    })
+}
+
+fn run_mcp_check_math(params: &CheckParams) -> Result<CheckOutput, McpError> {
+    let expr = params
+        .expr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::invalid_params("mode 'math' requires non-empty expr", None))?;
+    if expr.len() > MAX_MCP_CHECK_BYTES {
+        return Err(McpError::invalid_params("expr exceeds maximum size", None));
+    }
+    let rat = eval_exact_arithmetic(expr).ok_or_else(|| {
+        McpError::invalid_params(format!("could not evaluate expression '{expr}'"), None)
+    })?;
+    let exact = format_exact_rat(rat);
+    let approx = rat.to_f64();
+    Ok(CheckOutput {
+        mode: "math".into(),
+        passed: true,
+        summary: format!("{expr} = {exact} ({approx:.6})"),
+        details: serde_json::json!({
+            "expression": expr,
+            "exact": exact,
+            "approx": approx,
+        }),
+    })
+}
+
+fn run_mcp_check_si_convert(params: &CheckParams) -> Result<CheckOutput, McpError> {
+    let val_str = params
+        .value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::invalid_params("mode 'si_convert' requires value", None))?;
+    let from_u = params
+        .from_unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::invalid_params("mode 'si_convert' requires from_unit", None))?;
+    let to_u = params
+        .to_unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| McpError::invalid_params("mode 'si_convert' requires to_unit", None))?;
+    let parsed_val = ExactRat::parse(val_str).ok_or_else(|| {
+        McpError::invalid_params(format!("invalid rational value '{val_str}'"), None)
+    })?;
+    let converted = convert_si_quantity(parsed_val, from_u, to_u).ok_or_else(|| {
+        McpError::invalid_params(
+            format!("incompatible or unknown SI units: '{from_u}' -> '{to_u}'"),
+            None,
+        )
+    })?;
+    let exact = format_exact_rat(converted);
+    let approx = converted.to_f64();
+    Ok(CheckOutput {
+        mode: "si_convert".into(),
+        passed: true,
+        summary: format!("{val_str} {from_u} = {exact} {to_u} ({approx:.6})"),
+        details: serde_json::json!({
+            "input_value": val_str,
+            "from_unit": from_u,
+            "to_unit": to_u,
+            "exact": exact,
+            "approx": approx,
+        }),
+    })
+}
+
+fn run_mcp_check_table(params: &CheckParams) -> Result<CheckOutput, McpError> {
+    let text = params
+        .table_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            McpError::invalid_params("mode 'table' requires non-empty table_text", None)
+        })?;
+    if text.len() > MAX_MCP_CHECK_BYTES {
+        return Err(McpError::invalid_params(
+            format!("table_text exceeds maximum size of {MAX_MCP_CHECK_BYTES} bytes"),
+            None,
+        ));
+    }
+    if params.x_col.is_some() ^ params.y_col.is_some() {
+        return Err(McpError::invalid_params(
+            "x_col and y_col must be supplied together",
+            None,
+        ));
+    }
+
+    let table_data = if let Some(md) = parse_markdown_table(text) {
+        md
+    } else {
+        let first_line = text.lines().next().unwrap_or("");
+        let delim = if first_line.contains('\t') && !first_line.contains(',') {
+            '\t'
+        } else {
+            ','
+        };
+        parse_delimited_table(text, delim).map_err(|e| McpError::invalid_params(e, None))?
+    };
+
+    let report = analyze_table(
+        &table_data,
+        params.x_col.as_deref(),
+        params.y_col.as_deref(),
+    );
+    let ok = params.x_col.is_none() || report.regression.is_some();
+    let details: serde_json::Value = serde_json::from_str(&report.to_json().to_compact_string())
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    Ok(CheckOutput {
+        mode: "table".into(),
+        passed: ok,
+        summary: report.format_verified_summary().trim().to_owned(),
+        details,
+    })
 }
 
 fn parse_mcp_tutor_presentation(raw: Option<&str>) -> Result<TutorPresentation, McpError> {
