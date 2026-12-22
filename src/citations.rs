@@ -252,10 +252,25 @@ fn bibtex_escape(raw: &str) -> String {
             '{' => out.push_str("\\{"),
             '}' => out.push_str("\\}"),
             '\\' => out.push_str("\\textbackslash{}"),
+            '%' => out.push_str("\\%"),
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => out.push(' '),
             _ => out.push(ch),
         }
     }
     out
+}
+
+fn sanitize_bibtex_key(raw: &str, fallback_idx: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control() && !matches!(c, '{' | '}' | ',' | '%'))
+        .collect();
+    if cleaned.is_empty() {
+        format!("source_{}", fallback_idx + 1)
+    } else {
+        cleaned
+    }
 }
 
 /// Exports deduplicated-key `@misc` / `@article` entries as standard `BibTeX`.
@@ -264,9 +279,10 @@ pub fn export_bibtex(entries: &[BibEntry]) -> String {
     let mut out = String::new();
     let mut seen_keys = HashSet::new();
     for (idx, e) in entries.iter().enumerate() {
-        let mut key = e.cite_key.clone();
+        let base_key = sanitize_bibtex_key(&e.cite_key, idx);
+        let mut key = base_key.clone();
         if !seen_keys.insert(key.clone()) {
-            key = format!("{}_{}", e.cite_key, idx + 1);
+            key = format!("{base_key}_{}", idx + 1);
             seen_keys.insert(key.clone());
         }
         let kind = if !e.authors.is_empty() && e.year.is_some() {
@@ -281,7 +297,7 @@ pub fn export_bibtex(entries: &[BibEntry]) -> String {
             let _ = writeln!(out, "  author = {{{}}},", joined.join(" and "));
         }
         if let Some(yr) = &e.year {
-            let _ = writeln!(out, "  year = {{{yr}}},");
+            let _ = writeln!(out, "  year = {{{}}},", bibtex_escape(yr));
         }
         if e.url_or_citation.starts_with("http://") || e.url_or_citation.starts_with("https://") {
             let _ = writeln!(out, "  url = {{{}}},", bibtex_escape(&e.url_or_citation));

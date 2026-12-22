@@ -202,14 +202,111 @@ pub fn extract_fenced_code_blocks(markdown: &str) -> Vec<FencedCodeBlock> {
     blocks
 }
 
-/// Deterministically scans source lines (skipping pure comment lines) for forbidden network,
-/// process-spawn, or destructive shell primitives before spawning any local runtime.
+fn strip_python_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    for ch in source.chars() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+                out.push('\n');
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q || ch == '\n' {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '#' {
+            in_comment = true;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_c_style_comments(source: &str, track_single_quotes: bool) -> String {
+    #[derive(Clone, Copy)]
+    enum State {
+        Code,
+        LineComment,
+        BlockComment,
+        Str(char),
+    }
+
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    let mut state = State::Code;
+
+    while let Some(ch) = chars.next() {
+        match state {
+            State::LineComment => {
+                if ch == '\n' {
+                    out.push('\n');
+                    state = State::Code;
+                }
+            }
+            State::BlockComment => {
+                if ch == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    out.push(' ');
+                    state = State::Code;
+                } else if ch == '\n' {
+                    out.push('\n');
+                }
+            }
+            State::Str(q) => {
+                out.push(ch);
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                } else if ch == q {
+                    state = State::Code;
+                }
+            }
+            State::Code => {
+                if ch == '/' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    state = State::LineComment;
+                } else if ch == '/' && chars.peek() == Some(&'*') {
+                    chars.next();
+                    state = State::BlockComment;
+                } else if ch == '"' || (track_single_quotes && (ch == '\'' || ch == '`')) {
+                    out.push(ch);
+                    state = State::Str(ch);
+                } else {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Scans comment-stripped source lines for disallowed network, subprocess, dynamic code
+/// loading, and destructive filesystem tokens before opt-in execution.
 #[must_use]
 pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
     const COMMON_FORBIDDEN: &[&str] = &["rm -rf", "http://", "https://", "fetch("];
     const PYTHON_FORBIDDEN: &[&str] = &[
         "import socket",
         "from socket",
+        "socket.",
         "import urllib",
         "from urllib",
         "import requests",
@@ -223,11 +320,30 @@ pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
         "subprocess.",
         "os.system",
         "os.popen",
+        "os.remove",
+        "os.unlink",
+        "os.rmdir",
         "shutil.rmtree",
+        "pathlib.path",
         "__import__(",
+        "import importlib",
+        "from importlib",
+        "importlib.",
+        "import ctypes",
+        "from ctypes",
+        "ctypes.",
+        "exec(",
+        "eval(",
+        "compile(",
+        "open(",
     ];
     const NODE_FORBIDDEN: &[&str] = &[
         "child_process",
+        "node:child_process",
+        "node:fs",
+        "node:http",
+        "node:https",
+        "node:net",
         "http.request",
         "https.request",
         "net.connect",
@@ -236,7 +352,14 @@ pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
         "require(\"http\")",
         "require('https')",
         "require(\"https\")",
+        "require('fs')",
+        "require(\"fs\")",
+        "from 'fs'",
+        "from \"fs\"",
         "eval(",
+        "new function(",
+        "process.env",
+        "deno.",
     ];
     const RUST_FORBIDDEN: &[&str] = &[
         "std::net",
@@ -246,6 +369,13 @@ pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
         "std::process::command",
         "process::command",
         "fs::remove_dir_all",
+        "std::fs",
+        "include_str!",
+        "include_bytes!",
+        "option_env!",
+        "env!(",
+        "unsafe ",
+        "unsafe{",
     ];
 
     let lang_tokens = match lang {
@@ -254,16 +384,16 @@ pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
         CodeLanguage::Rust => RUST_FORBIDDEN,
     };
 
+    let stripped = match lang {
+        CodeLanguage::Python => strip_python_comments(source),
+        CodeLanguage::Node => strip_c_style_comments(source, true),
+        CodeLanguage::Rust => strip_c_style_comments(source, false),
+    };
+
     let mut warnings = Vec::new();
-    for (idx, line) in source.lines().enumerate() {
+    for (idx, line) in stripped.lines().enumerate() {
         let trimmed = line.trim();
-        let is_comment = match lang {
-            CodeLanguage::Python => trimmed.starts_with('#'),
-            CodeLanguage::Node | CodeLanguage::Rust => {
-                trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
-            }
-        };
-        if trimmed.is_empty() || is_comment {
+        if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
