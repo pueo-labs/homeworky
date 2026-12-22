@@ -279,6 +279,8 @@ fn extract_non_year_numbers(text: &str) -> Vec<String> {
     let mut nums = Vec::new();
     let mut seen = HashSet::new();
     let mut cur = String::new();
+    let mut prev_char: Option<char> = None;
+    let mut skip_unit_exp = false;
     let flush = |raw: &str, seen: &mut HashSet<String>, nums: &mut Vec<String>| {
         let clean = raw.trim_matches(|c| c == '.' || c == ',').replace(',', "");
         if clean.is_empty() || !clean.chars().any(|c| c.is_ascii_digit()) {
@@ -296,12 +298,29 @@ fn extract_non_year_numbers(text: &str) -> Vec<String> {
         }
     };
     for ch in text.chars() {
+        if skip_unit_exp {
+            if ch.is_ascii_digit() || (prev_char == Some('^') && ch == '-') {
+                prev_char = Some(ch);
+                continue;
+            }
+            skip_unit_exp = false;
+        }
+        if ch == '^' && prev_char.is_some_and(|c| c.is_ascii_alphabetic()) {
+            if !cur.is_empty() {
+                flush(&cur, &mut seen, &mut nums);
+                cur.clear();
+            }
+            skip_unit_exp = true;
+            prev_char = Some(ch);
+            continue;
+        }
         if ch.is_ascii_digit() || ((ch == '.' || ch == ',') && !cur.is_empty()) {
             cur.push(ch);
         } else if !cur.is_empty() {
             flush(&cur, &mut seen, &mut nums);
             cur.clear();
         }
+        prev_char = Some(ch);
     }
     if !cur.is_empty() {
         flush(&cur, &mut seen, &mut nums);

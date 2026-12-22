@@ -2,6 +2,19 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.7.0] - 2026-12-21
+
+### Added
+- **Opt-in loopback local embedding hybrid retrieval with Reciprocal Rank Fusion (`src/embeddings.rs`, `src/passages.rs`, `src/retention.rs`, Issue `#30`, Wave 61)**: added zero-dependency `LocalOpenAiEmbeddingAdapter` strictly enforcing `http://127.0.0.1`/`localhost`/`[::1]` and `BillingPool::Local` against `/v1/embeddings`, exact `cosine_similarity`, Cormack `reciprocal_rank_fusion` (`k = 60`), content-addressed disk caching (`research/embeddings-cache.json`, bounded to `1,024` entries), optional `Config::embedding_model`, and deterministic offline fallback to BM25+ + MMR across Stages 2 and 4 (`research/retrieved-passages.json` `retrieval_mode`).
+- **Opt-in sandboxed local code verification harness (`src/code_verify.rs`, `src/cli.rs`, Issue `#31`, Wave 62)**: added deterministic static safety pre-scanning (`scan_code_safety`) plus scrubbed-env (`env_clear()`), isolated ephemeral scratch-dir, wall-clock timeout-bounded verification (`python3`/`python`, `node`, `rustc`) gated explicitly behind `--allow-exec` via `homeworky check --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec] [--json]`.
+- **Opt-in layout-preserving PDF and formula sidecar (`crates/homeworky-docs/src/sidecar.rs`, Issue `#31`, Wave 63)**: added bounded local `Docling` / `Marker` CLI integration (`ExtractOptions::pdf_sidecar`, `%PDF-` magic-byte check, symlink rejection, API-key scrubbing, wall-clock timeout, LaTeX math and GFM table counters) with transparent fallback to the pure-Rust PDF extractor.
+- **Read-only MCP `check` tool (`crates/homeworky-mcp`, Wave 64)**: added stateless `check` tool covering `job` (citation support, global coherence, Evidence Matrix), `math`, `si_convert`, and `table` (Markdown/CSV/TSV stats + OLS) with zero subprocess execution or network calls.
+- **Unified `v0.7.0` ablation suite (`tests/wave65_v070_ablations.rs`, Wave 65)**: benchmarks `0/4 -> 4/4` multi-topic paraphrase Recall@1 lift under Hybrid RRF, `0/5` FP + `5/5` TP static code scanning, and end-to-end Evidence Matrix + Coherence + citations + exact math/SI/OLS grounding.
+
+### Fixed and Changed
+- Fixed unit-exponent number filtering (`cm^3`, `kg/m^3`) in `src/synthesis.rs` (`extract_non_year_numbers`) so dimensional exponents no longer masquerade as overlapping data scalars when detecting `NumericDivergence`.
+- Raised verified workspace test coverage to **`85.18%` lines** (`37,076` lines total), **`81.52%` regions**, and **`83.64%` functions** via `cargo llvm-cov --workspace --locked --summary-only`, and updated all workspace docs and portable skills for `0.7.0`.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

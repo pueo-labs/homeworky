@@ -181,10 +181,23 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 59: Unified `v0.6.0` ablation suite, `85.53%` workspace coverage audit, and release readiness (complete)
 - Added `tests/wave59_v060_ablations.rs`, verified `85.53%` workspace line coverage via `cargo llvm-cov --workspace --locked`, updated [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) and docs/skills, and bumped to `0.6.0`.
 
+### Wave 61: Opt-in local embedding hybrid retrieval (`RRF` over BM25+ and loopback `/v1/embeddings`) (complete, closes Issue #30)
+- Added `src/embeddings.rs` (`LocalOpenAiEmbeddingAdapter`, `cosine_similarity`, `reciprocal_rank_fusion` with `k = 60`, `1,024`-entry `embeddings-cache.json`), `Config::embedding_model` in `src/retention.rs`, and `retrieve_relevant_passages_hybrid` in `src/passages.rs` wired into `src/sources.rs` and `src/drafting.rs` with deterministic BM25+ + MMR fallback (`tests/wave61_hybrid_rrf_embeddings.rs`).
+
+### Wave 62: Opt-in sandboxed local code verification harness (complete, closes Issue #31 Part A)
+- Added `src/code_verify.rs` with static safety scanning (`scan_code_safety`), strict opt-in (`--allow-exec`), `env_clear()`, isolated RAII scratch directory, loopback proxy traps, and wall-clock kill timeouts across Python, Node, and Rust via `homeworky check --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec] [--json]` (`tests/wave62_sandboxed_code_verifier.rs`).
+
+### Wave 63: Opt-in layout-preserving `Docling` / `Marker` PDF sidecar bridge (complete, closes Issue #31 Part B)
+- Added `crates/homeworky-docs/src/sidecar.rs` (`PdfSidecarKind::Auto | Docling | Marker`, `%PDF-` magic-byte check, API-key scrubbing, wall-clock timeout, LaTeX math and GFM table counters) integrated into `ExtractOptions::pdf_sidecar` with fallback to the pure-Rust PDF extractor (`crates/homeworky-docs/tests/sidecar_pdf_bridge.rs`).
+
+### Wave 64: Cross-surface read-only MCP `check` tool parity (complete)
+- Added stateless `check` tool (`job`, `math`, `si_convert`, `table` modes, bounded `256 KiB`, zero execution/network) to `crates/homeworky-mcp` (`crates/homeworky-mcp/tests/mcp_conformance.rs`).
+
+### Wave 65: Unified `v0.7.0` ablations, unit-exponent synthesis fix, `85.18%` coverage audit, and release readiness (complete)
+- Fixed unit-exponent numeric filtering (`cm^3`/`m^3`) in `src/synthesis.rs`, added `tests/wave65_v070_ablations.rs`, verified `85.18%` workspace line coverage across `37,076` lines via `cargo llvm-cov --workspace --locked`, updated docs/skills, and bumped to `0.7.0`.
+
 ## Future and optional waves
 
-- **Optional local embedding hybrid retrieval (Issue `#30`)**: RRF (`k = 60`) over BM25+ lexical scores and strictly loopback Ollama/LM Studio `/v1/embeddings` cosine similarity ahead of MMR selection, falling back deterministically to BM25+ + MMR offline.
-- **Opt-in sandboxed local code verifier & layout-preserving PDF/formula sidecar (Issue `#31`)**: no-network, scrubbed-env, timeout-bounded code verification on CS/quantitative drafts plus optional local Docling/Marker sidecar alongside `homeworky-docs` and `src/vision.rs`.
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.
 - **Self-hostable local web app (maybe later)**: an optional local-only browser UI over the exact same engine, job folder, and receipts (still zero telemetry and zero hosted service).
 - **Shared quota/route crate consolidation**: evaluate sharing route and quota accounting primitives with `devvy` once both schemas stabilize.
