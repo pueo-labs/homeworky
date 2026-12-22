@@ -10,7 +10,7 @@
 
 name = "homeworky"
 product-name = "homeworky"
-version = "0.7.0"
+version = "0.8.0"
 identifier = "dev.pueolabs.homeworky"
 publisher = "pueo-labs"
 homepage = "https://github.com/pueo-labs/homeworky"

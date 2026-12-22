@@ -196,6 +196,21 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 65: Unified `v0.7.0` ablations, unit-exponent synthesis fix, `85.18%` coverage audit, and release readiness (complete)
 - Fixed unit-exponent numeric filtering (`cm^3`/`m^3`) in `src/synthesis.rs`, added `tests/wave65_v070_ablations.rs`, verified `85.18%` workspace line coverage across `37,076` lines via `cargo llvm-cov --workspace --locked`, updated docs/skills, and bumped to `0.7.0`.
 
+### Wave 67: Epistemic Evidence Matrix conflict-resolution auditing (complete)
+- Added `ConflictResolutionStatus` (`Reconciled`, `BothCitedUnhedged`, `CherryPickedSingleSide`, `NeitherCited`) and `audit_conflict_resolution` in `src/synthesis.rs`, wired into Stage 7 QA (`src/qa.rs`, emitting `notes/conflict-resolution.json` and `[conflict-cherry-picked]` warnings) and Stage 9 `handoff.md` (`src/deliver.rs`), verified in `tests/wave67_conflict_resolution_audit.rs`.
+
+### Wave 68: Inferential statistics, OLS 95% CI, Spearman rho, and Welch two-sample t-test (complete)
+- Added pure-Rust Student-t CDF / critical values, OLS slope SE/`t`/`p`/95% CI, midrank Spearman `rho`, and Welch's `t`-test + Hedges' `g` in `src/data_checks.rs`, exposed via `--welch-a <col> --welch-b <col>` in CLI `homeworky check --csv` and `welch_a`/`welch_b` in MCP `check` (`tests/wave68_inferential_stats_and_welch.rs`).
+
+### Wave 69: Static code safety hardening, BibTeX escaping, and embeddings edge coverage (complete)
+- Added quote-aware Python and C-style comment stripping and expanded unsafe token scanning in `src/code_verify.rs`, added `%`/control-char/key escaping against `BibTeX` record injection in `src/citations.rs`, and added multi-batch/stale-dim/FIFO-eviction/strided-pool tests for `src/embeddings.rs` in `tests/wave69_security_hardening_and_edge_coverage.rs`.
+
+### Wave 70: CLI, TUI, and Desktop GUI QA parity (complete)
+- Exposed coherence summaries, conflict-resolution summaries, citation export presence, and fenced-code safety finding counts across CLI (`status`, `check <job-id>`), `homeworky-tui`, and `homeworky-gui`, with regression coverage confirming GUI route settings preserve `embedding_model`.
+
+### Wave 71: Unified `v0.8.0` ablations, `85.53%` coverage audit, and release readiness (complete)
+- Added `tests/wave71_v080_ablations.rs`, verified `85.53%` workspace line coverage across `37,883` lines via `cargo llvm-cov --workspace --locked`, updated docs/skills, and bumped to `0.8.0`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

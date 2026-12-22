@@ -2,6 +2,19 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.8.0] - 2026-12-21
+
+### Added
+- **Epistemic Evidence Matrix conflict-resolution auditing (`src/synthesis.rs`, `src/qa.rs`, `src/deliver.rs`, Wave 67)**: audits drafts during Stage 7 QA against `research/evidence-matrix.json`, classifying every flagged cross-source conflict as `Reconciled`, `BothCitedUnhedged`, `CherryPickedSingleSide`, or `NeitherCited`, persisting `notes/conflict-resolution.json`, surfacing `[conflict-cherry-picked]` QA warnings, and reporting summaries in `handoff.md`.
+- **Publication-grade inferential statistics & Welch two-sample test (`src/data_checks.rs`, `src/cli.rs`, `crates/homeworky-mcp`, Wave 68)**: added pure-Rust regularized incomplete beta / Student-t CDF (`student_t_two_sided_p`, `student_t_crit_95`), OLS slope SE/`t`/`p`/95% CI, midrank tie-aware Spearman rank correlation (`spearman_rank_correlation`), and Welch's unequal-variance two-sample `t`-test + Hedges' `g` (`--welch-a <col> --welch-b <col>` on CLI `homeworky check --csv` and `welch_a`/`welch_b` on MCP `check`).
+- **Cross-surface QA parity across CLI, TUI, and GUI (`src/cli.rs`, `crates/homeworky-tui`, `crates/homeworky-gui`, Wave 70)**: exposed coherence summaries, conflict-resolution summaries, citation export presence (`references.bib` / `references.csl.json`), and fenced-code static safety counts across `homeworky status`, `homeworky check <job-id>`, TUI Dashboard, and Slint Desktop Handoff & QA panels while preserving `config.embedding_model` in GUI route-settings saves.
+- **Unified `v0.8.0` ablation benchmark suite (`tests/wave71_v080_ablations.rs`, Wave 71)**: benchmarks `100%` precision/recall across all 4 conflict-resolution classes, `< 1e-6` Student-t / OLS CI / Spearman / Welch / Hedges' `g` agreement against analytical references, and `0/5` FP + `8/8` TP hardened static code safety scanning.
+
+### Hardened and Changed
+- Hardened `scan_code_safety` in `src/code_verify.rs` (Wave 69) with quote-aware Python (`#`) and C-style (`//`, `/* ... */`) comment stripping and expanded static blocks for dynamic loading, file inclusion, and unsafe blocks (while keeping runtime secret-scrubbing verification intact), plus `BibTeX` `%`/newline/control-char escaping and key sanitization in `src/citations.rs`.
+- Expanded `src/embeddings.rs` integration coverage (`tests/wave69_security_hardening_and_edge_coverage.rs`) covering multi-batch `/v1/embeddings` splitting, stale-dimension cache re-embedding, corrupt cache recovery, `1,024`-entry FIFO eviction, and `> 260`-chunk strided pool sampling (`src/embeddings.rs` line coverage raised from `73.98%` to `82.65%`).
+- Verified workspace test coverage at **`85.53%` lines** (`37,883` lines total), **`81.96%` regions**, and **`84.22%` functions** via `cargo llvm-cov --workspace --locked --summary-only`, and synchronized docs, manifests, packaging metadata, and portable skills for `0.8.0`.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added
