@@ -83,7 +83,10 @@ fn serve_loop(
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((mut stream, _)) => handle_request(&mut stream, requests, batch_sizes),
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                handle_request(&mut stream, requests, batch_sizes);
+            }
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
             }
@@ -93,14 +96,17 @@ fn serve_loop(
 }
 
 fn read_request_body(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut raw = Vec::with_capacity(4096);
     let mut buf = [0u8; 4096];
     let mut header_end = None;
     let mut content_len = 0usize;
     while raw.len() < 512 * 1024 {
-        let Ok(n) = stream.read(&mut buf) else {
-            break;
+        let n = match stream.read(&mut buf) {
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
         };
         if n == 0 {
             break;
