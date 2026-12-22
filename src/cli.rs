@@ -15,6 +15,8 @@ use crate::checks::{
     convert_si_quantity, count_significant_figures, eval_exact_arithmetic,
     verify_equation_solution, verify_quantity_dimensional, verify_quantity_with_units_and_sig_figs,
 };
+use crate::code_verify::{CodeLanguage, extract_fenced_code_blocks, scan_code_safety};
+use crate::coherence::{audit_document_coherence, read_coherence_summary};
 use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
 use crate::eval::{
@@ -2448,6 +2450,9 @@ struct JobStatusView {
     stage_digests_present: bool,
     adaptive_decisions_count: usize,
     citation_support: Option<CitationSupportSummary>,
+    coherence_summary: Option<String>,
+    conflict_resolution_summary: Option<String>,
+    citation_exports: Option<&'static str>,
     web_lookup_status: Option<String>,
     deliverable_path: Option<String>,
     study_guide_path: Option<String>,
@@ -2495,6 +2500,15 @@ impl JobStatusView {
                     .as_ref()
                     .map_or(JsonValue::Null, CitationSupportSummary::to_json),
             ),
+            ("coherence_summary".into(), opt_str(&self.coherence_summary)),
+            (
+                "conflict_resolution_summary".into(),
+                opt_str(&self.conflict_resolution_summary),
+            ),
+            (
+                "has_citation_exports".into(),
+                JsonValue::Bool(self.citation_exports.is_some()),
+            ),
             ("web_lookup_status".into(), opt_str(&self.web_lookup_status)),
             ("deliverable_path".into(), opt_str(&self.deliverable_path)),
             ("study_guide_path".into(), opt_str(&self.study_guide_path)),
@@ -2535,6 +2549,9 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
     let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
     let citation_support = read_citation_support_summary(&layout);
+    let coherence_summary = read_coherence_summary(&layout);
+    let conflict_resolution_summary = crate::synthesis::read_conflict_resolution_summary(&layout);
+    let citation_exports = citation_export_label(&layout);
     let web_lookup_status = read_web_lookup_status(&layout).map(|w| w.summary_line());
     let deliverable_path = [
         layout.output_dir().join("deliverable.md"),
@@ -2591,6 +2608,9 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         stage_digests_present,
         adaptive_decisions_count,
         citation_support,
+        coherence_summary,
+        conflict_resolution_summary,
+        citation_exports,
         web_lookup_status,
         deliverable_path,
         study_guide_path,
@@ -2639,6 +2659,19 @@ fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
     }
     if let Some(ref cs) = view.citation_support {
         let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());
+    }
+    if let Some(ref coh) = view.coherence_summary {
+        let _ = writeln!(stdout, "coherence: {}", sanitize_terminal_text(coh));
+    }
+    if let Some(ref cr) = view.conflict_resolution_summary {
+        let _ = writeln!(
+            stdout,
+            "conflict_resolution: {}",
+            sanitize_terminal_text(cr)
+        );
+    }
+    if view.citation_exports.is_some() {
+        let _ = writeln!(stdout, "citation_exports: present");
     }
     if let Some(ref ws) = view.web_lookup_status {
         let _ = writeln!(stdout, "web_lookup: {}", sanitize_terminal_text(ws));
@@ -3245,6 +3278,11 @@ fn run_check_job<W: Write, E: Write>(
     let summary = report.to_summary();
     let digest = StageDigestManifest::read_from_job(&layout).map(|m| m.combined_digest());
     let decisions = read_adaptive_decisions(&layout);
+    let coherence = audit_document_coherence(&draft);
+    let conflict_report = crate::synthesis::load_evidence_matrix(&layout)
+        .map(|m| crate::synthesis::audit_conflict_resolution(&m, &draft));
+    let has_citation_exports = citation_export_label(&layout).is_some();
+    let code_safety_findings = count_draft_code_safety_findings(&draft);
 
     if as_json {
         let doc = JsonValue::Object(vec![
@@ -3254,6 +3292,22 @@ fn run_check_job<W: Write, E: Write>(
                 JsonValue::string(draft_path.to_string_lossy()),
             ),
             ("citation_support".into(), summary.to_json()),
+            ("coherence".into(), coherence.to_json()),
+            (
+                "conflict_resolution".into(),
+                conflict_report.as_ref().map_or(
+                    JsonValue::Null,
+                    crate::synthesis::ConflictResolutionReport::to_json,
+                ),
+            ),
+            (
+                "has_citation_exports".into(),
+                JsonValue::Bool(has_citation_exports),
+            ),
+            (
+                "code_safety_findings".into(),
+                JsonValue::u64(code_safety_findings as u64),
+            ),
             (
                 "stage_digest".into(),
                 digest.as_deref().map_or(JsonValue::Null, JsonValue::string),
@@ -3265,20 +3319,90 @@ fn run_check_job<W: Write, E: Write>(
         ]);
         let _ = write!(stdout, "{}", doc.to_pretty_string());
     } else {
-        let _ = writeln!(stdout, "job: {job_id}");
-        let _ = writeln!(stdout, "citation_support: {}", summary.one_line_summary());
-        for issue in &summary.issue_lines {
-            let _ = writeln!(stdout, "  - {}", sanitize_terminal_text(issue));
-        }
-        if let Some(d) = digest {
-            let short = &d[..d.len().min(16)];
-            let _ = writeln!(stdout, "stage_digest: {short}...");
-        }
-        if !decisions.is_empty() {
-            let _ = writeln!(stdout, "adaptive_decisions: {}", decisions.len());
-        }
+        let ctx = CheckJobTextView {
+            job_id,
+            summary: &summary,
+            coherence: &coherence,
+            conflict_report: conflict_report.as_ref(),
+            has_citation_exports,
+            code_safety_findings,
+            digest: digest.as_deref(),
+            decisions_count: decisions.len(),
+        };
+        print_check_job_text(stdout, &ctx);
     }
     u8::from(!summary.all_cited_claims_supported)
+}
+
+struct CheckJobTextView<'a> {
+    job_id: &'a str,
+    summary: &'a CitationSupportSummary,
+    coherence: &'a crate::coherence::CoherenceReport,
+    conflict_report: Option<&'a crate::synthesis::ConflictResolutionReport>,
+    has_citation_exports: bool,
+    code_safety_findings: usize,
+    digest: Option<&'a str>,
+    decisions_count: usize,
+}
+
+fn print_check_job_text<W: Write>(stdout: &mut W, ctx: &CheckJobTextView<'_>) {
+    let _ = writeln!(stdout, "job: {}", ctx.job_id);
+    let _ = writeln!(
+        stdout,
+        "citation_support: {}",
+        ctx.summary.one_line_summary()
+    );
+    for issue in &ctx.summary.issue_lines {
+        let _ = writeln!(stdout, "  - {}", sanitize_terminal_text(issue));
+    }
+    let _ = writeln!(
+        stdout,
+        "coherence: {}% across {} section(s) ({} finding(s))",
+        ctx.coherence.coherence_score_pct,
+        ctx.coherence.sections_checked,
+        ctx.coherence.findings.len()
+    );
+    if let Some(cr) = ctx.conflict_report {
+        let _ = writeln!(
+            stdout,
+            "conflict_resolution: {}",
+            sanitize_terminal_text(&cr.one_line_summary())
+        );
+    }
+    if ctx.has_citation_exports {
+        let _ = writeln!(stdout, "citation_exports: present");
+    }
+    if ctx.code_safety_findings > 0 {
+        let _ = writeln!(stdout, "code_safety_findings: {}", ctx.code_safety_findings);
+    }
+    if let Some(d) = ctx.digest {
+        let short = &d[..d.len().min(16)];
+        let _ = writeln!(stdout, "stage_digest: {short}...");
+    }
+    if ctx.decisions_count > 0 {
+        let _ = writeln!(stdout, "adaptive_decisions: {}", ctx.decisions_count);
+    }
+}
+
+fn citation_export_label(layout: &crate::paths::JobLayout) -> Option<&'static str> {
+    let has_bib = layout.output_dir().join("references.bib").is_file();
+    let has_csl = layout.output_dir().join("references.csl.json").is_file();
+    match (has_bib, has_csl) {
+        (true, true) => Some("references.bib + references.csl.json"),
+        (true, false) => Some("references.bib"),
+        (false, true) => Some("references.csl.json"),
+        (false, false) => None,
+    }
+}
+
+fn count_draft_code_safety_findings(draft: &str) -> usize {
+    extract_fenced_code_blocks(draft)
+        .iter()
+        .filter_map(|blk| {
+            CodeLanguage::from_str_name(&blk.language)
+                .map(|lang| scan_code_safety(lang, &blk.code).len())
+        })
+        .sum()
 }
 
 fn run_workflow_cmd<W: Write, E: Write>(

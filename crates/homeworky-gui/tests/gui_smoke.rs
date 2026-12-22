@@ -373,8 +373,20 @@ fn gui_route_settings_and_opt_in_roundtrip() {
     let root = temp_root("wave15d-routes");
     let data = DataDir::new(&root);
 
+    let initial = homeworky::retention::Config {
+        embedding_model: Some("nomic-embed-text".into()),
+        ..homeworky::retention::Config::default()
+    };
+    initial.save(&data).expect("save initial config");
+
     save_route_settings_to_config(&data, "http://127.0.0.1:11434", "0.75", "6.00")
         .expect("save route settings");
+    let reloaded_cfg = homeworky::retention::Config::load_or_default(&data).expect("reload config");
+    assert_eq!(
+        reloaded_cfg.embedding_model.as_deref(),
+        Some("nomic-embed-text"),
+        "save_route_settings_to_config must preserve embedding_model"
+    );
     set_route_opt_in(&data, "openrouter", true).expect("opt in openrouter");
     let snap = probe_routes_snapshot(&data);
     assert_eq!(snap.paid_cap_per_run_cents, Some(75));
@@ -393,6 +405,75 @@ fn gui_route_settings_and_opt_in_roundtrip() {
             .routes
             .iter()
             .any(|r| r.id == "openrouter" && !r.enabled)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gui_job_exposes_coherence_conflict_resolution_and_citation_export_lines() {
+    let root = temp_root("wave70-qa-parity");
+    let data = DataDir::new(&root);
+    let profile = Profile {
+        id: "p1".into(),
+        name: "Maya".into(),
+        level: EducationLevel::Undergraduate,
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "qa-parity".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: "Write a 300 word report.\n1. Summarize battery storage.\n".into(),
+            }],
+            explicit_date: Some("2026-12-21".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 21,
+            },
+        },
+    )
+    .expect("intake");
+    fs::write(
+        intake.layout.notes_dir().join("coherence-report.json"),
+        r#"{"schema_version":1,"sections_checked":2,"paragraphs_checked":4,"coherence_score_pct":94,"finding_count":1,"findings":[]}"#,
+    )
+    .expect("coherence");
+    fs::write(
+        intake.layout.notes_dir().join("conflict-resolution.json"),
+        r#"{"schema_version":1,"total_conflicts":1,"reconciled":1,"both_cited_unhedged":0,"cherry_picked":0,"neither_cited":0,"summary":"1/1 reconciled (0 unhedged, 0 cherry-picked, 0 uncited)","items":[]}"#,
+    )
+    .expect("conflict");
+    fs::create_dir_all(intake.layout.output_dir()).expect("mkdir output");
+    fs::write(
+        intake.layout.output_dir().join("references.bib"),
+        "@misc{s1, title={Source}}\n",
+    )
+    .expect("bib");
+    fs::write(
+        intake.layout.output_dir().join("references.csl.json"),
+        "[]\n",
+    )
+    .expect("csl");
+
+    let mut state = GuiState::load(data);
+    state.reload_workspace(Some("qa-parity"));
+    let job = state
+        .jobs
+        .iter()
+        .find(|j| j.job_id == "qa-parity")
+        .expect("gui job");
+    assert_eq!(job.coherence_line, "94% across 2 section(s) (1 finding(s))");
+    assert!(job.conflict_resolution_line.contains("1/1 reconciled"));
+    assert_eq!(
+        job.citation_exports_line,
+        "references.bib + references.csl.json"
     );
 
     let _ = fs::remove_dir_all(&root);

@@ -561,3 +561,100 @@ fn word_budget_section_cap_heading_cleanup_read_aloud_and_fun_tones() {
     }
     assert!(FunTone::parse("invalid-tone").is_err());
 }
+
+#[test]
+fn cli_status_and_check_job_report_coherence_conflicts_exports_and_code_safety() {
+    let dir = std::env::temp_dir().join(format!("homeworky-cli-w70-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let data = DataDir::new(&dir);
+    let profile = homeworky::profile::Profile {
+        id: "p1".into(),
+        name: "Maya".into(),
+        level: EducationLevel::Undergraduate,
+        ..homeworky::profile::Profile::default()
+    };
+    homeworky::profile::ProfileStore::new(&data)
+        .save(&profile)
+        .expect("save");
+    let intake = homeworky::intake::run_intake(
+        &data,
+        &profile,
+        &homeworky::intake::IntakeRequest {
+            job_id: "parity-cli".into(),
+            sources: vec![homeworky::intake::IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: "Write a 300 word report.\n1. Compare trials.\n".into(),
+            }],
+            explicit_date: Some("2026-12-21".into()),
+            level_override: None,
+            today: homeworky::profile::CivilDate {
+                year: 2026,
+                month: 12,
+                day: 21,
+            },
+        },
+    )
+    .expect("intake");
+    fs::create_dir_all(intake.layout.output_dir()).expect("mkdir output");
+    fs::write(
+        intake.layout.output_dir().join("deliverable.md"),
+        "## Analysis\n\nTrial data analyzed cleanly.\n\n```python\nimport socket\n```\n",
+    )
+    .expect("deliverable");
+    fs::write(
+        intake.layout.notes_dir().join("coherence-report.json"),
+        r#"{"schema_version":1,"sections_checked":1,"paragraphs_checked":1,"coherence_score_pct":95,"finding_count":0,"findings":[]}"#,
+    )
+    .expect("coherence");
+    fs::write(
+        intake.layout.notes_dir().join("conflict-resolution.json"),
+        r#"{"schema_version":1,"total_conflicts":1,"reconciled":1,"both_cited_unhedged":0,"cherry_picked":0,"neither_cited":0,"summary":"1/1 reconciled (0 unhedged, 0 cherry-picked, 0 uncited)","items":[]}"#,
+    )
+    .expect("conflict");
+    fs::write(
+        intake.layout.output_dir().join("references.bib"),
+        "@misc{s1, title={Source}}\n",
+    )
+    .expect("bib");
+
+    let root_s = dir.to_string_lossy().into_owned();
+    let (sc, st_json, st_err) = run_cli(
+        &["--data-dir", &root_s, "status", "parity-cli", "--json"],
+        "",
+    );
+    assert_eq!(sc, 0, "status stderr: {st_err}");
+    let status_val = homeworky::json::parse(&st_json).expect("status json");
+    assert_eq!(
+        status_val.get_str("coherence_summary"),
+        Some("95% across 1 section(s) (0 finding(s))")
+    );
+    assert_eq!(
+        status_val.get_str("conflict_resolution_summary"),
+        Some("1/1 reconciled (0 unhedged, 0 cherry-picked, 0 uncited)")
+    );
+    assert_eq!(status_val.get_bool("has_citation_exports"), Some(true));
+
+    let (st_txt_code, st_txt, _) = run_cli(&["--data-dir", &root_s, "status", "parity-cli"], "");
+    assert_eq!(st_txt_code, 0);
+    assert!(st_txt.contains("coherence: 95%"));
+    assert!(st_txt.contains("conflict_resolution: 1/1 reconciled"));
+    assert!(st_txt.contains("citation_exports: present"));
+
+    let (cc, ck_json, ck_err) = run_cli(
+        &["--data-dir", &root_s, "check", "parity-cli", "--json"],
+        "",
+    );
+    assert_eq!(cc, 0, "check stderr: {ck_err}");
+    let ck_val = homeworky::json::parse(&ck_json).expect("check json");
+    assert!(ck_val.get("coherence").is_some());
+    assert_eq!(ck_val.get_bool("has_citation_exports"), Some(true));
+    assert_eq!(ck_val.get_u64("code_safety_findings"), Some(1));
+
+    let (ck_txt_code, ck_txt, _) = run_cli(&["--data-dir", &root_s, "check", "parity-cli"], "");
+    assert_eq!(ck_txt_code, 0);
+    assert!(ck_txt.contains("coherence:"));
+    assert!(ck_txt.contains("citation_exports: present"));
+    assert!(ck_txt.contains("code_safety_findings: 1"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::{CourseContext, CourseStore, read_course_bind_summary};
 use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
@@ -23,6 +24,7 @@ use homeworky::routes::{
 };
 use homeworky::schema::{OpenGap, OutputMode, QuestionsFile, Requirements};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record, read_source_records};
+use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
 use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
 use homeworky_docs::odt::fill_odt_form;
@@ -79,6 +81,12 @@ pub struct GuiJob {
     pub citation_support_ok: bool,
     /// Unsupported, unknown, or model-note-only citation lines for inspection.
     pub citation_issue_lines: Vec<String>,
+    /// Cross-section document coherence summary (`notes/coherence-report.json`).
+    pub coherence_line: String,
+    /// Epistemic conflict-resolution audit summary (`notes/conflict-resolution.json`).
+    pub conflict_resolution_line: String,
+    /// Present `references.bib` / `references.csl.json` citation exports in `output/`.
+    pub citation_exports_line: String,
     /// Digest-verified resume and adaptive decision summary line.
     pub adaptive_status_line: String,
     /// Concise adaptive decision log entries (`#1 [action] rationale`, no private reasoning).
@@ -281,16 +289,9 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         .collect();
     let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
     let (citation_support_line, citation_support_ok, citation_issue_lines) =
-        read_citation_support_summary(&layout).map_or_else(
-            || (String::new(), true, Vec::new()),
-            |cs| {
-                (
-                    cs.one_line_summary(),
-                    cs.all_cited_claims_supported,
-                    cs.issue_lines,
-                )
-            },
-        );
+        load_citation_support_tuple(&layout);
+    let (coherence_line, conflict_resolution_line, citation_exports_line) =
+        read_qa_parity_lines(&layout);
     let (adaptive_status_line, adaptive_decision_lines) = read_adaptive_summary(&layout);
     let (attached_course_id, course_bind_line) = read_course_bind_summary(&layout).map_or_else(
         || (None, String::new()),
@@ -331,12 +332,47 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         citation_support_line,
         citation_support_ok,
         citation_issue_lines,
+        coherence_line,
+        conflict_resolution_line,
+        citation_exports_line,
         adaptive_status_line,
         adaptive_decision_lines,
         qa_rubric_lines,
         open_questions,
         quiz,
     })
+}
+
+fn load_citation_support_tuple(layout: &JobLayout) -> (String, bool, Vec<String>) {
+    read_citation_support_summary(layout).map_or_else(
+        || (String::new(), true, Vec::new()),
+        |cs| {
+            (
+                cs.one_line_summary(),
+                cs.all_cited_claims_supported,
+                cs.issue_lines,
+            )
+        },
+    )
+}
+
+fn read_qa_parity_lines(layout: &JobLayout) -> (String, String, String) {
+    (
+        read_coherence_summary(layout).unwrap_or_default(),
+        read_conflict_resolution_summary(layout).unwrap_or_default(),
+        format_citation_exports_line(layout),
+    )
+}
+
+fn format_citation_exports_line(layout: &JobLayout) -> String {
+    let has_bib = layout.output_dir().join("references.bib").is_file();
+    let has_csl = layout.output_dir().join("references.csl.json").is_file();
+    match (has_bib, has_csl) {
+        (true, true) => "references.bib + references.csl.json".into(),
+        (true, false) => "references.bib".into(),
+        (false, true) => "references.csl.json".into(),
+        (false, false) => String::new(),
+    }
 }
 
 fn read_adaptive_summary(layout: &JobLayout) -> (String, Vec<String>) {

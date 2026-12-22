@@ -247,6 +247,9 @@ export component MainWindow inherits Window {
     in-out property <string> qa-citation-line: "";
     in-out property <bool> qa-citation-ok: true;
     in-out property <[string]> qa-citation-issues: [];
+    in-out property <string> qa-coherence-line: "";
+    in-out property <string> qa-conflict-line: "";
+    in-out property <string> qa-citations-export-line: "";
     in-out property <string> qa-adaptive-line: "";
     in-out property <[string]> qa-adaptive-lines: [];
     in-out property <[string]> qa-rubric-lines: [];
@@ -1254,6 +1257,24 @@ export component MainWindow inherits Window {
                                         font-size: 11.5px;
                                         wrap: word-wrap;
                                     }
+                                }
+                                if qa-coherence-line != "" : Text {
+                                    text: "Coherence: " + qa-coherence-line;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+                                if qa-conflict-line != "" : Text {
+                                    text: "Conflict Resolution: " + qa-conflict-line;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
+                                }
+                                if qa-citations-export-line != "" : Text {
+                                    text: "Citation Exports: " + qa-citations-export-line;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 11.5px;
+                                    wrap: word-wrap;
                                 }
                                 if qa-adaptive-line != "" : VerticalLayout {
                                     spacing: 4px;

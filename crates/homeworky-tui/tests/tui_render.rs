@@ -203,6 +203,22 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
         r#"{"schema_version":1,"total_claims":3,"syntactically_cited_claims":2,"supported_claims":2,"all_cited_claims_supported":true,"unsupported_claims":[],"unknown_citation_claims":[],"model_note_only_claims":[],"independent_evidence_cited":["S1"],"independent_web_evidence_cited":[]}"#,
     )
     .expect("write citation support");
+    fs::write(
+        intake.layout.notes_dir().join("coherence-report.json"),
+        r#"{"schema_version":1,"sections_checked":3,"paragraphs_checked":5,"coherence_score_pct":96,"finding_count":0,"findings":[]}"#,
+    )
+    .expect("write coherence");
+    fs::write(
+        intake.layout.notes_dir().join("conflict-resolution.json"),
+        r#"{"schema_version":1,"total_conflicts":1,"reconciled":1,"both_cited_unhedged":0,"cherry_picked":0,"neither_cited":0,"summary":"1/1 reconciled (0 unhedged, 0 cherry-picked, 0 uncited)","items":[]}"#,
+    )
+    .expect("write conflict resolution");
+    fs::create_dir_all(intake.layout.output_dir()).expect("mkdir output");
+    fs::write(
+        intake.layout.output_dir().join("references.bib"),
+        "@misc{s1, title={Source}}\n",
+    )
+    .expect("write bib");
     let _ = homeworky::adaptive::record_stage_digests(&intake.layout, &intake.requirements);
 
     let app = TuiApp::load(&data);
@@ -224,15 +240,21 @@ fn tui_loads_and_displays_custom_multilingual_and_unspecified_levels_without_gra
         job.citation_support_line
             .contains("2/2 cited claims grounded")
     );
+    assert!(job.coherence_line.contains("96% across 3 section(s)"));
+    assert!(job.conflict_resolution_line.contains("1/1 reconciled"));
+    assert!(job.has_citation_exports);
     assert!(job.adaptive_status_line.contains("Digest-verified"));
 
-    let backend = TestBackend::new(110, 30);
+    let backend = TestBackend::new(110, 34);
     let mut terminal = Terminal::new(backend).expect("test backend");
     terminal.draw(|f| app.render(f)).expect("draw");
     let text = format!("{:?}", terminal.backend().buffer());
     assert!(text.contains("Effective level:"));
     assert!(text.contains("Shared with route"));
     assert!(text.contains("Citation support:"));
+    assert!(text.contains("Coherence:"));
+    assert!(text.contains("Conflict resolution:"));
+    assert!(text.contains("Citation exports:"));
 
     let _ = fs::remove_dir_all(data.root());
 }

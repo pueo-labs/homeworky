@@ -465,6 +465,9 @@ impl GuiState {
             .map(SharedString::from)
             .collect();
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(cissues)));
+        win.set_qa_coherence_line(SharedString::from(&job.coherence_line));
+        win.set_qa_conflict_line(SharedString::from(&job.conflict_resolution_line));
+        win.set_qa_citations_export_line(SharedString::from(&job.citation_exports_line));
         win.set_qa_adaptive_line(SharedString::from(&job.adaptive_status_line));
         let alines: Vec<SharedString> = job
             .adaptive_decision_lines
@@ -527,6 +530,9 @@ impl GuiState {
         win.set_qa_citation_line(SharedString::default());
         win.set_qa_citation_ok(true);
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_coherence_line(SharedString::default());
+        win.set_qa_conflict_line(SharedString::default());
+        win.set_qa_citations_export_line(SharedString::default());
         win.set_qa_adaptive_line(SharedString::default());
         win.set_qa_adaptive_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_qa_rubric_lines(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));

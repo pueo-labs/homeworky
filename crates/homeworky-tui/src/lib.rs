@@ -14,6 +14,7 @@ use std::io;
 use std::time::Duration;
 
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
+use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::read_course_bind_summary;
 use homeworky::fun::{FunTone, StudyBuddy, render_local_meme_card};
 use homeworky::passages::read_citation_support_summary;
@@ -24,6 +25,7 @@ use homeworky::retention::Config;
 use homeworky::routes::{SystemProbeEnv, detect_routes};
 use homeworky::schema::Requirements;
 use homeworky::sources::read_source_records;
+use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::tutor::{TutorIntent, TutorPresentation, TutorSession};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -184,6 +186,12 @@ pub struct JobSummary {
     pub route_context_summary: String,
     /// ALCE citation-support summary line (`notes/citation-support.json`).
     pub citation_support_line: String,
+    /// Cross-section document coherence summary line (`notes/coherence-report.json`).
+    pub coherence_line: String,
+    /// Epistemic conflict-resolution audit summary line (`notes/conflict-resolution.json`).
+    pub conflict_resolution_line: String,
+    /// Whether `references.bib` or `references.csl.json` exists in `output/<job-id>/`.
+    pub has_citation_exports: bool,
     /// Input-digest reuse and adaptive decision log summary line.
     pub adaptive_status_line: String,
     /// Bound profile education level (`Unspecified` when unbound or blank).
@@ -713,6 +721,17 @@ impl TuiApp {
                     extra.push_str("\nCitation support: ");
                     extra.push_str(&job.citation_support_line);
                 }
+                if !job.coherence_line.is_empty() {
+                    extra.push_str("\nCoherence: ");
+                    extra.push_str(&job.coherence_line);
+                }
+                if !job.conflict_resolution_line.is_empty() {
+                    extra.push_str("\nConflict resolution: ");
+                    extra.push_str(&job.conflict_resolution_line);
+                }
+                if job.has_citation_exports {
+                    extra.push_str("\nCitation exports: references.bib / references.csl.json");
+                }
                 if !job.adaptive_status_line.is_empty() {
                     extra.push('\n');
                     extra.push_str(&job.adaptive_status_line);
@@ -1086,6 +1105,10 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
     let completed = count_tui_completed_stages(&layout, has_delivered);
     let citation_support_line =
         read_citation_support_summary(&layout).map_or_else(String::new, |cs| cs.one_line_summary());
+    let coherence_line = read_coherence_summary(&layout).unwrap_or_default();
+    let conflict_resolution_line = read_conflict_resolution_summary(&layout).unwrap_or_default();
+    let has_citation_exports = layout.output_dir().join("references.bib").is_file()
+        || layout.output_dir().join("references.csl.json").is_file();
     let adaptive_status_line = tui_adaptive_status_line(&layout);
     let course_bind_line =
         read_course_bind_summary(&layout).map_or_else(String::new, |cb| cb.status_line());
@@ -1097,6 +1120,9 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         course_bind_line,
         route_context_summary,
         citation_support_line,
+        coherence_line,
+        conflict_resolution_line,
+        has_citation_exports,
         adaptive_status_line,
         level,
         completed_stages: completed.min(9),
