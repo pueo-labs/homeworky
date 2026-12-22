@@ -24,7 +24,7 @@ use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::checks::{ExactRat, convert_si_quantity, eval_exact_arithmetic};
 use homeworky::coherence::audit_document_coherence;
 use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
-use homeworky::data_checks::{analyze_table, parse_delimited_table, parse_markdown_table};
+use homeworky::data_checks::{analyze_table_full, parse_delimited_table, parse_markdown_table};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
 use homeworky::fun::{FunTone, StudyBuddy};
 use homeworky::http::LoopbackEndpoint;
@@ -316,6 +316,10 @@ pub struct CheckParams {
     pub x_col: Option<String>,
     /// Response column name for optional `OLS` linear regression in `table` mode.
     pub y_col: Option<String>,
+    /// Group A numeric column for optional Welch two-sample t-test in `table` mode.
+    pub welch_a: Option<String>,
+    /// Group B numeric column for optional Welch two-sample t-test in `table` mode.
+    pub welch_b: Option<String>,
 }
 
 /// Structured output for `check` (`outputSchema`).
@@ -1201,6 +1205,12 @@ fn run_mcp_check_table(params: &CheckParams) -> Result<CheckOutput, McpError> {
             None,
         ));
     }
+    if params.welch_a.is_some() ^ params.welch_b.is_some() {
+        return Err(McpError::invalid_params(
+            "welch_a and welch_b must be supplied together",
+            None,
+        ));
+    }
 
     let table_data = if let Some(md) = parse_markdown_table(text) {
         md
@@ -1214,12 +1224,15 @@ fn run_mcp_check_table(params: &CheckParams) -> Result<CheckOutput, McpError> {
         parse_delimited_table(text, delim).map_err(|e| McpError::invalid_params(e, None))?
     };
 
-    let report = analyze_table(
+    let report = analyze_table_full(
         &table_data,
         params.x_col.as_deref(),
         params.y_col.as_deref(),
+        params.welch_a.as_deref(),
+        params.welch_b.as_deref(),
     );
-    let ok = params.x_col.is_none() || report.regression.is_some();
+    let ok = (params.x_col.is_none() || report.regression.is_some())
+        && (params.welch_a.is_none() || report.welch_test.is_some());
     let details: serde_json::Value = serde_json::from_str(&report.to_json().to_compact_string())
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
     Ok(CheckOutput {

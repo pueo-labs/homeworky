@@ -455,6 +455,8 @@ async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
             table_text: None,
             x_col: None,
             y_col: None,
+            welch_a: None,
+            welch_b: None,
         }))
         .await
         .expect("check job")
@@ -474,6 +476,8 @@ async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
             table_text: None,
             x_col: None,
             y_col: None,
+            welch_a: None,
+            welch_b: None,
         }))
         .await
         .expect("check math")
@@ -492,6 +496,8 @@ async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
             table_text: None,
             x_col: None,
             y_col: None,
+            welch_a: None,
+            welch_b: None,
         }))
         .await
         .expect("check si")
@@ -510,12 +516,19 @@ async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
             table_text: Some("| x | y |\n|---|---|\n| 1 | 3 |\n| 2 | 5 |\n| 3 | 7 |\n".into()),
             x_col: Some("x".into()),
             y_col: Some("y".into()),
+            welch_a: Some("x".into()),
+            welch_b: Some("y".into()),
         }))
         .await
         .expect("check table")
         .0;
     assert!(table_chk.passed);
     assert_eq!(table_chk.details["regression"]["slope"], 2.0);
+    assert!(
+        table_chk.details["welch_test"]["p_value"]
+            .as_f64()
+            .is_some()
+    );
 }
 
 async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
@@ -565,7 +578,10 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
         .err()
         .expect("missing tutor job");
     assert!(missing_tutor.message.contains("not found"));
+    verify_invalid_check_errors(server).await;
+}
 
+async fn verify_invalid_check_errors(server: &HomeworkyMcpServer) {
     let missing_check_job = server
         .check(Parameters(CheckParams {
             mode: "job".into(),
@@ -577,6 +593,8 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
             table_text: None,
             x_col: None,
             y_col: None,
+            welch_a: None,
+            welch_b: None,
         }))
         .await
         .err()
@@ -595,6 +613,8 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
                 table_text: None,
                 x_col: None,
                 y_col: None,
+                welch_a: None,
+                welch_b: None,
             }))
             .await
             .is_err()
@@ -612,6 +632,8 @@ async fn verify_missing_job_errors(server: &HomeworkyMcpServer) {
                 table_text: Some("a,b\n".repeat(MAX_MCP_CHECK_BYTES / 2)),
                 x_col: None,
                 y_col: None,
+                welch_a: None,
+                welch_b: None,
             }))
             .await
             .is_err()

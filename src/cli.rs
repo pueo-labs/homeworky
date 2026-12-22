@@ -2402,7 +2402,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
+            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
@@ -2753,6 +2753,8 @@ struct ParsedCheckArgs {
     csv_path: Option<String>,
     x_col: Option<String>,
     y_col: Option<String>,
+    welch_a: Option<String>,
+    welch_b: Option<String>,
     code_path: Option<String>,
     code_lang: Option<String>,
     timeout_secs: Option<u64>,
@@ -2781,8 +2783,8 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
             }
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
             | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
-            | "--sig-figs" | "--csv" | "--x" | "--y" | "--code" | "--lang"
-            | "--timeout-secs") => {
+            | "--sig-figs" | "--csv" | "--x" | "--y" | "--welch-a" | "--welch-b"
+            | "--code" | "--lang" | "--timeout-secs") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2811,6 +2813,8 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                     "--csv" => parsed.csv_path = Some(val.clone()),
                     "--x" => parsed.x_col = Some(val.clone()),
                     "--y" => parsed.y_col = Some(val.clone()),
+                    "--welch-a" => parsed.welch_a = Some(val.clone()),
+                    "--welch-b" => parsed.welch_b = Some(val.clone()),
                     "--code" => parsed.code_path = Some(val.clone()),
                     "--lang" => parsed.code_lang = Some(val.clone()),
                     "--timeout-secs" => {
@@ -2863,14 +2867,7 @@ fn run_check_cmd<W: Write, E: Write>(
         );
     }
     if let Some(csv_path) = &parsed.csv_path {
-        return run_check_csv(
-            csv_path,
-            parsed.x_col.as_deref(),
-            parsed.y_col.as_deref(),
-            parsed.as_json,
-            stdout,
-            stderr,
-        );
+        return run_check_csv(csv_path, &parsed, stdout, stderr);
     }
     if let Some(expr) = &parsed.math_expr {
         return run_check_math(expr, parsed.as_json, stdout, stderr);
@@ -2899,16 +2896,25 @@ fn run_check_cmd<W: Write, E: Write>(
 
 fn run_check_csv<W: Write, E: Write>(
     path_str: &str,
-    x_col: Option<&str>,
-    y_col: Option<&str>,
-    as_json: bool,
+    parsed: &ParsedCheckArgs,
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
     const MAX_CSV_BYTES: u64 = 4 * 1024 * 1024;
+    let x_col = parsed.x_col.as_deref();
+    let y_col = parsed.y_col.as_deref();
+    let welch_a = parsed.welch_a.as_deref();
+    let welch_b = parsed.welch_b.as_deref();
 
     if x_col.is_some() ^ y_col.is_some() {
         let _ = writeln!(stderr, "error: --x and --y must be supplied together");
+        return 2;
+    }
+    if welch_a.is_some() ^ welch_b.is_some() {
+        let _ = writeln!(
+            stderr,
+            "error: --welch-a and --welch-b must be supplied together"
+        );
         return 2;
     }
     let path = Path::new(path_str);
@@ -2947,7 +2953,7 @@ fn run_check_csv<W: Write, E: Write>(
             return 1;
         }
     };
-    let report = crate::data_checks::analyze_table(&table, x_col, y_col);
+    let report = crate::data_checks::analyze_table_full(&table, x_col, y_col, welch_a, welch_b);
     if x_col.is_some() && report.regression.is_none() {
         let _ = writeln!(
             stderr,
@@ -2955,7 +2961,14 @@ fn run_check_csv<W: Write, E: Write>(
         );
         return 1;
     }
-    if as_json {
+    if welch_a.is_some() && report.welch_test.is_none() {
+        let _ = writeln!(
+            stderr,
+            "error: could not run Welch t-test on requested columns (check names, >=2 rows each, non-zero variance)"
+        );
+        return 1;
+    }
+    if parsed.as_json {
         let _ = write!(stdout, "{}", report.to_json().to_pretty_string());
     } else {
         let _ = write!(stdout, "{}", report.format_verified_summary());
