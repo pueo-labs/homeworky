@@ -2402,7 +2402,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>]) [--json]",
+            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
         ),
         "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
         "intake" => Some(
@@ -2753,6 +2753,10 @@ struct ParsedCheckArgs {
     csv_path: Option<String>,
     x_col: Option<String>,
     y_col: Option<String>,
+    code_path: Option<String>,
+    code_lang: Option<String>,
+    timeout_secs: Option<u64>,
+    allow_exec: bool,
     allow_si_convert: bool,
     sig_figs: Option<usize>,
     as_json: bool,
@@ -2771,9 +2775,14 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                 parsed.allow_si_convert = true;
                 idx += 1;
             }
+            "--allow-exec" => {
+                parsed.allow_exec = true;
+                idx += 1;
+            }
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
             | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
-            | "--sig-figs" | "--csv" | "--x" | "--y") => {
+            | "--sig-figs" | "--csv" | "--x" | "--y" | "--code" | "--lang"
+            | "--timeout-secs") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2802,6 +2811,14 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                     "--csv" => parsed.csv_path = Some(val.clone()),
                     "--x" => parsed.x_col = Some(val.clone()),
                     "--y" => parsed.y_col = Some(val.clone()),
+                    "--code" => parsed.code_path = Some(val.clone()),
+                    "--lang" => parsed.code_lang = Some(val.clone()),
+                    "--timeout-secs" => {
+                        let secs = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --timeout-secs '{val}'"))?;
+                        parsed.timeout_secs = Some(secs);
+                    }
                     _ => {
                         let n = val
                             .parse::<usize>()
@@ -2834,6 +2851,17 @@ fn run_check_cmd<W: Write, E: Write>(
             return 2;
         }
     };
+    if let Some(code_path) = &parsed.code_path {
+        return run_check_code(
+            code_path,
+            parsed.code_lang.as_deref(),
+            parsed.allow_exec,
+            parsed.timeout_secs,
+            parsed.as_json,
+            stdout,
+            stderr,
+        );
+    }
     if let Some(csv_path) = &parsed.csv_path {
         return run_check_csv(
             csv_path,
@@ -2933,6 +2961,53 @@ fn run_check_csv<W: Write, E: Write>(
         let _ = write!(stdout, "{}", report.format_verified_summary());
     }
     0
+}
+
+fn run_check_code<W: Write, E: Write>(
+    path_str: &str,
+    lang_str: Option<&str>,
+    allow_exec: bool,
+    timeout_secs: Option<u64>,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let lang = if let Some(raw) = lang_str {
+        let Some(parsed_lang) = crate::code_verify::CodeLanguage::from_str_name(raw) else {
+            let _ = writeln!(
+                stderr,
+                "error: unknown --lang '{raw}' (expected python, node, or rust)"
+            );
+            return 2;
+        };
+        Some(parsed_lang)
+    } else {
+        None
+    };
+    let report = match crate::code_verify::verify_code_file(
+        Path::new(path_str),
+        lang,
+        allow_exec,
+        timeout_secs.unwrap_or(crate::code_verify::DEFAULT_TIMEOUT_SECS),
+    ) {
+        Ok(r) => r,
+        Err(msg) => {
+            let _ = writeln!(stderr, "error: {msg}");
+            return 1;
+        }
+    };
+    if as_json {
+        let _ = write!(stdout, "{}", report.to_json().to_pretty_string());
+    } else {
+        let _ = writeln!(stdout, "{}", report.one_line_summary());
+        if !report.stdout_excerpt.is_empty() {
+            let _ = writeln!(stdout, "stdout:\n{}", report.stdout_excerpt);
+        }
+        if !report.stderr_excerpt.is_empty() {
+            let _ = writeln!(stdout, "stderr:\n{}", report.stderr_excerpt);
+        }
+    }
+    u8::from(!report.status.passed())
 }
 
 fn run_check_math<W: Write, E: Write>(
@@ -3693,7 +3768,7 @@ fn print_help<W: Write>(out: &mut W) {
     );
     let _ = writeln!(
         out,
-        "  check                  Verify job citations or deterministic math, equations, units, and sig figs"
+        "  check                  Verify job citations, math, equations, SI units, CSV tables, or opt-in code"
     );
     let _ = writeln!(
         out,

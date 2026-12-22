@@ -10,6 +10,7 @@ pub mod authority;
 pub mod checks;
 pub mod citations;
 pub mod cli;
+pub mod code_verify;
 pub mod coherence;
 pub mod courses;
 pub mod data_checks;
