@@ -84,7 +84,7 @@ homeworky-mcp [--data-dir <dir>] --http 127.0.0.1:8765   # loopback-only Streama
 | `answer` | Record a non-secret answer in shared `questions.json` | `job_id`, `question_id`, `value` |
 | `resume` | Execute or resume Stages 2..=9 against a local loopback server | `job_id`, `model`, `judge_model`, `local_url`, `versions` (1..=5), `max_loops` (0..=10), `tone` |
 | `receipt` | Read `work/<job-id>/receipt.json` (hosts, models, refusals, `retonr` limits) | `job_id` |
-| `check` | Read-only deterministic verification (zero code execution or network calls) | `mode` (`job\|math\|si_convert\|table`), `job_id`, `expr`, `value`/`from_unit`/`to_unit`, `table_text`, `x_col`/`y_col`, `welch_a`/`welch_b` |
+| `check` | Read-only deterministic verification (zero code execution or network calls; job mode includes citation support, coherence, evidence matrix, conflict resolution, citation exports, and fenced-code static safety) | `mode` (`job\|math\|si_convert\|table`), `job_id`, `expr`, `value`/`from_unit`/`to_unit`, `table_text`, `x_col`/`y_col`, `welch_a`/`welch_b` |
 | `quiz` | Opt-in 20+ question study sheet with click-to-show answers | `job_id`, `tone` |
 | `tutor` | Stateless opt-in Study Buddy tutor over Quick lessons (session-only; never reads/writes `tutor-notes/`) | `job_id`, `action` (`open\|hint\|example\|practice\|switch\|answer\|explain\|stop`), `input`, `buddy` |
 

@@ -2,6 +2,14 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.8.1] - 2026-12-21
+
+### Fixed and Hardened
+- **Whitespace obfuscation & standalone `unsafe` static-scan hardening (`src/code_verify.rs`, Wave 73)**: added `compact_operator_whitespace` and token-boundary `contains_standalone_keyword` to block space-split operator bypasses (`std :: fs`, `include_str ! (`, `open (`, `eval (`, `require ( 'fs' )`) and multi-line/standalone `unsafe\n{` blocks while preserving zero false positives on legitimate identifiers such as `is_unsafe_flag` or `reopened_score`.
+- **Epistemic conflict-resolution reconciliation scoping (`src/synthesis.rs`, Wave 73)**: tightened `classify_conflict_item` so `ConflictResolutionStatus::Reconciled` requires same-paragraph co-citation or adjacent-paragraph cross-citation paired with explicit contrast cues, eliminating false-positive reconciliation from unrelated distant paragraphs.
+- **Complete 4-surface QA parity on MCP `status` and `check` (`crates/homeworky-mcp`, Wave 73)**: surfaced `coherence_summary`, `conflict_resolution_summary`, and `has_citation_exports` in `StatusOutput`, and added `conflict_resolution`, `has_citation_exports`, and `code_safety_findings` to read-only `check` (`mode = "job"`), matching CLI, Native TUI, and Desktop GUI (`tests/wave73_security_synthesis_mcp_polish.rs`).
+- Refreshed `docs/support-matrix.md` to reference current green 3-OS CI run `50968591063` and `homeworky 0.8.1`.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

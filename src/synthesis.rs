@@ -750,13 +750,23 @@ fn classify_conflict_item(
     let has_b = cited.contains(&conflict.source_b);
     let (status, detail) = match (has_a, has_b) {
         (true, true) => {
-            let reconciled_in_context = paragraphs.iter().any(|para| {
+            let same_para_reconciled = paragraphs.iter().any(|para| {
                 let ids = extract_cited_source_ids(para);
-                let touches_conflict =
-                    ids.contains(&conflict.source_a) || ids.contains(&conflict.source_b);
-                touches_conflict && contains_reconciliation_cue(&para.to_ascii_lowercase())
+                ids.contains(&conflict.source_a)
+                    && ids.contains(&conflict.source_b)
+                    && contains_reconciliation_cue(&para.to_ascii_lowercase())
             });
-            if reconciled_in_context {
+            let adj_para_reconciled = paragraphs.windows(2).any(|pair| {
+                let ids0 = extract_cited_source_ids(pair[0]);
+                let ids1 = extract_cited_source_ids(pair[1]);
+                let covers_across = (ids0.contains(&conflict.source_a)
+                    && ids1.contains(&conflict.source_b))
+                    || (ids0.contains(&conflict.source_b) && ids1.contains(&conflict.source_a));
+                covers_across
+                    && (contains_reconciliation_cue(&pair[1].to_ascii_lowercase())
+                        || contains_reconciliation_cue(&pair[0].to_ascii_lowercase()))
+            });
+            if same_para_reconciled || adj_para_reconciled {
                 (
                     ConflictResolutionStatus::Reconciled,
                     format!(

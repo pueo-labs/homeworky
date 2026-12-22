@@ -211,6 +211,9 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 71: Unified `v0.8.0` ablations, `85.53%` coverage audit, and release readiness (complete)
 - Added `tests/wave71_v080_ablations.rs`, verified `85.53%` workspace line coverage across `37,883` lines via `cargo llvm-cov --workspace --locked`, updated docs/skills, and bumped to `0.8.0`.
 
+### Wave 73: Security whitespace hardening, conflict reconciliation scoping, and 4-surface MCP parity (complete)
+- Hardened `scan_code_safety` (`src/code_verify.rs`) with operator-whitespace normalization and standalone `unsafe` keyword matching, narrowed `classify_conflict_item` (`src/synthesis.rs`) to same-paragraph or adjacent-paragraph cross-citations to prevent false `Reconciled` ratings from unrelated paragraphs, and added `coherence_summary`/`conflict_resolution_summary`/`has_citation_exports`/`code_safety_findings` parity to `crates/homeworky-mcp` (`tests/wave73_security_synthesis_mcp_polish.rs`), preparing `0.8.1`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

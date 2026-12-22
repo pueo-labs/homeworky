@@ -22,7 +22,8 @@ use std::time::Duration;
 use axum::Router;
 use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::checks::{ExactRat, convert_si_quantity, eval_exact_arithmetic};
-use homeworky::coherence::audit_document_coherence;
+use homeworky::code_verify::{CodeLanguage, extract_fenced_code_blocks, scan_code_safety};
+use homeworky::coherence::{audit_document_coherence, read_coherence_summary};
 use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
 use homeworky::data_checks::{analyze_table_full, parse_delimited_table, parse_markdown_table};
 use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
@@ -39,6 +40,10 @@ use homeworky::routes::{LocalOpenAiAdapter, SystemProbeEnv, detect_routes};
 use homeworky::schema::{QuestionsFile, Requirements};
 use homeworky::sources::read_source_records;
 use homeworky::study_guide::lint_quick_lessons;
+use homeworky::synthesis::{
+    ConflictResolutionReport, audit_conflict_resolution, load_evidence_matrix,
+    read_conflict_resolution_summary,
+};
 use homeworky::tutor::{
     TutorIntent, TutorPresentation, TutorReply, TutorSession, audit_tutor_pedagogy,
 };
@@ -201,6 +206,15 @@ pub struct StatusOutput {
     pub adaptive_decisions_count: usize,
     /// ALCE citation-support audit summary when `notes/citation-support.json` exists.
     pub citation_support: Option<CitationSupportStatus>,
+    /// Global coherence audit summary when `notes/coherence-report.json` exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coherence_summary: Option<String>,
+    /// Epistemic conflict-resolution summary when `notes/conflict-resolution.json` exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_resolution_summary: Option<String>,
+    /// Whether `references.bib` or `references.csl.json` exists in `output/<job-id>/`.
+    #[serde(default)]
+    pub has_citation_exports: bool,
     /// Count of unanswered questions remaining in `questions.json`.
     pub open_questions: usize,
     /// Remaining non-secret gaps in `questions.json`.
@@ -728,6 +742,10 @@ impl HomeworkyMcpServer {
                     summary,
                 }
             });
+            let coherence_summary = read_coherence_summary(&layout);
+            let conflict_resolution_summary = read_conflict_resolution_summary(&layout);
+            let has_citation_exports = layout.output_dir().join("references.bib").is_file()
+                || layout.output_dir().join("references.csl.json").is_file();
 
             let mut completed_stages = Vec::new();
             if layout.requirements_path().is_file() {
@@ -762,6 +780,9 @@ impl HomeworkyMcpServer {
                 stage_digests_present,
                 adaptive_decisions_count,
                 citation_support,
+                coherence_summary,
+                conflict_resolution_summary,
+                has_citation_exports,
                 open_questions: pending_gaps.len(),
                 pending_gaps,
                 deliverable_path,
@@ -1014,7 +1035,7 @@ impl HomeworkyMcpServer {
     /// Read-only deterministic verification (`job`, `math`, `si_convert`, `table`; zero exec/network).
     #[tool(
         name = "check",
-        description = "Read-only deterministic verification without code execution or network access. Modes: job (citation support, global coherence, evidence matrix), math (exact arithmetic), si_convert (exact SI conversion), or table (Markdown/CSV/TSV stats + OLS)."
+        description = "Read-only deterministic verification without code execution or network access. Modes: job (citation support, global coherence, evidence matrix, conflict resolution, citation exports, fenced-code static safety), math (exact arithmetic), si_convert (exact SI conversion), or table (Markdown/CSV/TSV stats + OLS 95% CI, Spearman rho, and Welch t-test via welch_a/welch_b)."
     )]
     pub async fn check(
         &self,
@@ -1077,6 +1098,17 @@ fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOu
     let citation_report = verify_draft_citation_support(layout.work_dir(), &draft, &sources);
     let citation = citation_report.to_summary();
     let coherence = audit_document_coherence(&draft);
+    let conflict_report =
+        load_evidence_matrix(&layout).map(|m| audit_conflict_resolution(&m, &draft));
+    let has_citation_exports = layout.output_dir().join("references.bib").is_file()
+        || layout.output_dir().join("references.csl.json").is_file();
+    let code_safety_findings: usize = extract_fenced_code_blocks(&draft)
+        .iter()
+        .filter_map(|blk| {
+            CodeLanguage::from_str_name(&blk.language)
+                .map(|lang| scan_code_safety(lang, &blk.code).len())
+        })
+        .sum();
     let matrix_json: serde_json::Value = read_bounded_text_file(
         &layout.research_dir().join("evidence-matrix.json"),
         MAX_TEXT_FILE_BYTES,
@@ -1091,14 +1123,21 @@ fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOu
     let coherence_val: serde_json::Value =
         serde_json::from_str(&coherence.to_json().to_compact_string())
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+    let conflict_val: serde_json::Value = conflict_report
+        .as_ref()
+        .map(ConflictResolutionReport::to_json)
+        .and_then(|v| serde_json::from_str(&v.to_compact_string()).ok())
+        .unwrap_or(serde_json::Value::Null);
 
-    let passed =
-        citation_report.all_cited_claims_supported() && coherence.coherence_score_pct >= 70;
+    let passed = citation_report.all_cited_claims_supported()
+        && coherence.coherence_score_pct >= 70
+        && code_safety_findings == 0;
     let summary = format!(
-        "{}; coherence={}%, {} finding(s)",
+        "{}; coherence={}%, {} finding(s); code_safety_findings={}",
         citation.one_line_summary(),
         coherence.coherence_score_pct,
-        coherence.findings.len()
+        coherence.findings.len(),
+        code_safety_findings
     );
     Ok(CheckOutput {
         mode: "job".into(),
@@ -1109,6 +1148,9 @@ fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOu
             "citation_support": citation_val,
             "coherence": coherence_val,
             "evidence_matrix": matrix_json,
+            "conflict_resolution": conflict_val,
+            "has_citation_exports": has_citation_exports,
+            "code_safety_findings": code_safety_findings,
         }),
     })
 }

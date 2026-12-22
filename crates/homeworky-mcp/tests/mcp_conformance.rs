@@ -383,6 +383,7 @@ async fn verify_delivered_status_receipt_quiz(server: &HomeworkyMcpServer, job_i
     );
     assert_eq!(st.attached_course.as_deref(), Some("civics-10 (Civics 10)"));
     assert!(st.citation_support.is_some());
+    assert!(st.coherence_summary.is_some());
     assert_eq!(st.quick_lessons_lint_issues, Some(0));
 
     let rcpt = server
@@ -464,6 +465,9 @@ async fn verify_mcp_check_modes(server: &HomeworkyMcpServer) {
     assert_eq!(job_chk.mode, "job");
     assert!(job_chk.summary.contains("coherence="));
     assert!(job_chk.details.get("citation_support").is_some());
+    assert!(job_chk.details.get("conflict_resolution").is_some());
+    assert!(job_chk.details.get("has_citation_exports").is_some());
+    assert_eq!(job_chk.details["code_safety_findings"], 0);
 
     let math_chk = server
         .check(Parameters(CheckParams {

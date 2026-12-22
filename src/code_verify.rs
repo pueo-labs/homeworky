@@ -298,90 +298,89 @@ fn strip_c_style_comments(source: &str, track_single_quotes: bool) -> String {
     out
 }
 
+const COMMON_FORBIDDEN_TOKENS: &[&str] = &["rm -rf", "http://", "https://", "fetch("];
+
+const PYTHON_FORBIDDEN_TOKENS: &[&str] = &[
+    "import socket",
+    "from socket",
+    "socket.",
+    "import urllib",
+    "from urllib",
+    "import requests",
+    "from requests",
+    "import http.client",
+    "from http",
+    "import httpx",
+    "import aiohttp",
+    "import subprocess",
+    "from subprocess",
+    "subprocess.",
+    "os.system",
+    "os.popen",
+    "os.remove",
+    "os.unlink",
+    "os.rmdir",
+    "shutil.rmtree",
+    "pathlib.path",
+    "__import__(",
+    "import importlib",
+    "from importlib",
+    "importlib.",
+    "import ctypes",
+    "from ctypes",
+    "ctypes.",
+    "exec(",
+    "eval(",
+    "compile(",
+    "open(",
+];
+const NODE_FORBIDDEN_TOKENS: &[&str] = &[
+    "child_process",
+    "node:child_process",
+    "node:fs",
+    "node:http",
+    "node:https",
+    "node:net",
+    "http.request",
+    "https.request",
+    "net.connect",
+    "net.createconnection",
+    "require('http')",
+    "require(\"http\")",
+    "require('https')",
+    "require(\"https\")",
+    "require('fs')",
+    "require(\"fs\")",
+    "from 'fs'",
+    "from \"fs\"",
+    "eval(",
+    "new function(",
+    "process.env",
+    "deno.",
+];
+const RUST_FORBIDDEN_TOKENS: &[&str] = &[
+    "std::net",
+    "tcpstream",
+    "tcplistener",
+    "udpsocket",
+    "std::process::command",
+    "process::command",
+    "fs::remove_dir_all",
+    "std::fs",
+    "include_str!",
+    "include_bytes!",
+    "option_env!",
+    "env!(",
+];
+
 /// Scans comment-stripped source lines for disallowed network, subprocess, dynamic code
 /// loading, and destructive filesystem tokens before opt-in execution.
 #[must_use]
 pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
-    const COMMON_FORBIDDEN: &[&str] = &["rm -rf", "http://", "https://", "fetch("];
-    const PYTHON_FORBIDDEN: &[&str] = &[
-        "import socket",
-        "from socket",
-        "socket.",
-        "import urllib",
-        "from urllib",
-        "import requests",
-        "from requests",
-        "import http.client",
-        "from http",
-        "import httpx",
-        "import aiohttp",
-        "import subprocess",
-        "from subprocess",
-        "subprocess.",
-        "os.system",
-        "os.popen",
-        "os.remove",
-        "os.unlink",
-        "os.rmdir",
-        "shutil.rmtree",
-        "pathlib.path",
-        "__import__(",
-        "import importlib",
-        "from importlib",
-        "importlib.",
-        "import ctypes",
-        "from ctypes",
-        "ctypes.",
-        "exec(",
-        "eval(",
-        "compile(",
-        "open(",
-    ];
-    const NODE_FORBIDDEN: &[&str] = &[
-        "child_process",
-        "node:child_process",
-        "node:fs",
-        "node:http",
-        "node:https",
-        "node:net",
-        "http.request",
-        "https.request",
-        "net.connect",
-        "net.createconnection",
-        "require('http')",
-        "require(\"http\")",
-        "require('https')",
-        "require(\"https\")",
-        "require('fs')",
-        "require(\"fs\")",
-        "from 'fs'",
-        "from \"fs\"",
-        "eval(",
-        "new function(",
-        "process.env",
-        "deno.",
-    ];
-    const RUST_FORBIDDEN: &[&str] = &[
-        "std::net",
-        "tcpstream",
-        "tcplistener",
-        "udpsocket",
-        "std::process::command",
-        "process::command",
-        "fs::remove_dir_all",
-        "std::fs",
-        "include_str!",
-        "include_bytes!",
-        "option_env!",
-        "env!(",
-        "unsafe ",
-        "unsafe{",
-    ];
-
     let lang_tokens = match lang {
-        CodeLanguage::Python => PYTHON_FORBIDDEN,
-        CodeLanguage::Node => NODE_FORBIDDEN,
-        CodeLanguage::Rust => RUST_FORBIDDEN,
+        CodeLanguage::Python => PYTHON_FORBIDDEN_TOKENS,
+        CodeLanguage::Node => NODE_FORBIDDEN_TOKENS,
+        CodeLanguage::Rust => RUST_FORBIDDEN_TOKENS,
     };
 
     let stripped = match lang {
@@ -397,14 +396,56 @@ pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        for pat in COMMON_FORBIDDEN.iter().chain(lang_tokens.iter()) {
-            if lower.contains(pat) {
+        let compact = compact_operator_whitespace(&lower);
+        if lang == CodeLanguage::Rust && contains_standalone_keyword(&lower, "unsafe") {
+            warnings.push(format!("line {}: blocked unsafe token 'unsafe'", idx + 1));
+            continue;
+        }
+        for pat in COMMON_FORBIDDEN_TOKENS.iter().chain(lang_tokens.iter()) {
+            if lower.contains(pat) || compact.contains(pat) {
                 warnings.push(format!("line {}: blocked unsafe token '{pat}'", idx + 1));
                 break;
             }
         }
     }
     warnings
+}
+
+fn compact_operator_whitespace(lower: &str) -> String {
+    let single_ws = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = single_ws.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let is_tight_op = |c: char| matches!(c, ':' | '!' | '(' | ')' | '.');
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == ' ' {
+            let prev_op = i > 0 && is_tight_op(chars[i - 1]);
+            let next_op = i + 1 < chars.len() && is_tight_op(chars[i + 1]);
+            if prev_op || next_op {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn contains_standalone_keyword(lower: &str, keyword: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let kw = keyword.as_bytes();
+    let mut offset = 0usize;
+    while let Some(pos) = lower[offset..].find(keyword) {
+        let start = offset + pos;
+        let end = start + kw.len();
+        let left_ok =
+            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let right_ok =
+            end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
 }
 
 /// Parameters controlling one opt-in local code verification request.
