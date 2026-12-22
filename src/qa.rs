@@ -1027,6 +1027,13 @@ pub fn run_qa_stage(
     write_citation_support_artifact(layout, &support_audit)?;
     let coherence_report = crate::coherence::audit_document_coherence(&draft);
     let _ = crate::coherence::write_coherence_report(layout, &coherence_report);
+    let conflict_resolution = crate::synthesis::load_evidence_matrix(layout)
+        .filter(|m| m.total_conflicts > 0)
+        .map(|matrix| {
+            let audit = crate::synthesis::audit_conflict_resolution(&matrix, &draft);
+            let _ = crate::synthesis::write_conflict_resolution_report(layout, &audit);
+            audit
+        });
 
     let mut report = build_deterministic_qa_report(
         layout.job_id(),
@@ -1043,6 +1050,16 @@ pub fn run_qa_stage(
                 statement: format!("[unsupported-citation] {} ({})", bad.detail, bad.sentence),
                 source_ids: bad.cited_ids.clone(),
             });
+        }
+    }
+    if let Some(audit) = &conflict_resolution {
+        for item in &audit.items {
+            if item.status == crate::synthesis::ConflictResolutionStatus::CherryPickedSingleSide {
+                report.claims_to_verify.push(ClaimCheck {
+                    statement: format!("[conflict-cherry-picked] {}", item.detail),
+                    source_ids: vec![item.source_a.clone(), item.source_b.clone()],
+                });
+            }
         }
     }
     write_qa_stage_artifacts(layout, reqs, profile, &draft, &report, &critique_reply.text)?;

@@ -1289,6 +1289,9 @@ fn write_handoff_coverage(
     if let Some(coh) = crate::coherence::read_coherence_summary(layout) {
         let _ = writeln!(out, "- Global coherence: {coh}.");
     }
+    if let Some(cr) = crate::synthesis::read_conflict_resolution_summary(layout) {
+        let _ = writeln!(out, "- Conflict resolution: {cr}.");
+    }
     if layout.output_dir().join("references.bib").is_file() {
         let _ = writeln!(
             out,

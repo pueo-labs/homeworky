@@ -13,11 +13,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::checks::{ExactRat, convert_si_quantity};
-use crate::json::JsonValue;
+use crate::json::{self, JsonValue};
 use crate::passages::{extract_si_quantities, retrieve_relevant_passages};
 use crate::paths::{JobLayout, MAX_TEXT_FILE_BYTES, read_bounded_text_file, write_atomic};
 use crate::schema::Requirements;
-use crate::sources::SourceRecord;
+use crate::sources::{SourceRecord, extract_cited_source_ids};
 
 /// Kind of cross-source disagreement identified within a thematic Evidence Matrix row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,17 @@ impl ConflictKind {
             Self::NumericDivergence => "numeric_divergence",
             Self::PolarityConflict => "polarity_conflict",
             Self::DirectionalConflict => "directional_conflict",
+        }
+    }
+
+    /// Parses a serialized [`ConflictKind`] string back into an enum variant.
+    #[must_use]
+    pub fn from_str_name(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "numeric_divergence" => Some(Self::NumericDivergence),
+            "polarity_conflict" => Some(Self::PolarityConflict),
+            "directional_conflict" => Some(Self::DirectionalConflict),
+            _ => None,
         }
     }
 }
@@ -577,4 +588,346 @@ pub fn load_bounded_evidence_matrix_prompt(layout: &JobLayout, max_chars: usize)
     format!(
         "\n\n<evidence_matrix_data>\nReference this thematic alignment when synthesizing multi-source claims:\n{capped}\n</evidence_matrix_data>"
     )
+}
+
+/// Resolution outcome for one flagged [`EvidenceConflict`] evaluated against a draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictResolutionStatus {
+    /// Draft cites both conflicting sources alongside explicit reconciliation/contrast framing.
+    Reconciled,
+    /// Draft cites both conflicting sources without explicit contrast or caveat language.
+    BothCitedUnhedged,
+    /// Draft cites only one conflicting source while omitting its contradicting counterpart.
+    CherryPickedSingleSide,
+    /// Draft cites neither conflicting source.
+    NeitherCited,
+}
+
+impl ConflictResolutionStatus {
+    /// Stable lowercase identifier serialized to `notes/conflict-resolution.json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reconciled => "reconciled",
+            Self::BothCitedUnhedged => "both_cited_unhedged",
+            Self::CherryPickedSingleSide => "cherry_picked_single_side",
+            Self::NeitherCited => "neither_cited",
+        }
+    }
+}
+
+/// Epistemic audit outcome for one cross-source conflict pair in a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictResolutionItem {
+    /// Assignment task or theme of the conflict.
+    pub theme: String,
+    /// First conflicting source ID.
+    pub source_a: String,
+    /// Second conflicting source ID.
+    pub source_b: String,
+    /// Conflict classification from the Evidence Matrix.
+    pub kind: ConflictKind,
+    /// Resolution status verified in the draft.
+    pub status: ConflictResolutionStatus,
+    /// Human-readable audit note naming any omitted source or reconciliation status.
+    pub detail: String,
+}
+
+impl ConflictResolutionItem {
+    fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("theme".into(), JsonValue::string(&self.theme)),
+            ("source_a".into(), JsonValue::string(&self.source_a)),
+            ("source_b".into(), JsonValue::string(&self.source_b)),
+            ("kind".into(), JsonValue::string(self.kind.as_str())),
+            ("status".into(), JsonValue::string(self.status.as_str())),
+            ("detail".into(), JsonValue::string(&self.detail)),
+        ])
+    }
+}
+
+/// Aggregate conflict-resolution audit persisted to `notes/conflict-resolution.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConflictResolutionReport {
+    /// Total conflicts inspected from `research/evidence-matrix.json`.
+    pub total_conflicts: usize,
+    /// Conflicts cited on both sides with explicit reconciliation/contrast language.
+    pub reconciled: usize,
+    /// Conflicts cited on both sides without explicit reconciliation language.
+    pub both_cited_unhedged: usize,
+    /// Conflicts where only one conflicting source appears in the draft.
+    pub cherry_picked: usize,
+    /// Conflicts omitted completely from draft citations.
+    pub neither_cited: usize,
+    /// Per-conflict audit items.
+    pub items: Vec<ConflictResolutionItem>,
+}
+
+impl ConflictResolutionReport {
+    /// Serializes to JSON for `work/<job-id>/notes/conflict-resolution.json`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(1)),
+            (
+                "total_conflicts".into(),
+                JsonValue::u64(self.total_conflicts as u64),
+            ),
+            ("reconciled".into(), JsonValue::u64(self.reconciled as u64)),
+            (
+                "both_cited_unhedged".into(),
+                JsonValue::u64(self.both_cited_unhedged as u64),
+            ),
+            (
+                "cherry_picked".into(),
+                JsonValue::u64(self.cherry_picked as u64),
+            ),
+            (
+                "neither_cited".into(),
+                JsonValue::u64(self.neither_cited as u64),
+            ),
+            ("summary".into(), JsonValue::string(self.one_line_summary())),
+            (
+                "items".into(),
+                JsonValue::Array(
+                    self.items
+                        .iter()
+                        .map(ConflictResolutionItem::to_json)
+                        .collect(),
+                ),
+            ),
+        ])
+    }
+
+    /// Formats a concise one-line summary for `handoff.md` and `status` views.
+    #[must_use]
+    pub fn one_line_summary(&self) -> String {
+        format!(
+            "{}/{} reconciled ({} unhedged, {} cherry-picked, {} uncited)",
+            self.reconciled,
+            self.total_conflicts,
+            self.both_cited_unhedged,
+            self.cherry_picked,
+            self.neither_cited
+        )
+    }
+}
+
+/// Audits whether cross-source conflicts flagged in `matrix` are transparently reconciled,
+/// cited without hedging, cherry-picked on one side, or omitted in `draft`.
+#[must_use]
+pub fn audit_conflict_resolution(matrix: &EvidenceMatrix, draft: &str) -> ConflictResolutionReport {
+    let cited: HashSet<String> = extract_cited_source_ids(draft).into_iter().collect();
+    let paragraphs: Vec<&str> = draft
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let mut report = ConflictResolutionReport::default();
+    for row in &matrix.rows {
+        for c in &row.conflicts {
+            let item = classify_conflict_item(c, &cited, &paragraphs);
+            report.total_conflicts += 1;
+            match item.status {
+                ConflictResolutionStatus::Reconciled => report.reconciled += 1,
+                ConflictResolutionStatus::BothCitedUnhedged => report.both_cited_unhedged += 1,
+                ConflictResolutionStatus::CherryPickedSingleSide => report.cherry_picked += 1,
+                ConflictResolutionStatus::NeitherCited => report.neither_cited += 1,
+            }
+            report.items.push(item);
+        }
+    }
+    report
+}
+
+fn classify_conflict_item(
+    conflict: &EvidenceConflict,
+    cited: &HashSet<String>,
+    paragraphs: &[&str],
+) -> ConflictResolutionItem {
+    let has_a = cited.contains(&conflict.source_a);
+    let has_b = cited.contains(&conflict.source_b);
+    let (status, detail) = match (has_a, has_b) {
+        (true, true) => {
+            let reconciled_in_context = paragraphs.iter().any(|para| {
+                let ids = extract_cited_source_ids(para);
+                let touches_conflict =
+                    ids.contains(&conflict.source_a) || ids.contains(&conflict.source_b);
+                touches_conflict && contains_reconciliation_cue(&para.to_ascii_lowercase())
+            });
+            if reconciled_in_context {
+                (
+                    ConflictResolutionStatus::Reconciled,
+                    format!(
+                        "[{}] and [{}] both cited with explicit reconciliation/contrast framing.",
+                        conflict.source_a, conflict.source_b
+                    ),
+                )
+            } else {
+                (
+                    ConflictResolutionStatus::BothCitedUnhedged,
+                    format!(
+                        "[{}] and [{}] are both cited, but discrepancy lacks explicit contrast framing.",
+                        conflict.source_a, conflict.source_b
+                    ),
+                )
+            }
+        }
+        (true, false) => (
+            ConflictResolutionStatus::CherryPickedSingleSide,
+            format!(
+                "Draft cites [{}] while omitting conflicting [{}].",
+                conflict.source_a, conflict.source_b
+            ),
+        ),
+        (false, true) => (
+            ConflictResolutionStatus::CherryPickedSingleSide,
+            format!(
+                "Draft cites [{}] while omitting conflicting [{}].",
+                conflict.source_b, conflict.source_a
+            ),
+        ),
+        (false, false) => (
+            ConflictResolutionStatus::NeitherCited,
+            format!(
+                "Neither conflicting source ([{}] nor [{}]) was cited.",
+                conflict.source_a, conflict.source_b
+            ),
+        ),
+    };
+
+    ConflictResolutionItem {
+        theme: conflict.theme.clone(),
+        source_a: conflict.source_a.clone(),
+        source_b: conflict.source_b.clone(),
+        kind: conflict.kind,
+        status,
+        detail,
+    }
+}
+
+fn contains_reconciliation_cue(lower: &str) -> bool {
+    const CUES: &[&str] = &[
+        "however",
+        "whereas",
+        "although",
+        "while ",
+        "in contrast",
+        "conversely",
+        "discrepancy",
+        "differs",
+        "differ",
+        "conflict",
+        "contrasting",
+        "on the other hand",
+        "reconcil",
+        "versus",
+        "vs.",
+        "compared with",
+        "unlike",
+    ];
+    CUES.iter().any(|cue| lower.contains(cue))
+}
+
+/// Reads persisted `work/<job-id>/research/evidence-matrix.json` safely into an [`EvidenceMatrix`].
+#[must_use]
+pub fn load_evidence_matrix(layout: &JobLayout) -> Option<EvidenceMatrix> {
+    let path = layout.research_dir().join("evidence-matrix.json");
+    let raw = read_bounded_text_file(&path, MAX_TEXT_FILE_BYTES).ok()?;
+    let val = json::parse(&raw).ok()?;
+    let row_arr = val.get_array("rows")?;
+    let mut rows = Vec::with_capacity(row_arr.len());
+    let mut total_conflicts = 0usize;
+
+    for row_val in row_arr {
+        let theme = row_val.get_str("theme").unwrap_or("").to_owned();
+        let cells = row_val
+            .get_array("cells")
+            .into_iter()
+            .flatten()
+            .filter_map(parse_cell_json)
+            .collect();
+        let conflicts: Vec<EvidenceConflict> = row_val
+            .get_array("conflicts")
+            .into_iter()
+            .flatten()
+            .filter_map(|cv| parse_conflict_json(cv, &theme))
+            .collect();
+        total_conflicts += conflicts.len();
+        rows.push(EvidenceMatrixRow {
+            theme,
+            cells,
+            conflicts,
+        });
+    }
+
+    Some(EvidenceMatrix {
+        rows,
+        total_conflicts,
+    })
+}
+
+fn parse_cell_json(val: &JsonValue) -> Option<SourceClaimCell> {
+    let source_id = val.get_str("source_id")?.to_owned();
+    let locator = val.get_str("locator").unwrap_or("").to_owned();
+    let snippet = val.get_str("snippet").unwrap_or("").to_owned();
+    let numbers = val
+        .get_array("numbers")
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    let polarity = val
+        .get("polarity")
+        .and_then(JsonValue::as_i64)
+        .and_then(|n| i8::try_from(n).ok())
+        .unwrap_or(0);
+    Some(SourceClaimCell {
+        source_id,
+        locator,
+        snippet,
+        numbers,
+        si_quantities: Vec::new(),
+        polarity,
+    })
+}
+
+fn parse_conflict_json(val: &JsonValue, row_theme: &str) -> Option<EvidenceConflict> {
+    let source_a = val.get_str("source_a")?.to_owned();
+    let source_b = val.get_str("source_b")?.to_owned();
+    let kind = ConflictKind::from_str_name(val.get_str("kind")?)?;
+    let detail = val.get_str("detail").unwrap_or("").to_owned();
+    let theme = val.get_str("theme").unwrap_or(row_theme).to_owned();
+    Some(EvidenceConflict {
+        theme,
+        source_a,
+        source_b,
+        kind,
+        detail,
+    })
+}
+
+/// Writes `work/<job-id>/notes/conflict-resolution.json` atomically.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if writing to `notes/` fails.
+pub fn write_conflict_resolution_report(
+    layout: &JobLayout,
+    report: &ConflictResolutionReport,
+) -> io::Result<PathBuf> {
+    fs::create_dir_all(layout.notes_dir())?;
+    let path = layout.notes_dir().join("conflict-resolution.json");
+    write_atomic(&path, report.to_json().to_pretty_string().as_bytes())?;
+    Ok(path)
+}
+
+/// Reads `work/<job-id>/notes/conflict-resolution.json` into a one-line summary when present.
+#[must_use]
+pub fn read_conflict_resolution_summary(layout: &JobLayout) -> Option<String> {
+    let path = layout.notes_dir().join("conflict-resolution.json");
+    let raw = read_bounded_text_file(&path, MAX_TEXT_FILE_BYTES).ok()?;
+    let val = json::parse(&raw).ok()?;
+    val.get_str("summary").map(str::to_owned)
 }
