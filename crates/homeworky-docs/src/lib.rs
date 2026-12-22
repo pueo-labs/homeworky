@@ -6,10 +6,12 @@ pub mod ocr;
 pub mod odt;
 pub mod pdf;
 pub mod security;
+pub mod sidecar;
 
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
 use homeworky::paths::{MAX_TEXT_FILE_BYTES, read_bounded_text_file};
@@ -18,6 +20,7 @@ use crate::docx::extract_docx;
 use crate::ocr::{detect_local_tesseract, ocr_image_local};
 use crate::odt::extract_odt;
 use crate::pdf::{PdfExtractKind, extract_pdf};
+use crate::sidecar::{DEFAULT_SIDECAR_TIMEOUT_SECS, PdfSidecarKind, extract_pdf_with_sidecar};
 
 /// Errors returned by document extraction, form fill-in, export, or local OCR.
 #[derive(Debug)]
@@ -28,6 +31,8 @@ pub enum DocError {
     Format(String),
     /// Local `tesseract` binary is not installed on `PATH`.
     OcrUnavailable,
+    /// Configured local `docling` or `marker` PDF sidecar is not installed on `PATH`.
+    SidecarUnavailable,
 }
 
 impl fmt::Display for DocError {
@@ -37,6 +42,12 @@ impl fmt::Display for DocError {
             Self::Format(msg) => write!(f, "{msg}"),
             Self::OcrUnavailable => {
                 write!(f, "local OCR unavailable (tesseract not found on PATH)")
+            }
+            Self::SidecarUnavailable => {
+                write!(
+                    f,
+                    "local PDF sidecar unavailable (docling/marker not found on PATH)"
+                )
             }
         }
     }
@@ -112,6 +123,8 @@ pub struct ExtractOptions {
     pub enable_local_ocr: bool,
     /// Language code passed to local `tesseract` (`"eng"` default).
     pub ocr_lang: String,
+    /// Optional local layout/formula PDF sidecar (`docling` / `marker`, off by default).
+    pub pdf_sidecar: Option<PdfSidecarKind>,
 }
 
 impl Default for ExtractOptions {
@@ -119,6 +132,7 @@ impl Default for ExtractOptions {
         Self {
             enable_local_ocr: false,
             ocr_lang: "eng".into(),
+            pdf_sidecar: None,
         }
     }
 }
@@ -166,28 +180,7 @@ pub fn extract_document(
                 warning: None,
             })
         }
-        Some("pdf") => {
-            let res = extract_pdf(path)?;
-            match res.kind {
-                PdfExtractKind::ReadableText => Ok(ExtractedDocument {
-                    kind: DocumentKind::PdfText,
-                    text: Some(res.text),
-                    page_count: Some(res.page_count),
-                    form_fields: res.form_fields,
-                    warning: None,
-                }),
-                PdfExtractKind::ScannedOrImageOnly => Ok(ExtractedDocument {
-                    kind: DocumentKind::ScannedPdf,
-                    text: None,
-                    page_count: Some(res.page_count),
-                    form_fields: res.form_fields,
-                    warning: Some(format!(
-                        "PDF has {} page(s) with no readable text layer (appears scanned/image-only); preserved untouched in brief/.",
-                        res.page_count
-                    )),
-                }),
-            }
-        }
+        Some("pdf") => extract_pdf_document(path, options.pdf_sidecar),
         Some("docx") => {
             let res = extract_docx(path)?;
             Ok(ExtractedDocument {
@@ -225,6 +218,67 @@ pub fn extract_document(
             page_count: None,
             form_fields: Vec::new(),
             warning: Some("Binary file preserved untouched in brief/.".into()),
+        }),
+    }
+}
+
+fn extract_pdf_document(
+    path: &Path,
+    pdf_sidecar: Option<PdfSidecarKind>,
+) -> Result<ExtractedDocument, DocError> {
+    let res = extract_pdf(path)?;
+    let mut sidecar_warning = None;
+    if let Some(kind) = pdf_sidecar {
+        match extract_pdf_with_sidecar(
+            kind,
+            path,
+            Duration::from_secs(DEFAULT_SIDECAR_TIMEOUT_SECS),
+        ) {
+            Ok(sc) if !sc.markdown.trim().is_empty() => {
+                return Ok(ExtractedDocument {
+                    kind: DocumentKind::PdfText,
+                    text: Some(sc.markdown),
+                    page_count: Some(res.page_count),
+                    form_fields: res.form_fields,
+                    warning: Some(format!(
+                        "Extracted via local {} sidecar ({} formula(s), {} table(s)).",
+                        sc.backend.label(),
+                        sc.formula_count,
+                        sc.table_count
+                    )),
+                });
+            }
+            Ok(_) => {}
+            Err(err) => sidecar_warning = Some(err.to_string()),
+        }
+    }
+    match res.kind {
+        PdfExtractKind::ReadableText => Ok(ExtractedDocument {
+            kind: DocumentKind::PdfText,
+            text: Some(res.text),
+            page_count: Some(res.page_count),
+            form_fields: res.form_fields,
+            warning: sidecar_warning,
+        }),
+        PdfExtractKind::ScannedOrImageOnly => Ok(ExtractedDocument {
+            kind: DocumentKind::ScannedPdf,
+            text: None,
+            page_count: Some(res.page_count),
+            form_fields: res.form_fields,
+            warning: Some(sidecar_warning.map_or_else(
+                || {
+                    format!(
+                        "PDF has {} page(s) with no readable text layer (appears scanned/image-only); preserved untouched in brief/.",
+                        res.page_count
+                    )
+                },
+                |sw| {
+                    format!(
+                        "PDF has {} page(s) with no readable text layer ({sw}); preserved untouched in brief/.",
+                        res.page_count
+                    )
+                },
+            )),
         }),
     }
 }
