@@ -711,13 +711,22 @@ fn build_single_section(
     judge: Option<(&dyn RouteAdapter, &str)>,
 ) -> Result<(PathBuf, String, SectionProvenance), DraftError> {
     let section_query = build_section_retrieval_query(reqs, sec);
-    let delivered_passages = crate::passages::retrieve_relevant_passages(
+    let configured = crate::passages::configured_local_embedder_for_work_dir(layout.work_dir());
+    let embedder_ref = configured.as_ref().map(|(adapter, model)| {
+        (
+            adapter as &dyn crate::embeddings::EmbeddingAdapter,
+            model.as_str(),
+        )
+    });
+    let delivered_passages = crate::passages::retrieve_relevant_passages_hybrid(
         layout.work_dir(),
         sources,
         &section_query,
         2_800,
         true,
-    );
+        embedder_ref,
+    )
+    .passages;
     let source_ctx = if delivered_passages.is_empty() {
         fallback_source_ctx.to_owned()
     } else {

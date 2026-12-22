@@ -15,6 +15,7 @@ pub mod courses;
 pub mod data_checks;
 pub mod deliver;
 pub mod drafting;
+pub mod embeddings;
 pub mod eval;
 pub mod fun;
 pub mod helpers;

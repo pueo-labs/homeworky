@@ -11,9 +11,16 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
+use crate::embeddings::{
+    EmbeddingAdapter, LocalOpenAiEmbeddingAdapter, MAX_EMBED_INPUTS, RRF_DEFAULT_K,
+    cosine_similarity, embed_query_and_chunks_cached, reciprocal_rank_fusion,
+};
 use crate::json::{JsonValue, parse as parse_json};
 use crate::paths::JobLayout;
+use crate::retention::{Config, resolve_local_url};
+use crate::routes::is_safe_model_id;
 use crate::sources::{SourceKind, SourceRecord, extract_cited_source_ids};
 
 /// Default maximum character window for one indexed passage chunk.
@@ -486,16 +493,58 @@ struct CandidateFeatures {
 ///
 /// When `include_model_research` is `false`, `SourceKind::ModelResearch` notes are excluded so
 /// only independent primary sources (books, transcripts, saved/fetched web evidence) participate.
+/// Result returned by hybrid RRF + BM25+ passage retrieval.
+#[derive(Clone, Debug, Default)]
+pub struct HybridRetrievalOutcome {
+    /// Selected bounded passages within the character budget.
+    pub passages: Vec<PassageRef>,
+    /// Whether loopback dense embeddings contributed to RRF ranking.
+    pub used_embeddings: bool,
+    /// Optional fallback note when embeddings were disabled/failed and lexical BM25+ ran instead.
+    pub fallback_reason: Option<String>,
+    /// Number of passage vectors served from `<work-dir>/research/embeddings-cache.json`.
+    pub cache_hits: usize,
+    /// Number of passage vectors newly computed via `/v1/embeddings`.
+    pub cache_misses: usize,
+}
+
+/// Resolves an optional configured loopback embedding adapter from `<data-dir>/config.json` when
+/// `work_dir` lives inside `<data-dir>/work/<job-id>` and `embedding_model` is configured safely.
 #[must_use]
+pub fn configured_local_embedder_for_work_dir(
+    work_dir: &Path,
+) -> Option<(LocalOpenAiEmbeddingAdapter, String)> {
+    let work_parent = work_dir.parent()?;
+    if work_parent.file_name().and_then(|n| n.to_str()) != Some("work") {
+        return None;
+    }
+    let data_root = work_parent.parent()?;
+    let cfg_path = data_root.join("config.json");
+    if !cfg_path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(cfg_path).ok()?;
+    let cfg = Config::from_json_str(&raw).ok()?;
+    let model = cfg
+        .embedding_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| is_safe_model_id(m))?
+        .to_owned();
+    let endpoint = resolve_local_url(None, &cfg);
+    LocalOpenAiEmbeddingAdapter::from_url(&endpoint, Duration::from_secs(5))
+        .ok()
+        .map(|adapter| (adapter, model))
+}
+
 #[allow(clippy::cast_precision_loss)]
-pub fn retrieve_relevant_passages(
+fn build_and_score_bm25_candidates(
     work_dir: &Path,
     sources: &[SourceRecord],
     query: &str,
-    char_budget: usize,
     include_model_research: bool,
 ) -> Vec<PassageRef> {
-    if sources.is_empty() || char_budget == 0 {
+    if sources.is_empty() {
         return Vec::new();
     }
 
@@ -570,7 +619,163 @@ pub fn retrieve_relevant_passages(
             .then_with(|| a.source_id.cmp(&b.source_id))
             .then_with(|| a.locator.cmp(&b.locator))
     });
+    scored
+}
 
+fn select_hybrid_pool_indices(total: usize) -> Vec<usize> {
+    const TOP_LEXICAL_RESERVE: usize = 192;
+    let cap = MAX_EMBED_INPUTS.saturating_sub(1);
+    if total <= cap {
+        return (0..total).collect();
+    }
+    let mut out: Vec<usize> = (0..TOP_LEXICAL_RESERVE).collect();
+    let tail_slots = cap.saturating_sub(TOP_LEXICAL_RESERVE);
+    let remaining = total.saturating_sub(TOP_LEXICAL_RESERVE);
+    if tail_slots > 0 && remaining > 0 {
+        let step = (remaining / tail_slots).max(1);
+        let mut idx = TOP_LEXICAL_RESERVE;
+        while idx < total && out.len() < cap {
+            out.push(idx);
+            idx = idx.saturating_add(step);
+        }
+    }
+    out
+}
+
+/// Retrieves bounded passages using Reciprocal Rank Fusion (`k = 60`) over lexical BM25+
+/// ranks and opt-in loopback dense embeddings, followed by MMR diversity budget selection.
+///
+/// Falls back deterministically to pure BM25+ + MMR when `embedder` is `None` or if local
+/// embedding fails.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn retrieve_relevant_passages_hybrid(
+    work_dir: &Path,
+    sources: &[SourceRecord],
+    query: &str,
+    char_budget: usize,
+    include_model_research: bool,
+    embedder: Option<(&dyn EmbeddingAdapter, &str)>,
+) -> HybridRetrievalOutcome {
+    if sources.is_empty() || char_budget == 0 {
+        return HybridRetrievalOutcome::default();
+    }
+    let lexical_sorted =
+        build_and_score_bm25_candidates(work_dir, sources, query, include_model_research);
+    let Some((adapter, model)) = embedder else {
+        return HybridRetrievalOutcome {
+            passages: select_within_budget(lexical_sorted, char_budget),
+            used_embeddings: false,
+            fallback_reason: None,
+            cache_hits: 0,
+            cache_misses: 0,
+        };
+    };
+
+    let pool_indices = select_hybrid_pool_indices(lexical_sorted.len());
+    let chunk_inputs: Vec<(String, String)> = pool_indices
+        .iter()
+        .filter_map(|&idx| {
+            lexical_sorted.get(idx).map(|p| {
+                (
+                    p.passage_digest.clone(),
+                    format!("{}: {}", p.locator, p.text),
+                )
+            })
+        })
+        .collect();
+
+    let batch = match embed_query_and_chunks_cached(work_dir, adapter, model, query, &chunk_inputs)
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return HybridRetrievalOutcome {
+                passages: select_within_budget(lexical_sorted, char_budget),
+                used_embeddings: false,
+                fallback_reason: Some(err.to_string()),
+                cache_hits: 0,
+                cache_misses: 0,
+            };
+        }
+    };
+    let query_vec = batch.query_vector;
+    let chunk_vecs = batch.chunk_vectors;
+    let cache_hits = batch.cache_hits;
+    let cache_misses = batch.cache_misses;
+
+    let l_bm25: Vec<usize> = pool_indices
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, &idx)| {
+            lexical_sorted
+                .get(idx)
+                .filter(|p| p.relevance_score > 0)
+                .map(|_| pos)
+        })
+        .collect();
+
+    let dense_sims: Vec<f64> = chunk_vecs
+        .iter()
+        .map(|vec| cosine_similarity(&query_vec, vec).unwrap_or(0.0))
+        .collect();
+    let mut dense_scored: Vec<(usize, f64)> = dense_sims
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, sim)| sim >= 0.05)
+        .collect();
+    dense_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let l_dense: Vec<usize> = dense_scored.into_iter().map(|(pos, _)| pos).collect();
+
+    let fused = reciprocal_rank_fusion(&[l_bm25, l_dense], RRF_DEFAULT_K);
+    let mut fused_scored: Vec<(PassageRef, f64, u64)> = fused
+        .into_iter()
+        .filter_map(|(pos, rrf)| {
+            let orig_idx = *pool_indices.get(pos)?;
+            let mut pref = lexical_sorted.get(orig_idx)?.clone();
+            let bm25 = pref.relevance_score;
+            let dense_sim = *dense_sims.get(pos).unwrap_or(&0.0);
+            pref.relevance_score = (rrf * 100_000.0).round().max(1.0) as u64;
+            Some((pref, dense_sim, bm25))
+        })
+        .collect();
+
+    fused_scored.sort_by(|a, b| {
+        b.0.relevance_score
+            .cmp(&a.0.relevance_score)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.source_id.cmp(&b.0.source_id))
+            .then_with(|| a.0.locator.cmp(&b.0.locator))
+    });
+    let fused_passages: Vec<PassageRef> = fused_scored.into_iter().map(|(p, _, _)| p).collect();
+
+    HybridRetrievalOutcome {
+        passages: select_within_budget(fused_passages, char_budget),
+        used_embeddings: true,
+        fallback_reason: None,
+        cache_hits,
+        cache_misses,
+    }
+}
+
+/// Retrieves the highest-scoring section passages across `sources` within `char_budget`
+/// using Okapi BM25+ section/lexical scoring and MMR diversity selection.
+///
+/// When `include_model_research` is `false`, `SourceKind::ModelResearch` notes are excluded so
+/// only independent primary sources (books, transcripts, saved/fetched web evidence) participate.
+#[must_use]
+pub fn retrieve_relevant_passages(
+    work_dir: &Path,
+    sources: &[SourceRecord],
+    query: &str,
+    char_budget: usize,
+    include_model_research: bool,
+) -> Vec<PassageRef> {
+    if sources.is_empty() || char_budget == 0 {
+        return Vec::new();
+    }
+    let scored = build_and_score_bm25_candidates(work_dir, sources, query, include_model_research);
     select_within_budget(scored, char_budget)
 }
 

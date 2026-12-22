@@ -1867,35 +1867,75 @@ fn prepare_research_source_context(
     existing: &[SourceRecord],
 ) -> String {
     let query = build_research_retrieval_query(reqs);
-    let retrieved = crate::passages::retrieve_relevant_passages(
+    let configured = crate::passages::configured_local_embedder_for_work_dir(layout.work_dir());
+    let embedder_ref = configured.as_ref().map(|(adapter, model)| {
+        (
+            adapter as &dyn crate::embeddings::EmbeddingAdapter,
+            model.as_str(),
+        )
+    });
+    let outcome = crate::passages::retrieve_relevant_passages_hybrid(
         layout.work_dir(),
         existing,
         &query,
         3_600,
         true,
+        embedder_ref,
     );
-    if retrieved.is_empty() {
+    if outcome.passages.is_empty() {
         return build_source_context(existing);
     }
-    let log_json = JsonValue::Object(vec![
+    let retrieval_mode = if outcome.used_embeddings {
+        "hybrid_rrf"
+    } else {
+        "bm25_plus_mmr"
+    };
+    let mut fields = vec![
         ("schema_version".into(), JsonValue::u64(1)),
         ("stage".into(), JsonValue::string("research")),
+        ("retrieval_mode".into(), JsonValue::string(retrieval_mode)),
+        (
+            "embedding_model".into(),
+            configured
+                .as_ref()
+                .map_or(JsonValue::Null, |(_, m)| JsonValue::string(m)),
+        ),
+        (
+            "cache_hits".into(),
+            JsonValue::u64(outcome.cache_hits as u64),
+        ),
+        (
+            "cache_misses".into(),
+            JsonValue::u64(outcome.cache_misses as u64),
+        ),
+        (
+            "fallback_reason".into(),
+            outcome
+                .fallback_reason
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
         ("query".into(), JsonValue::string(&query)),
         (
             "passages".into(),
             JsonValue::Array(
-                retrieved
+                outcome
+                    .passages
                     .iter()
                     .map(crate::passages::PassageRef::to_json)
                     .collect(),
             ),
         ),
-    ]);
+    ];
+    let log_json = JsonValue::Object(std::mem::take(&mut fields));
     let _ = write_atomic(
         &layout.research_dir().join("retrieved-passages.json"),
         log_json.to_pretty_string().as_bytes(),
     );
-    crate::passages::format_passage_context_with_work_dir(Some(layout.work_dir()), &retrieved)
+    crate::passages::format_passage_context_with_work_dir(
+        Some(layout.work_dir()),
+        &outcome.passages,
+    )
 }
 
 fn run_fanout_research(

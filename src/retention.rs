@@ -53,6 +53,8 @@ pub struct Config {
     pub ui_theme: Option<String>,
     /// Optional saved Quiz Me fun tone (`plain`, `chill`, `hype`, `unhinged`).
     pub fun_tone: Option<String>,
+    /// Optional local Ollama/LM Studio embeddings model identifier (`Issue #30`, off by default).
+    pub embedding_model: Option<String>,
     /// Optional animated helper character (`off`, `pip`, `byte`, `nibble`, `kitsune`).
     pub study_buddy: Option<String>,
 }
@@ -69,6 +71,7 @@ impl Default for Config {
             paid_cap_per_week_cents: None,
             ui_theme: None,
             fun_tone: None,
+            embedding_model: None,
             study_buddy: None,
         }
     }
@@ -101,6 +104,10 @@ impl Config {
             .fun_tone
             .as_deref()
             .map_or(JsonValue::Null, JsonValue::string);
+        let embedding_model = self
+            .embedding_model
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
         let study_buddy = self
             .study_buddy
             .as_deref()
@@ -118,6 +125,7 @@ impl Config {
             ("paid_cap_per_week_cents".into(), week_cap),
             ("ui_theme".into(), ui_theme),
             ("fun_tone".into(), fun_tone),
+            ("embedding_model".into(), embedding_model),
             ("study_buddy".into(), study_buddy),
             (
                 "never_auto_delete".into(),
@@ -192,6 +200,11 @@ impl Config {
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
             Some(_) => return Err(RetentionError::InvalidMetadata("invalid fun_tone")),
         };
+        let embedding_model = match val.get("embedding_model") {
+            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
+            Some(_) => return Err(RetentionError::InvalidMetadata("invalid embedding_model")),
+        };
         let study_buddy = match val.get("study_buddy") {
             Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
@@ -207,6 +220,7 @@ impl Config {
             paid_cap_per_week_cents,
             ui_theme,
             fun_tone,
+            embedding_model,
             study_buddy,
         })
     }
@@ -1095,17 +1109,20 @@ mod tests {
         let custom = Config {
             ui_theme: Some("amber".into()),
             fun_tone: Some("hype".into()),
+            embedding_model: Some("nomic-embed-text".into()),
             ..Config::default()
         };
         let encoded = custom.to_json().to_pretty_string();
         let back = Config::from_json_str(&encoded).expect("decode custom");
         assert_eq!(back.ui_theme.as_deref(), Some("amber"));
         assert_eq!(back.fun_tone.as_deref(), Some("hype"));
+        assert_eq!(back.embedding_model.as_deref(), Some("nomic-embed-text"));
 
-        // Older config.json files without ui_theme/fun_tone decode cleanly.
+        // Older config.json files without ui_theme/fun_tone/embedding_model decode cleanly.
         let legacy = r#"{"schema_version":1,"retention_days":180,"enabled_routes":[]}"#;
         let dec_legacy = Config::from_json_str(legacy).expect("decode legacy");
         assert_eq!(dec_legacy.ui_theme, None);
         assert_eq!(dec_legacy.fun_tone, None);
+        assert_eq!(dec_legacy.embedding_model, None);
     }
 }
