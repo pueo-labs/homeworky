@@ -114,6 +114,14 @@ main() {
     download_file "$base_url/$checksum" "$tmp_dir/$checksum"
 
     verify_sha256 "$tmp_dir/$archive" "$tmp_dir/$checksum"
+    if command -v gh >/dev/null 2>&1; then
+        GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}" gh attestation verify "$tmp_dir/$archive" \
+            --repo "$REPO" \
+            --signer-workflow "pueo-labs/homeworky/.github/workflows/release.yml" >/dev/null
+        log "GitHub build provenance attestation verified"
+    else
+        log "Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked)"
+    fi
 
     tar -xzf "$tmp_dir/$archive" -C "$tmp_dir"
     extracted="$tmp_dir/$base"
