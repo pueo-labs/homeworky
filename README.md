@@ -26,7 +26,7 @@ See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Han
 
 ## Quick Install
 
-Install the latest release binaries (`homeworky`, `homeworky-gui`, `homeworky-tui`, `homeworky-mcp`) with SHA-256 verification:
+Install the latest release binaries (`homeworky`, `homeworky-gui`, `homeworky-tui`, `homeworky-mcp`) with SHA-256 checksum and GitHub build provenance verification (when `gh` is authenticated):
 
 **macOS (ARM64) & Linux (x64):**
 ```sh

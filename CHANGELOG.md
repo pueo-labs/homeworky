@@ -2,6 +2,11 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [0.8.2] - 2026-12-23
+
+### Hardened and Changed
+- **Release provenance & installer verification (`.github/workflows/release.yml`, `install.sh`, `install.ps1`)**: added GitHub build provenance attestations (`actions/attest-build-provenance`), switched tagged releases to draft-before-publish, and updated the shell/PowerShell installers to enforce `gh attestation verify` pinned to `pueo-labs/homeworky/.github/workflows/release.yml` when `gh` is authenticated (with an explicit SHA-256-only notice when `gh` is absent or unauthenticated).
+
 ## [0.8.1] - 2026-12-21
 
 ### Fixed and Hardened
