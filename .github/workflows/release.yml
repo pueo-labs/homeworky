@@ -141,7 +141,7 @@ jobs:
           trap 'rm -f "$NOTES_FILE"' EXIT
           {
             printf '%s\n' "Native prebuilt release binaries for Linux (x64), Windows (x64), and macOS (ARM64), including \`homeworky\`, \`homeworky-gui\`, \`homeworky-tui\`, and \`homeworky-mcp\`."
-            printf '\n### Quick Install (SHA-256 verified)\n\n'
+            printf '\n### Quick Install (SHA-256 & Attestation Verified)\n\n'
             printf '**macOS (ARM64) & Linux (x64):**\n```sh\n'
             printf 'curl -fsSL https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.sh | sh\n'
             printf '```\n\n'

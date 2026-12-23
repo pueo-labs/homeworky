@@ -64,17 +64,27 @@ try {
     }
     Write-Host "homeworky-install: SHA-256 verified ($ActualHash)"
 
-    if (Get-Command gh -ErrorAction SilentlyContinue) {
-        $prevToken = $env:GH_TOKEN
-        if (-not $env:GH_TOKEN -and $env:GITHUB_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
-        try {
-            gh attestation verify $ArchivePath --repo $Repo --signer-workflow "pueo-labs/homeworky/.github/workflows/release.yml" *> $null
-            if ($LASTEXITCODE -ne 0) {
-                throw "GitHub build provenance attestation verification failed (exit $LASTEXITCODE)."
+    $GhCmd = Get-Command gh -ErrorAction SilentlyContinue
+    if ($GhCmd) {
+        $HasGhAuth = [bool]($env:GH_TOKEN -or $env:GITHUB_TOKEN)
+        if (-not $HasGhAuth) {
+            & $GhCmd.Source auth status *> $null
+            if ($LASTEXITCODE -eq 0) { $HasGhAuth = $true }
+        }
+        if ($HasGhAuth) {
+            $prevToken = $env:GH_TOKEN
+            if (-not $env:GH_TOKEN -and $env:GITHUB_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
+            try {
+                & $GhCmd.Source attestation verify $ArchivePath --repo $Repo --signer-workflow "pueo-labs/homeworky/.github/workflows/release.yml" *> $null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "GitHub build provenance attestation verification failed (exit $LASTEXITCODE)."
+                }
+                Write-Host "homeworky-install: GitHub build provenance attestation verified"
+            } finally {
+                $env:GH_TOKEN = $prevToken
             }
-            Write-Host "homeworky-install: GitHub build provenance attestation verified"
-        } finally {
-            $env:GH_TOKEN = $prevToken
+        } else {
+            Write-Host "Note: gh CLI is not authenticated (set GH_TOKEN or run gh auth login); verified SHA-256 checksum only (GitHub build provenance attestation was not checked)."
         }
     } else {
         Write-Host "Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked)."
