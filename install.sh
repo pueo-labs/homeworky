@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-line SHA-256-verified installer for homeworky on macOS (ARM64) and Linux (x64).
+# One-line SHA-256-verified installer for homeworky on macOS (ARM64) and Linux (x64, ARM64).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.sh | sh
 # Optional environment variables:
@@ -46,6 +46,9 @@ detect_target() {
     case "$os/$arch" in
         Linux/x86_64|Linux/amd64)
             printf 'linux-x64\n'
+            ;;
+        Linux/aarch64|Linux/arm64)
+            printf 'linux-arm64\n'
             ;;
         Darwin/arm64|Darwin/aarch64)
             printf 'macos-arm64\n'
@@ -145,7 +148,7 @@ main() {
         fi
     done
 
-    if [ "$target" = "linux-x64" ] && [ -d "$extracted/assets" ]; then
+    if [ "${target%%-*}" = "linux" ] && [ -d "$extracted/assets" ]; then
         apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
         icons_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
         mkdir -p "$apps_dir" "$icons_dir"

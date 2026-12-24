@@ -115,7 +115,7 @@ homeworky-tui [--data-dir <dir>]
 Built in `crates/homeworky-gui` on `Slint 1.19.1` (`backend-winit`, `renderer-femtovg`, `renderer-software`, `accessibility` via `AccessKit`, Linux `fontconfig-dlopen`, native OS file dialog via `rfd`, embedded native window icon, zero Electron or webview). Links companion crates `homeworky-docs` (local `.pdf`/`.docx`/`.odt` extraction and pure-Rust `.docx` export) and `homeworky-routes` (optional spend-capped HTTPS metered routes). See [GUI spike](research/gui-spike.md).
 
 ```console
-homeworky-gui [--data-dir <dir>]
+homeworky-gui [--data-dir <dir>] [file...]
 homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
 ```
 

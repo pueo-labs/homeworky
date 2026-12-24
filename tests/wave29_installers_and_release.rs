@@ -20,6 +20,7 @@ fn one_line_installers_verify_sha256_and_match_release_archives() {
         "install.sh must use LF line endings so curl | sh works on Linux and macOS"
     );
     assert!(sh.contains("linux-x64"));
+    assert!(sh.contains("linux-arm64"));
     assert!(sh.contains("macos-arm64"));
     assert!(sh.contains("homeworky-$target"));
     assert!(sh.contains("sha256sum"));

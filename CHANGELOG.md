@@ -2,6 +2,16 @@
 
 All notable changes to `homeworky` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Linux ARM64 releases (`.github/workflows/release.yml`, `install.sh`)**: release archives, checksums and attestations now cover Linux ARM64, `install.sh` selects them, and CI runs Clippy and the tests on a Linux ARM64 runner.
+
+### Fixed
+- **Opening files from a Linux file manager (`crates/homeworky-gui`)**: the desktop entry passes files to `homeworky-gui`, which rejected them as unknown arguments and exited. It now stages them for drop-and-cook.
+- **Window identity on Wayland (`crates/homeworky-gui`)**: the window now sets the application ID `homeworky`, so desktops can match it to its launcher and icon.
+- **Flaky PDF sidecar test (`crates/homeworky-docs/tests/sidecar_pdf_bridge.rs`)**: two tests that write and run mock programs no longer overlap, which could fail with "Text file busy".
+
 ## [0.8.2] - 2026-12-23
 
 ### Hardened and Changed

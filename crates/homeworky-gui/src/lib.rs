@@ -2638,9 +2638,58 @@ pub fn save_profile_from_window(guard: &mut GuiState, win: &MainWindow) -> Resul
     }
 }
 
+/// Desktop application ID, equal to `StartupWMClass` in `assets/homeworky.desktop`.
+pub const XDG_APP_ID: &str = "homeworky";
+
+/// What the command line asks the desktop app to do.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LaunchArgs {
+    /// Data directory given with `--data-dir`.
+    pub data_dir: Option<PathBuf>,
+    /// Output directory given with `--render-screenshots`.
+    pub screenshot_dir: Option<PathBuf>,
+    /// Files to stage when the window opens.
+    pub files: Vec<PathBuf>,
+    /// Whether usage was requested.
+    pub help: bool,
+}
+
+/// Parses the arguments after the program name. Anything that is not an option is a file to
+/// stage, and everything after `--` is a file even when it starts with a dash.
+pub fn parse_launch_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<LaunchArgs, String> {
+    let mut out = LaunchArgs::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") => {
+                let value = args.next().ok_or("missing value for --data-dir")?;
+                out.data_dir = Some(PathBuf::from(value));
+            }
+            Some("--render-screenshots") => {
+                let value = args
+                    .next()
+                    .ok_or("missing value for --render-screenshots <dir>")?;
+                out.screenshot_dir = Some(PathBuf::from(value));
+            }
+            Some("--help" | "-h") => out.help = true,
+            Some("--") => {
+                out.files.extend(args.by_ref().map(PathBuf::from));
+            }
+            Some(other) if other.starts_with('-') => {
+                return Err(format!("unknown argument '{other}'"));
+            }
+            _ => out.files.push(PathBuf::from(arg)),
+        }
+    }
+    Ok(out)
+}
+
 /// Launches the live native desktop window (Windows, macOS, Linux) with native icon
-/// and OS drag-and-drop.
-pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
+/// and OS drag-and-drop. `files` are staged for drop-and-cook, as if dropped on the window;
+/// Linux launchers pass them for `Exec=homeworky-gui %F`.
+pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint::PlatformError> {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
     if let Some(icon) = load_embedded_window_icon() {
@@ -2650,6 +2699,8 @@ pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
             })
             .select();
     }
+    // Wayland matches a window to its desktop entry and icon by this ID (`StartupWMClass`).
+    slint::set_xdg_app_id(XDG_APP_ID)?;
 
     let win = MainWindow::new()?;
     let state = Arc::new(Mutex::new(GuiState::load(data_dir)));
@@ -2681,6 +2732,11 @@ pub fn run_native_gui(data_dir: DataDir) -> Result<(), slint::PlatformError> {
         }
         EventResult::Propagate
     });
+
+    if !files.is_empty() {
+        win.set_workspace_mode(1);
+        stage_paths_into_window(&state, &win, files);
+    }
 
     win.run()
 }
