@@ -4,12 +4,21 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use homeworky_docs::sidecar::{
     PdfSidecarKind, count_latex_formulas, count_markdown_tables, extract_pdf_with_sidecar_binary,
 };
 use homeworky_docs::{DocError, DocumentKind, ExtractOptions, extract_document};
+
+/// Lets one test at a time write and run a mock sidecar. A process started by one test inherits
+/// a script another test still has open for writing, and Linux then refuses to run that script
+/// ("Text file busy").
+fn sidecar_lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -93,6 +102,7 @@ fn create_mock_sidecar(dir: &Path, name: &str, mode: &str) -> PathBuf {
 
 #[test]
 fn sidecar_bridge_parses_formulas_tables_scrubs_keys_and_enforces_guards() {
+    let _serial = sidecar_lock();
     let dir = temp_dir("bridge");
     let pdf = dir.join("paper.pdf");
     fs::write(&pdf, minimal_pdf_bytes("Two column study text")).expect("write pdf");
@@ -133,6 +143,7 @@ fn sidecar_bridge_parses_formulas_tables_scrubs_keys_and_enforces_guards() {
 
 #[test]
 fn sidecar_guards_reject_timeouts_bad_magic_and_fallback_when_absent() {
+    let _serial = sidecar_lock();
     let dir = temp_dir("guards");
     let pdf = dir.join("paper.pdf");
     fs::write(&pdf, minimal_pdf_bytes("Two column study text")).expect("write pdf");
@@ -147,7 +158,10 @@ fn sidecar_guards_reject_timeouts_bad_magic_and_fallback_when_absent() {
         Duration::from_millis(200),
     )
     .expect_err("must time out");
-    assert!(timeout_err.to_string().contains("timed out"));
+    assert!(
+        timeout_err.to_string().contains("timed out"),
+        "{timeout_err}"
+    );
 
     // Rejects non-PDF magic bytes, missing files, directories, and empty outputs.
     let fake_pdf = dir.join("fake.pdf");

@@ -13,9 +13,17 @@ permissions:
 
 jobs:
   package-linux:
-    name: package linux-x64
-    runs-on: ubuntu-latest
+    name: package linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,19 +34,19 @@ jobs:
         run: cargo build --workspace --release --locked --bins
       - name: Bundle archive and checksums
         run: |
-          STAGE="dist/homeworky-linux-x64"
+          STAGE="dist/homeworky-linux-${{ matrix.arch }}"
           mkdir -p "$STAGE/assets"
           cp target/release/homeworky target/release/homeworky-tui target/release/homeworky-mcp target/release/homeworky-gui "$STAGE/"
           cp crates/homeworky-gui/assets/homeworky.desktop crates/homeworky-gui/assets/icon.png crates/homeworky-gui/assets/icon.svg "$STAGE/assets/"
           cp LICENSE README.md "$STAGE/"
-          tar -C dist -czf dist/homeworky-linux-x64.tar.gz homeworky-linux-x64
-          (cd dist && sha256sum homeworky-linux-x64.tar.gz > homeworky-linux-x64.sha256)
+          tar -C dist -czf dist/homeworky-linux-${{ matrix.arch }}.tar.gz homeworky-linux-${{ matrix.arch }}
+          (cd dist && sha256sum homeworky-linux-${{ matrix.arch }}.tar.gz > homeworky-linux-${{ matrix.arch }}.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: homeworky-linux-x64
+          name: homeworky-linux-${{ matrix.arch }}
           path: |
-            dist/homeworky-linux-x64.tar.gz
-            dist/homeworky-linux-x64.sha256
+            dist/homeworky-linux-${{ matrix.arch }}.tar.gz
+            dist/homeworky-linux-${{ matrix.arch }}.sha256
           if-no-files-found: error
 
   package-windows:
@@ -123,13 +131,14 @@ jobs:
           merge-multiple: true
       - name: Verify downloaded archive checksums
         run: |
-          (cd release-assets && sha256sum -c homeworky-linux-x64.sha256 homeworky-windows-x64.sha256 homeworky-macos-arm64.sha256)
+          (cd release-assets && sha256sum -c homeworky-linux-x64.sha256 homeworky-linux-arm64.sha256 homeworky-windows-x64.sha256 homeworky-macos-arm64.sha256)
           cp install.sh install.ps1 release-assets/
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             release-assets/homeworky-linux-x64.tar.gz
+            release-assets/homeworky-linux-arm64.tar.gz
             release-assets/homeworky-windows-x64.zip
             release-assets/homeworky-macos-arm64.tar.gz
       - name: Create or update GitHub Release
@@ -140,9 +149,9 @@ jobs:
           NOTES_FILE="$(mktemp)"
           trap 'rm -f "$NOTES_FILE"' EXIT
           {
-            printf '%s\n' "Native prebuilt release binaries for Linux (x64), Windows (x64), and macOS (ARM64), including \`homeworky\`, \`homeworky-gui\`, \`homeworky-tui\`, and \`homeworky-mcp\`."
+            printf '%s\n' "Native prebuilt release binaries for Linux (x64 and ARM64), Windows (x64), and macOS (ARM64), including \`homeworky\`, \`homeworky-gui\`, \`homeworky-tui\`, and \`homeworky-mcp\`."
             printf '\n### Quick Install (SHA-256 & Attestation Verified)\n\n'
-            printf '**macOS (ARM64) & Linux (x64):**\n```sh\n'
+            printf '**macOS (ARM64) & Linux (x64, ARM64):**\n```sh\n'
             printf 'curl -fsSL https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.sh | sh\n'
             printf '```\n\n'
             printf '**Windows (PowerShell, x64):**\n```powershell\n'

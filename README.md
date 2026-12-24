@@ -28,7 +28,7 @@ See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Han
 
 Install the latest release binaries (`homeworky`, `homeworky-gui`, `homeworky-tui`, `homeworky-mcp`) with SHA-256 checksum and GitHub build provenance verification (when `gh` is authenticated):
 
-**macOS (ARM64) & Linux (x64):**
+**macOS (ARM64) & Linux (x64, ARM64):**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pueo-labs/homeworky/main/install.sh | sh
 ```
