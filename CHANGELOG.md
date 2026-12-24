@@ -4,6 +4,8 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-24
+
 ### Added
 - **Linux ARM64 releases (`.github/workflows/release.yml`, `install.sh`)**: release archives, checksums and attestations now cover Linux ARM64, `install.sh` selects them, and CI runs Clippy and the tests on a Linux ARM64 runner.
 
