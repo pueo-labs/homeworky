@@ -39,7 +39,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor with in-session BKT mastery and `LearnLM` pedagogy checks; memory stays session-only unless approved in `tutor-notes/`)
    - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`
-   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--suite quick|k-to-phd|full-20] [--filter <text>] [--ablate research|refine|loop|polish --write-policy] [--list]`
+   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--ablate research|refine|loop|polish --write-policy] [--list]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`
 
 ## Guardrails

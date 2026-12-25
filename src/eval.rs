@@ -284,6 +284,107 @@ pub fn full_20_eval_fixtures() -> Vec<EvalFixture> {
     fixtures
 }
 
+/// Returns the expanded 30-assignment 2026 multilingual benchmark library (`full-30`) spanning
+/// Kindergarten through `PhD` and Professional across 6 languages (`en-US`, `fr-FR`, `es-ES`,
+/// `es-MX`, `ja-JP`, `de-DE`, `ko-KR`) and every homework archetype.
+#[must_use]
+pub fn full_30_eval_fixtures() -> Vec<EvalFixture> {
+    let mut fixtures = full_20_eval_fixtures();
+    fixtures.extend([
+        EvalFixture {
+            id: "eval-g2-es-cuento-sumas",
+            label: "Grade 2 (es-MX) - Cuento Corto, Seleccion Multiple y Sumas/Restas",
+            level: EducationLevel::Grade(2),
+            language: "es",
+            locale: "es-MX",
+            culture: "MX",
+            prompt: include_str!("../examples/21-grade2-spanish-cuento-y-sumas-es.md"),
+        },
+        EvalFixture {
+            id: "eval-g5-ja-rika-shokubutsu",
+            label: "Grade 5 (ja-JP) - Plant Germination Table, MCQ & Control Explanation",
+            level: EducationLevel::Grade(5),
+            language: "ja",
+            locale: "ja-JP",
+            culture: "JP",
+            prompt: include_str!("../examples/22-grade5-japanese-rika-shokubutsu-ja.md"),
+        },
+        EvalFixture {
+            id: "eval-g7-fr-geographie-climat",
+            label: "Grade 7 / 5e (fr-FR) - Climate Zones Table, QCM, Math & Geography Paragraph",
+            level: EducationLevel::Grade(7),
+            language: "fr",
+            locale: "fr-FR",
+            culture: "FR",
+            prompt: include_str!("../examples/23-grade7-french-geographie-climat-fr.md"),
+        },
+        EvalFixture {
+            id: "eval-g9-en-pythagoras-proof",
+            label: "Grade 9 Honors (en-US) - Pythagorean Theorem, SI Conversion, Proof & MCQ",
+            level: EducationLevel::Custom("9th grade honors".into()),
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/24-grade9-geometry-proof-and-pythagoras-en.md"),
+        },
+        EvalFixture {
+            id: "eval-g11-es-historia-dbq",
+            label: "1o de Bachillerato (es-ES) - Latin American Independence DBQ Essay",
+            level: EducationLevel::Grade(11),
+            language: "es",
+            locale: "es-ES",
+            culture: "ES",
+            prompt: include_str!("../examples/25-grade11-spanish-historia-america-latina-es.md"),
+        },
+        EvalFixture {
+            id: "eval-g12-ja-gendai-shakai",
+            label: "High School Year 3 (ja-JP) - Aging Population & Care Robotics Policy Essay",
+            level: EducationLevel::Custom("\u{9ad8}\u{6821}3\u{5e74}\u{751f}".into()),
+            language: "ja",
+            locale: "ja-JP",
+            culture: "JP",
+            prompt: include_str!("../examples/26-grade12-japanese-gendai-shakai-essay-ja.md"),
+        },
+        EvalFixture {
+            id: "eval-ug-fr-chimie-stoechiometrie",
+            label: "Undergraduate L1 (fr-FR) - Stoichiometry Lab, Limiting Reagent & Yield",
+            level: EducationLevel::Undergraduate,
+            language: "fr",
+            locale: "fr-FR",
+            culture: "FR",
+            prompt: include_str!("../examples/27-undergrad-french-chimie-stoechiometrie-fr.md"),
+        },
+        EvalFixture {
+            id: "eval-ug-en-stats-retrieval-lab",
+            label: "Undergraduate (en-US) - Applied Statistics Lab & Welch t-Test Critique",
+            level: EducationLevel::Undergraduate,
+            language: "en",
+            locale: "en-US",
+            culture: "US",
+            prompt: include_str!("../examples/28-undergrad-data-statistics-csv-lab-en.md"),
+        },
+        EvalFixture {
+            id: "eval-ms-es-bioetica-ia-salud",
+            label: "Masters (es-ES) - Clinical AI Dermatology Bioethics & Governance Review",
+            level: EducationLevel::Masters,
+            language: "es",
+            locale: "es-ES",
+            culture: "ES",
+            prompt: include_str!("../examples/29-masters-spanish-bioetica-ia-salud-es.md"),
+        },
+        EvalFixture {
+            id: "eval-phd-fr-econometrie-did",
+            label: "PhD (fr-FR) - Staggered Difference-in-Differences Causal Critique",
+            level: EducationLevel::Phd,
+            language: "fr",
+            locale: "fr-FR",
+            culture: "FR",
+            prompt: include_str!("../examples/30-phd-french-econometrie-causalite-fr.md"),
+        },
+    ]);
+    fixtures
+}
+
 /// Pairwise verdict after position-debiased AB + BA judging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlindVerdict {

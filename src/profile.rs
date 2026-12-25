@@ -217,7 +217,9 @@ fn match_legacy_category_alias(raw: &str) -> Option<LegacyCategory> {
     {
         return Some(LegacyCategory::Grade(n));
     }
-    if let Some(grade) = parse_ordinal_grade(&lower) {
+    if let Some(grade) =
+        parse_ordinal_grade(&lower).or_else(|| parse_international_grade_alias(&lower))
+    {
         return Some(LegacyCategory::Grade(grade));
     }
     match lower.as_str() {
@@ -226,6 +228,52 @@ fn match_legacy_category_alias(raw: &str) -> Option<LegacyCategory> {
         "phd" | "ph.d." | "doctorate" | "doctoral" => Some(LegacyCategory::Phd),
         _ => None,
     }
+}
+
+fn parse_international_grade_alias(lower: &str) -> Option<u8> {
+    let clean = lower.trim();
+    // Strip trailing English track qualifiers like "honors" / "ap" / "ib".
+    for qualifier in [" honors", " ap", " ib", " standard"] {
+        if let Some(prefix) = clean.strip_suffix(qualifier)
+            && let Some(g) = parse_ordinal_grade(prefix)
+        {
+            return Some(g);
+        }
+    }
+    // Japanese school years: 小学1-6年 (Grades 1-6), 中学1-3年 (Grades 7-9), 高校1-3年 (Grades 10-12).
+    let ja_pairs: &[(&[&str], u8)] = &[
+        (&["小1", "小学1年", "小学校1年"], 1),
+        (&["小2", "小学2年", "小学校2年"], 2),
+        (&["小3", "小学3年", "小学校3年"], 3),
+        (&["小4", "小学4年", "小学校4年"], 4),
+        (&["小5", "小学5年", "小学校5年"], 5),
+        (&["小6", "小学6年", "小学校6年"], 6),
+        (&["中1", "中学1年", "中学校1年"], 7),
+        (&["中2", "中学2年", "中学校2年"], 8),
+        (&["中3", "中学3年", "中学校3年"], 9),
+        (&["高1", "高校1年", "高等学校1年"], 10),
+        (&["高2", "高校2年", "高等学校2年"], 11),
+        (&["高3", "高校3年", "高等学校3年"], 12),
+    ];
+    for (prefixes, grade) in ja_pairs {
+        if prefixes.iter().any(|p| clean.starts_with(p)) {
+            return Some(*grade);
+        }
+    }
+    // Spanish / French common secondary equivalents.
+    if clean.starts_with("1o de bachillerato") || clean.starts_with("1º de bachillerato") {
+        return Some(11);
+    }
+    if clean.starts_with("2o de bachillerato") || clean.starts_with("2º de bachillerato") {
+        return Some(12);
+    }
+    if clean == "5e" || clean.starts_with("5e ") || clean.starts_with("cinquieme") {
+        return Some(7);
+    }
+    if clean.starts_with("terminale") {
+        return Some(12);
+    }
+    None
 }
 
 impl fmt::Display for EducationLevel {

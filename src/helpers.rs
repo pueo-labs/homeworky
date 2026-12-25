@@ -425,15 +425,31 @@ fn parse_markdown_rubric_tables(lines: &[&str]) -> Vec<RubricCriterion> {
         if header.starts_with('|') && is_markdown_separator(sep) {
             let cols = split_table_row(header);
             let cols_lower: Vec<String> = cols.iter().map(|c| c.to_ascii_lowercase()).collect();
-            let looks_like_rubric = cols_lower.iter().any(|c| {
+            let has_rubric_label = cols_lower.iter().any(|c| {
                 c.contains("criterion")
                     || c.contains("criteria")
+                    || c.contains("critere")
+                    || c.contains("criterio")
                     || c.contains("category")
                     || c.contains("rubric")
-                    || c.contains("weight")
-                    || c.contains("points")
-                    || c.contains("score")
+                    || c.contains("dimension")
+                    || c.contains("評価")
+                    || c.contains("평가")
             });
+            let has_weight_col = cols_lower.iter().any(|c| {
+                c.contains("weight")
+                    || c.contains("points")
+                    || c.contains("pts")
+                    || c.contains("peso")
+                    || c.contains("poids")
+            });
+            let first_is_data_id = cols_lower.first().is_some_and(|c| {
+                matches!(
+                    c.as_str(),
+                    "student" | "subject" | "sample" | "trial" | "id" | "participant" | "row"
+                )
+            });
+            let looks_like_rubric = has_rubric_label || (has_weight_col && !first_is_data_id);
             if looks_like_rubric {
                 let weight_col = cols_lower.iter().position(|c| {
                     c.contains("weight")
@@ -1096,8 +1112,11 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
     let compose_cues = folded.contains("write an essay")
         || folded.contains("write a paper")
         || folded.contains("write a report")
+        || folded.contains("write a concise")
         || folded.contains("write a paragraph")
         || folded.contains("write one short paragraph")
+        || folded.contains("prove algebraically")
+        || folded.contains("geometric proof")
         || folded.contains("word report")
         || folded.contains("word essay")
         || folded.contains("word book report")
@@ -1113,6 +1132,14 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || folded.contains("book report")
         || folded.contains("literature review")
         || folded.contains("lab report")
+        || folded.contains("compte rendu")
+        || folded.contains("critique methodologique")
+        || folded.contains("redigez une critique")
+        || folded.contains("redigez un compte rendu")
+        || folded.contains("revision critica")
+        || folded.contains("redacte una revision")
+        || folded.contains("redacte un ensayo")
+        || folded.contains("ensayo analitico")
         || folded.contains("problem set")
         || folded.contains("white paper")
         || folded.contains("policy brief")
@@ -1128,6 +1155,8 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
         || (folded.contains("demuestra") && folded.contains("teorema"))
         || folded.contains("aufgabenblatt")
         || folded.contains("quellenkritik")
+        || text.contains("小論文")
+        || text.contains("作文")
         || text.contains("演習課題")
         || text.contains("証明問題")
         || text.contains("증명 문제")

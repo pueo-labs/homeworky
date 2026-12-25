@@ -123,6 +123,39 @@ impl AssignmentArchetype {
     }
 }
 
+fn is_science_lab_prompt(folded: &str) -> bool {
+    const LAB_CUES: &[&str] = &[
+        "lab report",
+        "lab handout",
+        "compte rendu",
+        "significant figures",
+        "sig figs",
+        "chiffres significatifs",
+        "stoechiometrie",
+        "error analysis",
+        "analyse d'incertitude",
+        "statistics lab",
+    ];
+    const DATA_CUES: &[&str] = &[
+        "table", "tableau", "g/cm", "g/mol", "density", "mass", "masse", "dataset",
+    ];
+    LAB_CUES.iter().any(|c| folded.contains(c)) && DATA_CUES.iter().any(|c| folded.contains(c))
+}
+
+fn is_literature_critique_prompt(folded: &str) -> bool {
+    const CUES: &[&str] = &[
+        "literature review",
+        "systematic synthesis",
+        "research gap",
+        "threats to validity",
+        "peer-reviewed",
+        "critique methodologique",
+        "revision critica",
+        "estudios en conflicto",
+    ];
+    CUES.iter().any(|c| folded.contains(c))
+}
+
 /// Classifies an assignment into its primary [`AssignmentArchetype`] across languages and levels.
 #[must_use]
 pub fn classify_assignment_archetype(reqs: &Requirements, raw_prompt: &str) -> AssignmentArchetype {
@@ -146,26 +179,13 @@ pub fn classify_assignment_archetype(reqs: &Requirements, raw_prompt: &str) -> A
         || combined.contains("選択問題")
         || combined.contains("객관식");
 
-    if lower.contains("literature review")
-        || lower.contains("systematic synthesis")
-        || lower.contains("research gap")
-        || lower.contains("threats to validity")
-        || lower.contains("peer-reviewed")
-    {
-        return AssignmentArchetype::LiteratureReviewOrCritique;
+    let folded = crate::helpers::fold_latin_diacritics(&combined);
+    if is_science_lab_prompt(&folded) {
+        return AssignmentArchetype::ScienceLabReport;
     }
 
-    if (lower.contains("lab report")
-        || lower.contains("lab handout")
-        || lower.contains("significant figures")
-        || lower.contains("sig figs")
-        || lower.contains("error analysis"))
-        && (lower.contains("table")
-            || lower.contains("g/cm")
-            || lower.contains("density")
-            || lower.contains("mass"))
-    {
-        return AssignmentArchetype::ScienceLabReport;
+    if is_literature_critique_prompt(&folded) {
+        return AssignmentArchetype::LiteratureReviewOrCritique;
     }
 
     if lower.contains("prove ")

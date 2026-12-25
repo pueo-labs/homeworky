@@ -274,6 +274,11 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Wave 102: Added CJK/Hangul 2-char bigram + Latin diacritic-folded `SRaR` scoring, European decimal-comma arithmetic/SI normalization (`0,50 * 9,8 = 4,9`), and four deterministic A+ grading gates in `src/harness.rs` (Markdown table integrity, MCQ selection, multilingual induction proof structure, and target-language fidelity).
 - Wave 103: Added `tests/wave101_103_all_20_aplus_matrix.rs` auditing all 20 benchmark assignments (`examples/01..20`) and bumped to `0.14.0`.
 
+### Waves 104-106: 30-Assignment Multilingual Benchmark & Live `$0` 0-VRAM CPU Validation (`v0.15.0`, complete)
+- Wave 104: Added 10 new assignments (`examples/21..30`) across Spanish, Japanese, French, and English from Grade 2 through PhD, wired `--suite full-30` (`src/eval.rs`, `src/cli.rs`), excluded experimental data tables from rubric scraping (`src/helpers.rs`), and expanded FR/ES/JA output-mode and lab/critique archetype cues (`src/student_workflow.rs`).
+- Wave 105: Executed live `$0.00` CPU-only (0 GiB VRAM) validation on local `qwen3.5:4b` across Spanish, Japanese, French, and English; uncovered and fixed 6 real defects (full-width Japanese MCQ selection, local Ollama HTTP 500 XML truncation recovery, prompt-only `read_source` pruning, multi-line `write_section` heading self-healing, shared CJK/Hangul bigram rubric matching in `src/qa.rs`, and international grade-level alias equivalence in `src/profile.rs`), documented honestly in [docs/eval/wave105-multilingual-local-eval.md](docs/eval/wave105-multilingual-local-eval.md).
+- Wave 106: Expanded `tests/wave101_103_all_20_aplus_matrix.rs` to audit all 30 benchmark assignments plus Wave 105 regressions, verified full workspace CI green across all 4 OS runners, and released `v0.15.0`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

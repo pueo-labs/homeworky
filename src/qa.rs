@@ -1842,15 +1842,11 @@ fn evaluate_rubric_criteria(
         .collect();
     let heading_count = extract_headings(draft).len();
     let first_excerpt = paragraphs.first().copied().unwrap_or("").to_owned();
-    let lower_draft = draft.to_ascii_lowercase();
+    let folded_draft = crate::helpers::fold_latin_diacritics(draft);
 
     reqs.rubric
         .iter()
         .map(|criterion| {
-            const RUBRIC_STOP: &[&str] = &[
-                "the", "and", "for", "with", "of", "to", "in", "on", "or", "is", "be", "an", "as",
-                "by", "at",
-            ];
             let combined = format!("{} {}", criterion.name, criterion.description);
             let lower_combined = combined.to_ascii_lowercase();
 
@@ -1874,17 +1870,13 @@ fn evaluate_rubric_criteria(
                 );
             }
 
-            let kw: Vec<String> = combined
-                .split(|c: char| !c.is_alphanumeric())
-                .map(str::to_ascii_lowercase)
-                .filter(|w| w.len() >= 2 && !RUBRIC_STOP.contains(&w.as_str()))
-                .collect();
-            let hit = kw.iter().any(|w| lower_draft.contains(w.as_str()));
+            let kw = crate::harness::extract_rubric_match_tokens(&combined);
+            let hit = crate::harness::text_covers_item_keywords(&folded_draft, &combined);
             let best_para = paragraphs
                 .iter()
                 .max_by_key(|p| {
-                    let lp = p.to_ascii_lowercase();
-                    kw.iter().filter(|w| lp.contains(w.as_str())).count()
+                    let fp = crate::helpers::fold_latin_diacritics(p);
+                    kw.iter().filter(|w| fp.contains(w.as_str())).count()
                 })
                 .copied()
                 .unwrap_or(&first_excerpt)

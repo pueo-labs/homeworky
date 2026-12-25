@@ -4,6 +4,19 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
+### Added and Fixed
+- **30-Assignment K-to-PhD Multilingual Benchmark Library & `--suite full-30` (`examples/21..30`, `src/eval.rs`, `src/cli.rs`, `examples/README.md`, Wave 104)**: added 10 new assignments spanning Grade 2 through PhD across Spanish (`es-MX`, `es-ES`), Japanese (`ja-JP`), French (`fr-FR`), and English (`en-US`), including Grade 2 Spanish story/math, Grade 5 Japanese plant science, Grade 7 French climate geography with decimal commas, Grade 9 Honors Geometry proof + SI, Grade 11 Spanish historical DBQ, Grade 12 Japanese civic robotics essay, Undergrad French stoichiometry lab, Undergrad English statistics lab, Master's Spanish AI bioethics review, and PhD French staggered DiD econometrics critique; wired into `homeworky eval --suite full-30` (`full_30_eval_fixtures`).
+- **Multilingual intake & experimental-table precision (`src/helpers.rs`, `src/student_workflow.rs`, `src/profile.rs`, Waves 104-105)**: prevented experimental data tables (`| Student | Group | Score |`) from being scraped as rubric criteria (`examples/28`), expanded Japanese/French/Spanish `detect_output_mode` and lab/critique archetype cues, and added international grade-level alias equivalence (`小学1-6年`, `中学1-3年`, `高校1-3年`/`高校3年生`, `1o/2o de bachillerato`, `5e`, `terminale`, `9th grade honors`) to `EducationLevel::is_equivalent_to` so intake never raises false `level_conflict` questions.
+- **Live `$0` 0-VRAM CPU-Only Multilingual Harness Hardening (`src/harness.rs`, `src/qa.rs`, `docs/eval/wave105-multilingual-local-eval.md`, Wave 105)**:
+  - Normalized Japanese/CJK full-width punctuation and letters (`：`, `（`, `）`, `．`, `Ａ`-`Ｄ`) inside `check_mcq_selection_present` so answers like `正解：B（...）` verify cleanly.
+  - Added bounded `RouteError::Protocol` recovery on local routes (`protocol_recovery` event in `harness-session.jsonl`) plus plain-text math formatting cues so transient Ollama tool-call XML truncation 500s recover without aborting jobs.
+  - Omitted `read_source` from static tool definitions when no external readings are attached (saving a full Turn-1 round-trip on local models while preserving `kv_prefix_stable == true`) and added a direct redirect if a small model invokes it anyway.
+  - Extended `heal_tool_arguments` to self-heal multi-line `write_section` `heading` overflows (splitting the first line into `heading` and moving overflow table/body lines into `body`).
+  - Shared CJK/Hangul 2-char bigram + Latin diacritic-folded rubric matching (`extract_rubric_match_tokens` / `text_covers_item_keywords`) between `src/harness.rs` and `src/qa.rs` so `qa-report.json` and `handoff.md` accurately verify Japanese, Korean, French, Spanish, and German rubrics.
+  - Published honest empirical validation results across Spanish, Japanese, French, and English on CPU-only `qwen3.5:4b` (0 GiB VRAM, `$0.00`) in `docs/eval/wave105-multilingual-local-eval.md` and expanded `tests/wave101_103_all_20_aplus_matrix.rs` to audit all 30 benchmark examples plus Wave 105 regressions.
+
 ## [0.14.0] - 2026-12-25
 
 ### Fixed and Added

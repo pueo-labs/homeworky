@@ -71,7 +71,7 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 - **Human profiles, class libraries, & multi-year continuity**: Set a free-text Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`), plain location (`"Houston, TX, USA"`), and permanent per-class libraries (`<data-dir>/courses/`) for syllabi, readings, and formula sheets ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
 - **Worksheets, readings, scans, & long-form papers**: Auto-ingests `--reading` and plain-text `--attach` sources into `[S2..Sn]`, supports Fill-in-place `.docx`/`.odt` worksheets and `.docx` export, strictly local vision transcription for handwritten scans (`--vision-model`), and opt-in local `Docling`/`Marker` PDF layout extraction. Long-form drafts (`> 1,200` words) use exact-ID paragraph edits so papers scale cleanly without truncation.
 - **Deliverable first, verifiable QA, & optional study extras**: Always writes `deliverable.md` first, followed by a QA-bound `handoff.md` with a deduplicated **Claims to check** table (with one-click repair in Desktop GUI), `receipt.json`, `references.bib` / `references.csl.json`, deterministic math/SI/statistics/code checks (`homeworky check`), and skippable post-delivery study extras (**Quick lessons**, **Quiz me**, local **Read aloud**, optional **Study Buddy tutor**, and native pixel-art **Study Buddies**). See [methodology & benchmarks](docs/research/methodology-and-benchmarks.md) and [Quick lessons & Study Buddies](docs/design/quick-lessons.md).
-- **20-assignment K-to-PhD multilingual eval library**: Benchmark `$0` local models across 20 assignments from Kindergarten through PhD & Professional in 6 languages via `homeworky eval --suite full-20` with position-debiased cross-family judging ([examples/README.md](examples/README.md), [Wave 91 local eval](docs/eval/wave91-srar-attach-and-cross-family-eval.md)).
+- **30-assignment K-to-PhD multilingual eval library**: Benchmark `$0` local models across 30 assignments from Kindergarten through PhD & Professional in 6 languages (`en`, `fr`, `es`, `ja`, `de`, `ko`) via `homeworky eval --suite full-30` (or `full-20`) with position-debiased cross-family judging ([examples/README.md](examples/README.md), [Wave 105 CPU-only multilingual local eval](docs/eval/wave105-multilingual-local-eval.md), [Wave 91 local eval](docs/eval/wave91-srar-attach-and-cross-family-eval.md)).
 - **Clean boundary with [retonr](https://github.com/blisspixel/retonr)**: `homeworky` writes sourced, level-matched drafts; optional voice copy-editing belongs to `retonr`. Neither claims AI detector bypasses ([docs/non-goals.md](docs/non-goals.md)).
 
 ## Quick Start (CLI)
@@ -85,7 +85,7 @@ homeworky plan --job lab-1 --write
 homeworky run lab-1 --mode agent --model qwen2.5:14b --judge-model ministral-3:8b --local-url http://127.0.0.1:11434
 homeworky check lab-1
 homeworky course remember chem-201 --job lab-1
-homeworky eval --suite full-20 --list
+homeworky eval --suite full-30 --list
 ```
 
 Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plugin commands live in [docs/cli-and-surfaces.md](docs/cli-and-surfaces.md).
@@ -99,7 +99,8 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Desktop screenshots gallery (workspace, QA, & pixel-art Study Buddies) | [docs/screenshots.md](docs/screenshots.md) |
 | Architecture, 9 stages, quota planner, and authority boundaries | [docs/architecture.md](docs/architecture.md) |
 | A+ Student 7-step agentic workflow | [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md) |
-| 20-assignment K-to-PhD multilingual examples & local benchmarks | [examples/README.md](examples/README.md) |
+| 30-assignment K-to-PhD multilingual examples & local benchmarks | [examples/README.md](examples/README.md) |
+| Live `$0` CPU-only (0 VRAM) multilingual validation report (`es`/`ja`/`fr`/`en`) | [docs/eval/wave105-multilingual-local-eval.md](docs/eval/wave105-multilingual-local-eval.md) |
 | Security, privacy, spend caps, and isolation | [docs/security.md](docs/security.md) |
 | Profiles, free-text levels, and locale rules | [docs/profiles.md](docs/profiles.md) |
 | Output modes, `courses/`, and 180-day `work/` retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
@@ -107,7 +108,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Why homeworky & origin story | [docs/why.md](docs/why.md), [docs/origin.md](docs/origin.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
-| Roadmap (Waves 0 through 103 + future waves) | [ROADMAP.md](ROADMAP.md) |
+| Roadmap (Waves 0 through 106 + future waves) | [ROADMAP.md](ROADMAP.md) |
 | Retrieval, factuality, psychometrics, and tutoring methodology | [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) |
 | Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](docs/eval/wave100-nemalo-and-harness2-eval.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |

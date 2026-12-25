@@ -22,7 +22,9 @@ use crate::deliver::{
     ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
     run_pipeline_with_policy_and_progress,
 };
-use crate::eval::{default_eval_fixtures, full_20_eval_fixtures, k_to_phd_eval_fixtures};
+use crate::eval::{
+    default_eval_fixtures, full_20_eval_fixtures, full_30_eval_fixtures, k_to_phd_eval_fixtures,
+};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::json::JsonValue;
@@ -2572,9 +2574,10 @@ fn parse_eval_suite(suite: &str) -> Result<Vec<crate::eval::EvalFixture>, String
     match suite {
         "quick" | "default" => Ok(default_eval_fixtures()),
         "k-to-phd" => Ok(k_to_phd_eval_fixtures()),
-        "full-20" | "full" => Ok(full_20_eval_fixtures()),
+        "full-20" => Ok(full_20_eval_fixtures()),
+        "full-30" | "full" => Ok(full_30_eval_fixtures()),
         other => Err(format!(
-            "unknown --suite '{other}' (expected 'quick', 'k-to-phd', or 'full-20')"
+            "unknown --suite '{other}' (expected 'quick', 'k-to-phd', 'full-20', or 'full-30')"
         )),
     }
 }
@@ -2760,7 +2763,7 @@ fn run_eval_cmd<W: Write, E: Write>(
     let Some(writer_model) = opts.writer_model else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
         );
         return 2;
     };
@@ -2908,7 +2911,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
         "eval" => Some(
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
         ),
         "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
         "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),

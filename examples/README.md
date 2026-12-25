@@ -1,8 +1,8 @@
-# 2026 Homework Examples & Local Model Evaluation Library (`full-20`)
+# 2026 Homework Examples & Local Model Evaluation Library (`full-30`)
 
-Twenty realistic, runnable assignments spanning **Kindergarten through PhD and Professional**, **6 languages** (`en-US`, `fr-FR`, `es-ES`, `ja-JP`, `de-DE`, `ko-KR`), and every major assignment shape (worksheets, multiple choice, book reports, DBQ essays, ratio/algebra/calculus problem sets, science labs with units/sig figs and missing rows, formal proofs, Python/algorithms, policy briefs, graduate ML critiques, literature reviews, and executive technical RFCs).
+Thirty realistic, runnable assignments spanning **Kindergarten through PhD and Professional**, **6 languages** (`en-US`, `fr-FR`, `es-ES`, `es-MX`, `ja-JP`, `de-DE`, `ko-KR`), and every major assignment shape (worksheets, multiple choice, book reports, DBQ essays, ratio/algebra/geometry/calculus problem sets, science labs with units/sig figs and missing rows, formal proofs, Python/algorithms, applied statistics, policy briefs, graduate ML/bioethics critiques, literature reviews, doctoral econometrics, and executive technical RFCs).
 
-## Full 20-Assignment Catalog
+## Full 30-Assignment Catalog
 
 | # | File | Level & Locale | Assignment Types |
 | --- | --- | --- | --- |
@@ -26,17 +26,28 @@ Twenty realistic, runnable assignments spanning **Kindergarten through PhD and P
 | 18 | [18-undergrad-economics-policy-brief-en.md](18-undergrad-economics-policy-brief-en.md) | Undergraduate (`en-US`) | Municipal transit fare subsidy policy brief & trade-offs |
 | 19 | [19-masters-ml-ablation-reproducibility-en.md](19-masters-ml-ablation-reproducibility-en.md) | Masters (`en-US`) | Clinical ML leakage audit, grouped CV protocol, ablation table |
 | 20 | [20-professional-security-architecture-rfc-en.md](20-professional-security-architecture-rfc-en.md) | Professional (`en-US`) | Zero-trust local-first mTLS gateway migration RFC |
+| 21 | [21-grade2-spanish-cuento-y-sumas-es.md](21-grade2-spanish-cuento-y-sumas-es.md) | Grade 2 (`es-MX`) | Spanish short story comprehension, MCQ, two-digit math worksheet |
+| 22 | [22-grade5-japanese-rika-shokubutsu-ja.md](22-grade5-japanese-rika-shokubutsu-ja.md) | Grade 5 (`ja-JP`) | Japanese plant germination table, MCQ, control-experiment explanation |
+| 23 | [23-grade7-french-geographie-climat-fr.md](23-grade7-french-geographie-climat-fr.md) | Grade 7 / 5e (`fr-FR`) | French climate comparison table (decimal commas), QCM, math, paragraph |
+| 24 | [24-grade9-geometry-proof-and-pythagoras-en.md](24-grade9-geometry-proof-and-pythagoras-en.md) | Grade 9 Honors (`en-US`) | Pythagorean calculation, SI `cm -> m` conversion, algebraic proof, MCQ |
+| 25 | [25-grade11-spanish-historia-america-latina-es.md](25-grade11-spanish-historia-america-latina-es.md) | 1o de Bachillerato (`es-ES`) | Spanish historical DBQ essay with 2 primary documents & counterargument |
+| 26 | [26-grade12-japanese-gendai-shakai-essay-ja.md](26-grade12-japanese-gendai-shakai-essay-ja.md) | High School Year 3 (`ja-JP`) | Japanese civic/robotics policy essay with data table & counterargument |
+| 27 | [27-undergrad-french-chimie-stoechiometrie-fr.md](27-undergrad-french-chimie-stoechiometrie-fr.md) | Undergraduate L1 (`fr-FR`) | French stoichiometry lab, limiting reagent, 3 sig figs, percent yield |
+| 28 | [28-undergrad-data-statistics-csv-lab-en.md](28-undergrad-data-statistics-csv-lab-en.md) | Undergraduate (`en-US`) | Applied statistics lab, group means, Welch t-test reasoning, validity |
+| 29 | [29-masters-spanish-bioetica-ia-salud-es.md](29-masters-spanish-bioetica-ia-salud-es.md) | Masters (`es-ES`) | Spanish clinical AI bioethics & conflicting dermatology evidence review |
+| 30 | [30-phd-french-econometrie-causalite-fr.md](30-phd-french-econometrie-causalite-fr.md) | PhD (`fr-FR`) | French doctoral econometrics critique on staggered DiD & causal design |
 
 ## Benchmarking Local Models (`$0.00` on Ollama / llama.cpp)
 
 ```console
-# Inspect all 20 fixtures without calling any model
-homeworky eval --suite full-20 --list
+# Inspect all 30 fixtures without calling any model
+homeworky eval --suite full-30 --list
 
-# Benchmark any local writer vs. cross-family judge across all 20 assignments
-homeworky eval --suite full-20 --writer-model qwen2.5:14b --judge-model ministral-3:8b --out eval-qwen25-14b.md
+# Benchmark any local writer vs. cross-family judge across all 30 assignments
+homeworky eval --suite full-30 --writer-model qwen3.5:9b --judge-model gemma4:e4b --out eval-qwen35-9b.md
 
-# Run a targeted slice (for example only non-English, labs, or graduate tasks)
-homeworky eval --suite full-20 --filter de --writer-model gemma4:26b --judge-model qwen3.6:27b
-homeworky eval --suite full-20 --filter lab --writer-model qwen3-coder:30b --judge-model ministral-3:8b
+# Run a targeted slice (for example Japanese, Spanish, French, or labs)
+homeworky eval --suite full-30 --filter ja --writer-model qwen3.5:4b --judge-model gemma4:e4b
+homeworky eval --suite full-30 --filter es --writer-model qwen3.5:4b --judge-model gemma4:e4b
+homeworky eval --suite full-30 --filter fr --writer-model qwen3.5:4b --judge-model gemma4:e4b
 ```
