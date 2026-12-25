@@ -22,7 +22,7 @@ use std::time::Duration;
 use homeworky::json::{self, JsonNumber, JsonValue};
 use homeworky::paths::DataDir;
 use homeworky::planner::read_workspace_ledger;
-use homeworky::profile::ProfileBind;
+use homeworky::profile::{CivilDate, ProfileBind};
 use homeworky::retention::{Config, SECS_PER_DAY, now_epoch_secs};
 use homeworky::routes::{
     BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind,
@@ -142,38 +142,63 @@ impl ModelPricing {
     }
 }
 
+/// Threshold in prompt tokens above which long-context Grok models switch to long-context pricing.
+pub const GROK_LONG_CONTEXT_TOKENS: u64 = 200_000;
+
+/// Date on which direct Gemini Flash pricing steps up (`2027-01-01`).
+const GEMINI_FLASH_STEP_DATE: CivilDate = CivilDate {
+    year: 2027,
+    month: 1,
+    day: 1,
+};
+
+/// Date on which Gemini 4 Carbon cache-write 1.25x input surcharge begins (`2027-01-12`).
+const GEMINI_4_CACHE_WRITE_DATE: CivilDate = CivilDate {
+    year: 2027,
+    month: 1,
+    day: 12,
+};
+
 /// Reference pricing tiers: `(prefixes, input_cents_per_1m, output_cents_per_1m)`.
-/// Ordered from more-specific to less-specific prefixes.
+/// Ordered strictly from more-specific to less-specific prefixes so newer/pricier models never
+/// fall through to a cheaper broad prefix.
 const REFERENCE_PRICING_TIERS: &[(&[&str], u64, u64)] = &[
     (&["gpt-6-luna"], 10, 50),
     (&["gpt-6.1-terra", "gpt-6-terra"], 100, 500),
     (&["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6-sol"], 200, 1_000),
-    (
-        &["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-astra"],
-        800,
-        4_000,
-    ),
-    (&["gpt-4o-mini", "gpt-4.1-mini", "gpt-5-mini"], 25, 100),
+    (&["gpt-6.2-astra", "gpt-6.3-astra"], 800, 4_000),
+    (&["gpt-6-astra"], 1_000, 5_000),
+    (&["gpt-5.5-pro", "gpt-5.4-pro"], 3_000, 18_000),
+    (&["gpt-5.2-pro"], 2_100, 16_800),
+    (&["gpt-5.6-sol", "gpt-5.5"], 500, 3_000),
+    (&["gpt-5.6-terra"], 200, 1_200),
+    (&["gpt-5.6-luna", "gpt-5.4-nano"], 20, 125),
+    (&["gpt-5.4-mini"], 75, 450),
+    (&["gpt-5.4"], 250, 1_500),
+    (&["gpt-5.2"], 175, 1_400),
+    (&["gpt-5.1"], 125, 1_000),
+    (&["gpt-5-mini"], 25, 200),
+    (&["gpt-4.1-mini"], 40, 160),
+    (&["gpt-4o-mini"], 25, 100),
     (&["gpt-4o", "gpt-4.1", "gpt-5"], 250, 1_000),
+    (
+        &[
+            "claude-opus-4-1",
+            "claude-opus-4.1",
+            "claude-opus-4-0",
+            "claude-opus-4.0",
+        ],
+        1_500,
+        7_500,
+    ),
     (&["claude-haiku", "claude-3-5-haiku"], 100, 500),
     (&["claude-sonnet", "claude-3-7-sonnet"], 300, 1_500),
     (&["claude-opus"], 500, 2_500),
     (&["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"], 30, 250),
-    (
-        &[
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash",
-            "gemini-3-flash",
-        ],
-        75,
-        375,
-    ),
-    (&["gemini-2.5-flash", "gemini-2.0-flash"], 30, 120),
+    (&["gemini-2.5-flash", "gemini-2.0-flash"], 30, 250),
     (&["gemini-2.5-pro"], 150, 1_000),
     (
         &[
-            "gemini-4-carbon",
             "gemini-4-neon",
             "gemini-4-hydrogen",
             "gemini-4-",
@@ -182,20 +207,77 @@ const REFERENCE_PRICING_TIERS: &[(&[&str], u64, u64)] = &[
         400,
         2_000,
     ),
-    (&["grok-3-mini", "grok-4-fast"], 30, 100),
-    (&["grok-3", "grok-4"], 300, 1_500),
+    (&["grok-4-fast"], 125, 250),
+    (&["grok-3-mini"], 30, 100),
 ];
 
-/// Returns conservative reference pricing for well-known metered models, or `None` when unknown
-/// (unknown pricing blocks the metered route until explicit [`ModelPricing`] is supplied).
+fn date_at_or_after(date: CivilDate, threshold: CivilDate) -> bool {
+    (date.year, date.month, date.day) >= (threshold.year, threshold.month, threshold.day)
+}
+
+/// Returns conservative, route- and date-aware reference pricing for well-known metered models,
+/// or `None` when unknown (unknown pricing blocks the metered route until explicit
+/// [`ModelPricing`] is supplied).
 ///
-/// Prefix checks are ordered from more-specific to less-specific so nested names (for example
-/// `gemini-3.5-flash-lite` before `gemini-3.5-flash`, or `grok-4-fast` before `grok-4`) resolve
-/// to the intended tier.
+/// Accounts for:
+/// - `OpenRouter` surcharges on Gemini Flash models (and notes that users may supply explicit
+///   pricing for dynamic `OpenRouter` upstream listings).
+/// - The scheduled direct Gemini Flash price step on `2027-01-01` (`$1.50 / $7.50`).
+/// - The scheduled Gemini 4 Carbon 1.25x default cache-write surcharge on `2027-01-12` (`$5.00` input).
+/// - Long-context xAI Grok pricing at `prompt_tokens >= 200_000` (`$4.00 / $15.00`).
 #[must_use]
-pub fn known_reference_pricing(model: &str) -> Option<ModelPricing> {
+pub fn known_reference_pricing_for_route_on_date(
+    provider: Option<MeteredProvider>,
+    model: &str,
+    date: CivilDate,
+    prompt_tokens: u64,
+) -> Option<ModelPricing> {
     let lower = model.trim().to_ascii_lowercase();
     let short = lower.rsplit('/').next().unwrap_or(&lower);
+
+    // Date- and route-sensitive Gemini Flash models (checked before general prefix tiers).
+    if [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-3-flash",
+    ]
+    .iter()
+    .any(|p| short.starts_with(p))
+        && !short.contains("flash-lite")
+    {
+        if provider == Some(MeteredProvider::OpenRouter) {
+            return Some(ModelPricing {
+                input_cents_per_1m: 150,
+                output_cents_per_1m: 900,
+            });
+        }
+        if date_at_or_after(date, GEMINI_FLASH_STEP_DATE) {
+            return Some(ModelPricing {
+                input_cents_per_1m: 150,
+                output_cents_per_1m: 750,
+            });
+        }
+        return Some(ModelPricing {
+            input_cents_per_1m: 75,
+            output_cents_per_1m: 375,
+        });
+    }
+
+    // Date-sensitive Gemini 4 Carbon cache-write input surcharge from 2027-01-12.
+    if short.starts_with("gemini-4-carbon") {
+        let input_cents_per_1m = if date_at_or_after(date, GEMINI_4_CACHE_WRITE_DATE) {
+            500
+        } else {
+            400
+        };
+        return Some(ModelPricing {
+            input_cents_per_1m,
+            output_cents_per_1m: 2_000,
+        });
+    }
+
+    // Standard static prefix tiers (ordered from more-specific to less-specific).
     for &(prefixes, input_cents_per_1m, output_cents_per_1m) in REFERENCE_PRICING_TIERS {
         if prefixes.iter().any(|prefix| short.starts_with(prefix)) {
             return Some(ModelPricing {
@@ -204,7 +286,44 @@ pub fn known_reference_pricing(model: &str) -> Option<ModelPricing> {
             });
         }
     }
+
+    // Long-context-sensitive Grok 3 / Grok 4 models (checked after `grok-4-fast` and `grok-3-mini`).
+    if short.starts_with("grok-3") || short.starts_with("grok-4") {
+        let input_cents_per_1m = if prompt_tokens >= GROK_LONG_CONTEXT_TOKENS {
+            400
+        } else {
+            300
+        };
+        return Some(ModelPricing {
+            input_cents_per_1m,
+            output_cents_per_1m: 1_500,
+        });
+    }
+
     None
+}
+
+/// Returns conservative reference pricing for `model` on `provider` as of today's UTC date.
+#[must_use]
+pub fn known_reference_pricing_for_route(
+    provider: MeteredProvider,
+    model: &str,
+    prompt_tokens: u64,
+) -> Option<ModelPricing> {
+    known_reference_pricing_for_route_on_date(
+        Some(provider),
+        model,
+        CivilDate::today_utc(),
+        prompt_tokens,
+    )
+}
+
+/// Returns conservative reference pricing for well-known metered models as of today's UTC date,
+/// or `None` when unknown (unknown pricing blocks the metered route until explicit
+/// [`ModelPricing`] is supplied).
+#[must_use]
+pub fn known_reference_pricing(model: &str) -> Option<ModelPricing> {
+    known_reference_pricing_for_route_on_date(None, model, CivilDate::today_utc(), 0)
 }
 
 /// Validates that `endpoint` uses `https://` for remote hosts (allowing plaintext `http://`
@@ -274,10 +393,12 @@ pub struct MeteredRouteAdapter {
     host: String,
     timeout: Duration,
     pricing: ModelPricing,
+    use_reference_long_context: bool,
     max_run_cents: u64,
     max_week_cents: u64,
     prior_week_spent_cents: u64,
     run_spent_cents: AtomicU64,
+    last_call_cost_cents: AtomicU64,
 }
 
 impl MeteredRouteAdapter {
@@ -333,11 +454,29 @@ impl MeteredRouteAdapter {
             host,
             timeout,
             pricing,
+            use_reference_long_context: false,
             max_run_cents,
             max_week_cents,
             prior_week_spent_cents,
             run_spent_cents: AtomicU64::new(0),
+            last_call_cost_cents: AtomicU64::new(0),
         })
+    }
+
+    /// Seeds `run_spent_cents` with earlier metered spend already recorded for the same job
+    /// (for example across a retune or resume).
+    #[must_use]
+    pub fn with_prior_run_spend_cents(self, prior_run_cents: u64) -> Self {
+        self.run_spent_cents
+            .store(prior_run_cents, Ordering::Release);
+        self
+    }
+
+    /// Enables reference long-context pricing escalation (for example Grok `>= 200k` prompt tokens).
+    #[must_use]
+    pub const fn with_reference_long_context(mut self, enabled: bool) -> Self {
+        self.use_reference_long_context = enabled;
+        self
     }
 
     /// Returns cumulative cents accrued by this adapter during the current run.
@@ -346,12 +485,37 @@ impl MeteredRouteAdapter {
         self.run_spent_cents.load(Ordering::Acquire)
     }
 
+    /// Returns the observed cost in US cents of the most recently completed call.
+    #[must_use]
+    pub fn last_call_cost_cents(&self) -> u64 {
+        self.last_call_cost_cents.load(Ordering::Acquire)
+    }
+
+    fn effective_pricing_for(&self, model: &str, prompt_tokens: u64) -> ModelPricing {
+        if self.use_reference_long_context
+            && prompt_tokens >= GROK_LONG_CONTEXT_TOKENS
+            && let Some(ref_pricing) =
+                known_reference_pricing_for_route(self.provider, model, prompt_tokens)
+        {
+            return ModelPricing {
+                input_cents_per_1m: self
+                    .pricing
+                    .input_cents_per_1m
+                    .max(ref_pricing.input_cents_per_1m),
+                output_cents_per_1m: self
+                    .pricing
+                    .output_cents_per_1m
+                    .max(ref_pricing.output_cents_per_1m),
+            };
+        }
+        self.pricing
+    }
+
     fn check_spend_caps(&self, req: &ModelRequest) -> Result<u64, RouteError> {
         let est_prompt_tokens = ((req.system.len() + req.user.len()) as u64 / 4).max(64);
         let est_completion_tokens = req.max_tokens.unwrap_or(1_200);
-        let est_cents = self
-            .pricing
-            .cost_cents_ceil(est_prompt_tokens, est_completion_tokens);
+        let pricing = self.effective_pricing_for(&req.model, est_prompt_tokens);
+        let est_cents = pricing.cost_cents_ceil(est_prompt_tokens, est_completion_tokens);
 
         let cur_run = self.run_spent_cents.load(Ordering::Acquire);
         let next_run = cur_run.saturating_add(est_cents);
@@ -686,9 +850,14 @@ impl MeteredRouteAdapter {
         let reply = self.parse_reply(status, &body, req, &secret)?;
 
         let actual_cents = match (reply.prompt_tokens, reply.completion_tokens) {
-            (Some(pt), Some(ct)) => self.pricing.cost_cents_ceil(pt, ct),
+            (Some(pt), Some(ct)) => {
+                let pricing = self.effective_pricing_for(&reply.model, pt);
+                pricing.cost_cents_ceil(pt, ct)
+            }
             _ => est_cents,
         };
+        self.last_call_cost_cents
+            .store(actual_cents, Ordering::Release);
         self.run_spent_cents
             .fetch_add(actual_cents, Ordering::AcqRel);
 
@@ -712,6 +881,15 @@ impl RouteAdapter for MeteredRouteAdapter {
     fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
         self.call_with_env_lookup(req, |k| env::var(k).ok())
     }
+
+    fn observed_call_cost_cents(&self, prompt_tokens: u64, completion_tokens: u64) -> u64 {
+        let last = self.last_call_cost_cents.load(Ordering::Acquire);
+        if last > 0 {
+            return last;
+        }
+        self.pricing
+            .cost_cents_ceil(prompt_tokens, completion_tokens)
+    }
 }
 
 /// Computes prior 7-day metered spend across all jobs in `data_dir` from `ledger.jsonl`.
@@ -723,6 +901,55 @@ pub fn weekly_metered_spend_cents(data_dir: &DataDir, now_secs: u64) -> u64 {
         .filter(|e| e.timestamp_epoch_secs >= cutoff)
         .map(|e| e.observed_cost_cents)
         .fold(0u64, u64::saturating_add)
+}
+
+/// Computes prior metered spend already recorded for one specific `job_id`.
+#[must_use]
+pub fn job_metered_spend_cents(data_dir: &DataDir, job_id: &str) -> u64 {
+    read_workspace_ledger(data_dir)
+        .into_iter()
+        .filter(|e| e.job_id == job_id)
+        .map(|e| e.observed_cost_cents)
+        .fold(0u64, u64::saturating_add)
+}
+
+/// Resolves ANY route for a specific `job_id`, seeding the metered per-run spend accumulator
+/// with prior metered ledger spend already recorded for that job (for retunes and resumes).
+///
+/// # Errors
+///
+/// Returns a descriptive error string if the route is disabled, missing spend caps, missing
+/// known pricing, missing binary, or unknown.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_full_route_adapter_for_job(
+    route_id: &str,
+    data_dir: &DataDir,
+    job_id: &str,
+    config: &Config,
+    local_url: Option<&str>,
+    model: &str,
+    custom_pricing: Option<ModelPricing>,
+    timeout: Duration,
+) -> Result<Box<dyn RouteAdapter>, String> {
+    if let Some(provider) = MeteredProvider::from_route_id(route_id) {
+        let is_reference = custom_pricing.is_none();
+        let pricing = custom_pricing
+            .or_else(|| known_reference_pricing_for_route(provider, model, 0))
+            .ok_or_else(|| {
+                format!(
+                    "metered route '{}' blocked: unknown pricing for model '{model}' (provide explicit pricing or use local-openai)",
+                    provider.route_id()
+                )
+            })?;
+        let week_spent = weekly_metered_spend_cents(data_dir, now_epoch_secs());
+        let job_spent = job_metered_spend_cents(data_dir, job_id);
+        let adapter =
+            MeteredRouteAdapter::new(provider, config, pricing, week_spent, None, timeout)?
+                .with_prior_run_spend_cents(job_spent)
+                .with_reference_long_context(is_reference);
+        return Ok(Box::new(adapter));
+    }
+    resolve_route_adapter(route_id, config, local_url, timeout)
 }
 
 /// Resolves ANY route (`local-openai`, opted-in CLI harnesses, OR opted-in metered HTTPS routes)
@@ -742,8 +969,9 @@ pub fn resolve_full_route_adapter(
     timeout: Duration,
 ) -> Result<Box<dyn RouteAdapter>, String> {
     if let Some(provider) = MeteredProvider::from_route_id(route_id) {
+        let is_reference = custom_pricing.is_none();
         let pricing = custom_pricing
-            .or_else(|| known_reference_pricing(model))
+            .or_else(|| known_reference_pricing_for_route(provider, model, 0))
             .ok_or_else(|| {
                 format!(
                     "metered route '{}' blocked: unknown pricing for model '{model}' (provide explicit pricing or use local-openai)",
@@ -752,7 +980,8 @@ pub fn resolve_full_route_adapter(
             })?;
         let week_spent = weekly_metered_spend_cents(data_dir, now_epoch_secs());
         let adapter =
-            MeteredRouteAdapter::new(provider, config, pricing, week_spent, None, timeout)?;
+            MeteredRouteAdapter::new(provider, config, pricing, week_spent, None, timeout)?
+                .with_reference_long_context(is_reference);
         return Ok(Box::new(adapter));
     }
     resolve_route_adapter(route_id, config, local_url, timeout)

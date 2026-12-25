@@ -18,7 +18,10 @@ use crate::checks::{
 use crate::code_verify::{CodeLanguage, extract_fenced_code_blocks, scan_code_safety};
 use crate::coherence::{audit_document_coherence, read_coherence_summary};
 use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
-use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline, run_retune};
+use crate::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress, run_retune,
+};
 use crate::eval::{
     default_eval_fixtures, full_20_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite,
 };
@@ -29,7 +32,10 @@ use crate::passages::{
     CitationSupportSummary, read_citation_support_summary, verify_draft_citation_support,
 };
 use crate::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
-use crate::planner::{CallOutcome, PlanInput, compute_plan, read_ledger, read_workspace_ledger};
+use crate::planner::{
+    CallOutcome, PlanInput, PlanOverrides, compute_plan_with_overrides, read_ledger,
+    read_workspace_ledger,
+};
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use crate::quiz::{generate_quiz_bank, render_quiz_sheet, run_interactive_quiz, save_quiz_session};
 use crate::read_aloud::{
@@ -1119,33 +1125,52 @@ fn run_routes_toggle<W: Write, E: Write>(
     0
 }
 
-fn run_plan_cmd<W: Write, E: Write>(
-    data_dir: &DataDir,
-    args: &[String],
-    stdout: &mut W,
-    stderr: &mut E,
-) -> u8 {
+struct ParsedPlanArgs {
+    job_id: String,
+    local_url: Option<String>,
+    writer_model: Option<String>,
+    judge_model: Option<String>,
+    versions: Option<u64>,
+    max_loops: Option<u64>,
+    as_json: bool,
+    write_file: bool,
+}
+
+fn parse_plan_args(args: &[String]) -> Result<ParsedPlanArgs, String> {
     let mut job_id: Option<String> = None;
     let mut local_url: Option<String> = None;
+    let mut writer_model: Option<String> = None;
+    let mut judge_model: Option<String> = None;
+    let mut versions: Option<u64> = None;
+    let mut max_loops: Option<u64> = None;
     let mut as_json = false;
     let mut write_file = false;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            "--job" => {
+            flag @ ("--job" | "--local-url" | "--model" | "--judge-model" | "--versions"
+            | "--max-loops") => {
                 let Some(val) = args.get(idx + 1) else {
-                    let _ = writeln!(stderr, "error: missing value for --job");
-                    return 2;
+                    return Err(format!("missing value for {flag}"));
                 };
-                job_id = Some(val.clone());
-                idx += 2;
-            }
-            "--local-url" => {
-                let Some(val) = args.get(idx + 1) else {
-                    let _ = writeln!(stderr, "error: missing value for --local-url");
-                    return 2;
-                };
-                local_url = Some(val.clone());
+                match flag {
+                    "--job" => job_id = Some(val.clone()),
+                    "--local-url" => local_url = Some(val.clone()),
+                    "--model" => writer_model = Some(val.clone()),
+                    "--judge-model" => judge_model = Some(val.clone()),
+                    "--versions" => match val.parse::<u64>() {
+                        Ok(v) if v >= 1 => versions = Some(v),
+                        _ => return Err(format!("invalid --versions '{val}'")),
+                    },
+                    "--max-loops" => {
+                        if let Ok(l) = val.parse::<u64>() {
+                            max_loops = Some(l);
+                        } else {
+                            return Err(format!("invalid --max-loops '{val}'"));
+                        }
+                    }
+                    _ => {}
+                }
                 idx += 2;
             }
             "--json" => {
@@ -1156,21 +1181,42 @@ fn run_plan_cmd<W: Write, E: Write>(
                 write_file = true;
                 idx += 1;
             }
-            other => {
-                let _ = writeln!(stderr, "error: unknown flag '{other}'");
-                return 2;
-            }
+            other => return Err(format!("unknown flag '{other}'")),
         }
     }
+    let job_id = job_id.ok_or_else(|| {
+        "usage: homeworky plan --job <id> [--local-url <url>] [--model <model>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--json] [--write]".to_owned()
+    })?;
+    Ok(ParsedPlanArgs {
+        job_id,
+        local_url,
+        writer_model,
+        judge_model,
+        versions,
+        max_loops,
+        as_json,
+        write_file,
+    })
+}
 
-    let Some(job_id) = job_id else {
-        let _ = writeln!(
-            stderr,
-            "usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"
-        );
-        return 2;
+fn run_plan_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let parsed = match parse_plan_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            if msg.starts_with("usage:") {
+                let _ = writeln!(stderr, "{msg}");
+            } else {
+                let _ = writeln!(stderr, "error: {msg}");
+            }
+            return 2;
+        }
     };
-    let layout = match require_existing_job(data_dir, &job_id) {
+    let layout = match require_existing_job(data_dir, &parsed.job_id) {
         Ok(l) => l,
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
@@ -1194,9 +1240,23 @@ fn run_plan_cmd<W: Write, E: Write>(
     let ledger = read_workspace_ledger(data_dir);
 
     let env = SystemProbeEnv;
-    let inv = detect_routes(&env, &config, local_url.as_deref(), Duration::from_secs(2));
+    let inv = detect_routes(
+        &env,
+        &config,
+        parsed.local_url.as_deref(),
+        Duration::from_secs(2),
+    );
     let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
-    let plan = compute_plan(&input);
+    let overrides = PlanOverrides {
+        writer_model: parsed.writer_model,
+        judge_model: parsed.judge_model,
+        versions: parsed.versions,
+        max_loops: parsed.max_loops,
+        served_context_window: None,
+    };
+    let plan = compute_plan_with_overrides(&input, &overrides);
+    let write_file = parsed.write_file;
+    let as_json = parsed.as_json;
 
     if write_file && let Err(err) = plan.write_to_file(&layout.plan_path()) {
         let _ = writeln!(stderr, "error: {err}");
@@ -1542,12 +1602,19 @@ struct ParsedPipelineArgs {
     model: String,
     judge_model: Option<String>,
     versions: usize,
+    version_models: Vec<String>,
     max_loops: u64,
     retonr_bin: Option<PathBuf>,
     export_docx: bool,
     tone: FunTone,
+    mode: ExecutionMode,
+    force_full_pipeline: bool,
+    num_ctx: Option<u64>,
+    think: Option<bool>,
+    max_turns: Option<usize>,
 }
 
+#[allow(clippy::too_many_lines)]
 fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     let mut job_id: Option<String> = None;
     let mut local_url: Option<String> = None;
@@ -1556,10 +1623,16 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     let mut model: Option<String> = None;
     let mut judge_model: Option<String> = None;
     let mut versions = 1usize;
+    let mut version_models: Vec<String> = Vec::new();
     let mut max_loops = 1u64;
     let mut retonr_bin: Option<PathBuf> = None;
     let mut export_docx = false;
     let mut tone = FunTone::Chill;
+    let mut mode = ExecutionMode::Auto;
+    let mut force_full_pipeline = false;
+    let mut num_ctx: Option<u64> = None;
+    let mut think: Option<bool> = None;
+    let mut max_turns: Option<usize> = None;
 
     let mut idx = 0;
     while idx < args.len() {
@@ -1568,8 +1641,14 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                 export_docx = true;
                 idx += 1;
             }
+            "--full-pipeline" => {
+                force_full_pipeline = true;
+                idx += 1;
+            }
             flag @ ("--job" | "--local-url" | "--route" | "--judge-route" | "--model"
-            | "--judge-model" | "--versions" | "--max-loops" | "--retonr" | "--tone") => {
+            | "--judge-model" | "--versions" | "--version-models" | "--max-loops"
+            | "--retonr" | "--tone" | "--mode" | "--num-ctx" | "--think"
+            | "--max-turns") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -1588,6 +1667,17 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                             return Err("--versions must be at least 1".into());
                         }
                     }
+                    "--version-models" => {
+                        version_models = val
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                        if version_models.is_empty() {
+                            return Err("--version-models requires at least one model name".into());
+                        }
+                    }
                     "--max-loops" => {
                         max_loops = val
                             .parse::<u64>()
@@ -1595,6 +1685,37 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
                     }
                     "--retonr" => retonr_bin = Some(PathBuf::from(val)),
                     "--tone" => tone = FunTone::parse(val)?,
+                    "--mode" => mode = ExecutionMode::parse(val)?,
+                    "--num-ctx" => {
+                        let parsed = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --num-ctx '{val}'"))?;
+                        if parsed < 512 {
+                            return Err("--num-ctx must be at least 512".into());
+                        }
+                        num_ctx = Some(parsed);
+                    }
+                    "--think" => {
+                        think = match val.trim().to_ascii_lowercase().as_str() {
+                            "auto" => None,
+                            "on" | "true" | "1" => Some(true),
+                            "off" | "false" | "0" | "none" => Some(false),
+                            other => {
+                                return Err(format!(
+                                    "invalid --think '{other}' (expected auto, on, or off)"
+                                ));
+                            }
+                        };
+                    }
+                    "--max-turns" => {
+                        let parsed = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --max-turns '{val}'"))?;
+                        if parsed == 0 {
+                            return Err("--max-turns must be at least 1".into());
+                        }
+                        max_turns = Some(parsed);
+                    }
                     _ => {}
                 }
                 idx += 2;
@@ -1608,9 +1729,10 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
+        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
     })?;
     let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
+    let effective_versions = versions.max(version_models.len().max(1));
 
     Ok(ParsedPipelineArgs {
         job_id,
@@ -1619,14 +1741,38 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
         judge_route_id,
         model,
         judge_model,
-        versions,
+        versions: effective_versions,
+        version_models,
         max_loops,
         retonr_bin,
         export_docx,
         tone,
+        mode,
+        force_full_pipeline,
+        num_ctx,
+        think,
+        max_turns,
     })
 }
 
+fn resolve_cli_route_adapter(
+    route_id: &str,
+    config: &Config,
+    local_url: Option<&str>,
+    num_ctx: Option<u64>,
+    think: Option<bool>,
+) -> Result<Box<dyn RouteAdapter>, String> {
+    if route_id == "local-openai" && (num_ctx.is_some() || think.is_some()) {
+        let resolved = resolve_local_url(local_url, config);
+        let adapter = LocalOpenAiAdapter::from_url(&resolved, Duration::from_secs(300))
+            .map_err(|e| e.to_string())?
+            .with_options(crate::routes::LocalAdapterOptions { num_ctx, think });
+        return Ok(Box::new(adapter));
+    }
+    resolve_route_adapter(route_id, config, local_url, Duration::from_secs(300))
+}
+
+#[allow(clippy::too_many_lines)]
 fn run_pipeline_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -1655,11 +1801,12 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let writer_adapter = match resolve_route_adapter(
+    let writer_adapter = match resolve_cli_route_adapter(
         &parsed.route_id,
         &config,
         parsed.local_url.as_deref(),
-        Duration::from_secs(300),
+        parsed.num_ctx,
+        parsed.think,
     ) {
         Ok(a) => a,
         Err(err) => {
@@ -1668,11 +1815,12 @@ fn run_pipeline_cmd<W: Write, E: Write>(
         }
     };
     let judge_adapter = match parsed.judge_route_id.as_deref() {
-        Some(jroute) => match resolve_route_adapter(
+        Some(jroute) => match resolve_cli_route_adapter(
             jroute,
             &config,
             parsed.local_url.as_deref(),
-            Duration::from_secs(300),
+            parsed.num_ctx,
+            parsed.think,
         ) {
             Ok(a) => Some(a),
             Err(err) => {
@@ -1698,8 +1846,15 @@ fn run_pipeline_cmd<W: Write, E: Write>(
         },
         resume,
     };
+    let policy_cfg = PipelinePolicyConfig {
+        mode: parsed.mode,
+        force_full_pipeline: parsed.force_full_pipeline,
+        stage_policy: None,
+        version_models: parsed.version_models,
+        max_turns: parsed.max_turns,
+    };
 
-    match run_full_pipeline(data_dir, &layout, &opts) {
+    match run_pipeline_with_policy_and_progress(data_dir, &layout, &opts, &policy_cfg, |_| {}) {
         Ok(res) => {
             let _ = writeln!(stdout, "Job '{}' delivered.", layout.job_id());
             let _ = writeln!(
@@ -2250,6 +2405,8 @@ struct EvalCliArgs {
     judge_model: Option<String>,
     suite: String,
     filter: Option<String>,
+    ablate: Option<String>,
+    write_policy: bool,
     list_only: bool,
     as_json: bool,
     report_out: Option<PathBuf>,
@@ -2262,6 +2419,8 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
         judge_model: None,
         suite: "quick".to_owned(),
         filter: None,
+        ablate: None,
+        write_policy: false,
         list_only: false,
         as_json: false,
         report_out: None,
@@ -2277,8 +2436,12 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
                 parsed.list_only = true;
                 idx += 1;
             }
+            "--write-policy" => {
+                parsed.write_policy = true;
+                idx += 1;
+            }
             flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out" | "--suite"
-            | "--filter") => {
+            | "--filter" | "--ablate") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2288,6 +2451,7 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
                     "--judge-model" => parsed.judge_model = Some(val.clone()),
                     "--out" => parsed.report_out = Some(PathBuf::from(val)),
                     "--filter" => parsed.filter = Some(val.clone()),
+                    "--ablate" => parsed.ablate = Some(val.clone()),
                     _ => parsed.suite.clone_from(val),
                 }
                 idx += 2;
@@ -2298,6 +2462,7 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
     Ok(parsed)
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_eval_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -2362,6 +2527,51 @@ fn run_eval_cmd<W: Write, E: Write>(
     };
 
     let eval_dir = data_dir.root().join("eval-run");
+    if let Some(ref ablate_stage) = opts.ablate {
+        return match crate::eval::run_eval_ablation(
+            &eval_dir,
+            &fixtures,
+            (&adapter, &writer_model),
+            (&adapter, &judge_model),
+            ablate_stage,
+        ) {
+            Ok(report) => {
+                if opts.write_policy
+                    && let Err(err) = report.recommended_policy.save_to_data_dir(data_dir)
+                {
+                    let _ = writeln!(stderr, "error: failed to save stage-policy.json: {err}");
+                    return 1;
+                }
+                let rendered = if opts.as_json {
+                    report.to_json().to_pretty_string()
+                } else {
+                    format!(
+                        "Stage ablation ('{}'): full_wins={}, ablated_wins={}, ties={}, p={:.3}, CI95=[{:.2}, {:.2}]\n",
+                        report.ablated_stage,
+                        report.full_wins,
+                        report.ablated_wins,
+                        report.ties,
+                        report.sign_test_p_value,
+                        report.full_win_rate_ci95.0,
+                        report.full_win_rate_ci95.1
+                    )
+                };
+                if let Some(path) = opts.report_out
+                    && let Err(err) = std::fs::write(&path, &rendered)
+                {
+                    let _ = writeln!(stderr, "error: failed to write report: {err}");
+                    return 1;
+                }
+                let _ = write!(stdout, "{rendered}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "error: {err}");
+                1
+            }
+        };
+    }
+
     match run_eval_suite(
         &eval_dir,
         &fixtures,
@@ -2401,12 +2611,16 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "routes" => Some(
             "usage: homeworky routes [--local-url <url>] [--json] | enable <id> [--accept-policy] | disable <id>",
         ),
-        "plan" => Some("usage: homeworky plan --job <id> [--local-url <url>] [--json] [--write]"),
+        "plan" => Some(
+            "usage: homeworky plan --job <id> [--local-url <url>] [--model <model>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--json] [--write]",
+        ),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
             "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
         ),
-        "workflow" => Some("usage: homeworky workflow <job-id> [--write-notes] [--json]"),
+        "workflow" => {
+            Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")
+        }
         "intake" => Some(
             "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
@@ -2414,7 +2628,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
-            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--versions <n>] [--max-loops <n>] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
         ),
         "retune" => Some(
             "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
@@ -2450,6 +2664,10 @@ struct JobStatusView {
     stage_digests_present: bool,
     adaptive_decisions_count: usize,
     citation_support: Option<CitationSupportSummary>,
+    claim_check_sheet_count: usize,
+    unsupported_claims_count: usize,
+    harness_turns: usize,
+    total_elapsed_ms: u64,
     coherence_summary: Option<String>,
     conflict_resolution_summary: Option<String>,
     citation_exports: Option<&'static str>,
@@ -2500,6 +2718,22 @@ impl JobStatusView {
                     .as_ref()
                     .map_or(JsonValue::Null, CitationSupportSummary::to_json),
             ),
+            (
+                "claim_check_sheet_count".into(),
+                JsonValue::u64(self.claim_check_sheet_count as u64),
+            ),
+            (
+                "unsupported_claims_count".into(),
+                JsonValue::u64(self.unsupported_claims_count as u64),
+            ),
+            (
+                "harness_turns".into(),
+                JsonValue::u64(self.harness_turns as u64),
+            ),
+            (
+                "total_elapsed_ms".into(),
+                JsonValue::u64(self.total_elapsed_ms),
+            ),
             ("coherence_summary".into(), opt_str(&self.coherence_summary)),
             (
                 "conflict_resolution_summary".into(),
@@ -2518,6 +2752,7 @@ impl JobStatusView {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView, String> {
     let layout = data_dir.job(job_id).map_err(|e| e.to_string())?;
     if !layout.work_dir().exists() && !layout.output_dir().exists() {
@@ -2549,6 +2784,27 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     let stage_digests_present = StageDigestManifest::read_from_job(&layout).is_some();
     let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
     let citation_support = read_citation_support_summary(&layout);
+    let claim_sheet = crate::passages::read_claim_check_sheet(&layout);
+    let claim_check_sheet_count = claim_sheet.len();
+    let unsupported_claims_count = claim_sheet
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.status,
+                crate::passages::ClaimSupportStatus::UnsupportedClaim
+                    | crate::passages::ClaimSupportStatus::UnknownSourceId
+            )
+        })
+        .count();
+    let harness_turns = crate::harness::read_harness_session(&layout)
+        .iter()
+        .map(|e| e.turn)
+        .max()
+        .unwrap_or(0);
+    let total_elapsed_ms = crate::planner::read_stage_timing_summaries(&layout.ledger_path())
+        .into_iter()
+        .map(|s| s.total_elapsed_ms)
+        .fold(0u64, u64::saturating_add);
     let coherence_summary = read_coherence_summary(&layout);
     let conflict_resolution_summary = crate::synthesis::read_conflict_resolution_summary(&layout);
     let citation_exports = citation_export_label(&layout);
@@ -2608,6 +2864,10 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         stage_digests_present,
         adaptive_decisions_count,
         citation_support,
+        claim_check_sheet_count,
+        unsupported_claims_count,
+        harness_turns,
+        total_elapsed_ms,
         coherence_summary,
         conflict_resolution_summary,
         citation_exports,
@@ -2659,6 +2919,23 @@ fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
     }
     if let Some(ref cs) = view.citation_support {
         let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());
+    }
+    if view.claim_check_sheet_count > 0 {
+        let _ = writeln!(
+            stdout,
+            "claim_check_sheet: {} claim(s) ({} unsupported/unknown)",
+            view.claim_check_sheet_count, view.unsupported_claims_count
+        );
+    }
+    if view.harness_turns > 0 {
+        let _ = writeln!(
+            stdout,
+            "harness_session: {} turn(s) (inspect with: homeworky workflow {} --session)",
+            view.harness_turns, view.job_id
+        );
+    }
+    if view.total_elapsed_ms > 0 {
+        let _ = writeln!(stdout, "total_elapsed_ms: {}", view.total_elapsed_ms);
     }
     if let Some(ref coh) = view.coherence_summary {
         let _ = writeln!(stdout, "coherence: {}", sanitize_terminal_text(coh));
@@ -3405,6 +3682,7 @@ fn count_draft_code_safety_findings(draft: &str) -> usize {
         .sum()
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_workflow_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -3413,10 +3691,12 @@ fn run_workflow_cmd<W: Write, E: Write>(
 ) -> u8 {
     let mut job_id: Option<String> = None;
     let mut write_notes = false;
+    let mut show_session = false;
     let mut as_json = false;
     for arg in args {
         match arg.as_str() {
             "--write-notes" => write_notes = true,
+            "--session" => show_session = true,
             "--json" => as_json = true,
             other if !other.starts_with('-') && job_id.is_none() => job_id = Some(other.to_owned()),
             other => {
@@ -3428,7 +3708,7 @@ fn run_workflow_cmd<W: Write, E: Write>(
     let Some(job_id) = job_id else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky workflow <job-id> [--write-notes] [--json]"
+            "usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]"
         );
         return 2;
     };
@@ -3456,6 +3736,11 @@ fn run_workflow_cmd<W: Write, E: Write>(
     let raw_prompt = std::fs::read_to_string(layout.framing_brief_path()).unwrap_or_default();
     let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
     let plan = build_student_workflow_plan(&reqs, &bind, &raw_prompt, &sources);
+    let session_entries = if show_session {
+        crate::harness::read_harness_session(&layout)
+    } else {
+        Vec::new()
+    };
     let notes_path = if write_notes {
         match build_concept_notes_from_sources(&layout, &reqs, &sources) {
             Ok(_) => Some(
@@ -3482,11 +3767,54 @@ fn run_workflow_cmd<W: Write, E: Write>(
         if let Some(p) = notes_path {
             fields.push(("concept_notes_path".into(), JsonValue::string(p)));
         }
+        if show_session {
+            let arr = session_entries
+                .iter()
+                .filter_map(|e| crate::json::parse(&e.to_jsonl_line()).ok())
+                .collect();
+            fields.push(("harness_session".into(), JsonValue::Array(arr)));
+        }
         let _ = write!(stdout, "{}", JsonValue::Object(fields).to_pretty_string());
     } else {
         let _ = write!(stdout, "{}", plan.format_text());
         if let Some(p) = notes_path {
             let _ = writeln!(stdout, "Wrote concept notes: {p}");
+        }
+        if show_session {
+            if session_entries.is_empty() {
+                let _ = writeln!(
+                    stdout,
+                    "\nA+ Harness Session: no harness-session.jsonl recorded yet (run with --mode agent)."
+                );
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "\nA+ Harness Session Tree ({} entries):",
+                    session_entries.len()
+                );
+                for e in &session_entries {
+                    let parent = e.parent_id.as_deref().unwrap_or("root");
+                    let tool = e
+                        .tool_name
+                        .as_deref()
+                        .map_or_else(String::new, |t| format!(" [{t}]"));
+                    let ms = e
+                        .elapsed_ms
+                        .map_or_else(String::new, |m| format!(" ({m}ms)"));
+                    let _ = writeln!(
+                        stdout,
+                        "  {} <- {} [{} t{}] {}{}{}: {}",
+                        e.id,
+                        parent,
+                        e.branch,
+                        e.turn,
+                        e.kind,
+                        tool,
+                        ms,
+                        sanitize_terminal_text(&e.summary)
+                    );
+                }
+            }
         }
     }
     0

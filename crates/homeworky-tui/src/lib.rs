@@ -17,7 +17,10 @@ use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::read_course_bind_summary;
 use homeworky::fun::{FunTone, StudyBuddy, render_local_meme_card};
-use homeworky::passages::read_citation_support_summary;
+use homeworky::harness::read_harness_session;
+use homeworky::passages::{
+    ClaimSupportStatus, read_citation_support_summary, read_claim_check_sheet,
+};
 use homeworky::paths::DataDir;
 use homeworky::profile::{EducationLevel, ProfileBind};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
@@ -186,6 +189,10 @@ pub struct JobSummary {
     pub route_context_summary: String,
     /// ALCE citation-support summary line (`notes/citation-support.json`).
     pub citation_support_line: String,
+    /// Claim Check Sheet counts line (`total / unsupported / uncited`).
+    pub claim_check_line: String,
+    /// Pi-style A+ harness session summary line (`harness-session.jsonl`).
+    pub harness_session_line: String,
     /// Cross-section document coherence summary line (`notes/coherence-report.json`).
     pub coherence_line: String,
     /// Epistemic conflict-resolution audit summary line (`notes/conflict-resolution.json`).
@@ -721,6 +728,14 @@ impl TuiApp {
                     extra.push_str("\nCitation support: ");
                     extra.push_str(&job.citation_support_line);
                 }
+                if !job.claim_check_line.is_empty() {
+                    extra.push_str("\nClaim check sheet: ");
+                    extra.push_str(&job.claim_check_line);
+                }
+                if !job.harness_session_line.is_empty() {
+                    extra.push_str("\nA+ harness: ");
+                    extra.push_str(&job.harness_session_line);
+                }
                 if !job.coherence_line.is_empty() {
                     extra.push_str("\nCoherence: ");
                     extra.push_str(&job.coherence_line);
@@ -1046,6 +1061,7 @@ fn scan_jobs(data_dir: &DataDir, tone: FunTone) -> Vec<JobSummary> {
         .collect()
 }
 
+#[allow(clippy::too_many_lines)]
 fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option<JobSummary> {
     let layout = data_dir.job(&id).ok()?;
     let reqs = Requirements::read_from_file(&layout.requirements_path()).ok();
@@ -1105,6 +1121,39 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
     let completed = count_tui_completed_stages(&layout, has_delivered);
     let citation_support_line =
         read_citation_support_summary(&layout).map_or_else(String::new, |cs| cs.one_line_summary());
+    let claim_sheet = read_claim_check_sheet(&layout);
+    let claim_check_line = if claim_sheet.is_empty() {
+        String::new()
+    } else {
+        let unsupported = claim_sheet
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    ClaimSupportStatus::UnsupportedClaim | ClaimSupportStatus::UnknownSourceId
+                )
+            })
+            .count();
+        let uncited = claim_sheet
+            .iter()
+            .filter(|r| r.status == ClaimSupportStatus::UncitedFactualClaim)
+            .count();
+        format!(
+            "{} claim(s) ({unsupported} unsupported, {uncited} uncited)",
+            claim_sheet.len()
+        )
+    };
+    let harness_entries = read_harness_session(&layout);
+    let harness_session_line = if harness_entries.is_empty() {
+        String::new()
+    } else {
+        let turns = harness_entries.iter().map(|e| e.turn).max().unwrap_or(0);
+        let tools = harness_entries
+            .iter()
+            .filter(|e| e.kind == "tool_call")
+            .count();
+        format!("{turns} turn(s), {tools} tool call(s) logged")
+    };
     let coherence_line = read_coherence_summary(&layout).unwrap_or_default();
     let conflict_resolution_line = read_conflict_resolution_summary(&layout).unwrap_or_default();
     let has_citation_exports = layout.output_dir().join("references.bib").is_file()
@@ -1120,6 +1169,8 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         course_bind_line,
         route_context_summary,
         citation_support_line,
+        claim_check_line,
+        harness_session_line,
         coherence_line,
         conflict_resolution_line,
         has_citation_exports,

@@ -318,10 +318,15 @@ pub struct LedgerEntry {
 }
 
 impl LedgerEntry {
-    /// Serializes as a compact single-line JSONL record.
+    /// Serializes as a compact single-line JSONL record with optional wall-clock timing and
+    /// `finish_reason` metadata (Issues #37, #38).
     #[must_use]
-    pub fn to_jsonl_line(&self) -> String {
-        JsonValue::Object(vec![
+    pub fn to_jsonl_line_with_meta(
+        &self,
+        elapsed_ms: Option<u64>,
+        finish_reason: Option<&str>,
+    ) -> String {
+        let mut fields = vec![
             ("schema_version".into(), JsonValue::u64(PLAN_SCHEMA_VERSION)),
             (
                 "timestamp_epoch_secs".into(),
@@ -342,8 +347,22 @@ impl LedgerEntry {
                 JsonValue::u64(self.observed_cost_cents),
             ),
             ("outcome".into(), JsonValue::string(self.outcome.as_str())),
-        ])
-        .to_compact_string()
+        ];
+        if let Some(ms) = elapsed_ms {
+            fields.push(("elapsed_ms".into(), JsonValue::u64(ms)));
+        }
+        if let Some(fr) = finish_reason
+            && !fr.trim().is_empty()
+        {
+            fields.push(("finish_reason".into(), JsonValue::string(fr)));
+        }
+        JsonValue::Object(fields).to_compact_string()
+    }
+
+    /// Serializes as a compact single-line JSONL record.
+    #[must_use]
+    pub fn to_jsonl_line(&self) -> String {
+        self.to_jsonl_line_with_meta(None, None)
     }
 
     /// Parses one JSONL line into a [`LedgerEntry`].
@@ -394,9 +413,117 @@ impl LedgerEntry {
 ///
 /// Returns [`PlanError::Io`] on filesystem failure.
 pub fn append_ledger_entry(path: &Path, entry: &LedgerEntry) -> Result<(), PlanError> {
+    append_ledger_entry_with_meta(path, entry, None, None)
+}
+
+/// Appends one [`LedgerEntry`] with optional elapsed milliseconds and `finish_reason` to
+/// `ledger.jsonl` (Issues #37, #38).
+///
+/// # Errors
+///
+/// Returns [`PlanError::Io`] on filesystem failure.
+pub fn append_ledger_entry_with_meta(
+    path: &Path,
+    entry: &LedgerEntry,
+    elapsed_ms: Option<u64>,
+    finish_reason: Option<&str>,
+) -> Result<(), PlanError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", entry.to_jsonl_line())?;
+    writeln!(
+        file,
+        "{}",
+        entry.to_jsonl_line_with_meta(elapsed_ms, finish_reason)
+    )?;
     Ok(())
+}
+
+/// Per-stage aggregated timing and truncation summary read from `work/<job-id>/ledger.jsonl`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StageTimingSummary {
+    /// Stage name (for example `"build"`, `"qa"`).
+    pub stage: String,
+    /// Number of calls recorded for this stage.
+    pub calls: u64,
+    /// Total observed wall-clock milliseconds across calls with `elapsed_ms`.
+    pub total_elapsed_ms: u64,
+    /// Total prompt tokens recorded.
+    pub prompt_tokens: u64,
+    /// Total completion tokens recorded.
+    pub completion_tokens: u64,
+    /// Number of calls ending with `finish_reason == "length"` or `"max_tokens"`.
+    pub truncated_calls: u64,
+}
+
+impl StageTimingSummary {
+    /// Serializes to JSON for `receipt.json`.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("stage".into(), JsonValue::string(&self.stage)),
+            ("calls".into(), JsonValue::u64(self.calls)),
+            (
+                "total_elapsed_ms".into(),
+                JsonValue::u64(self.total_elapsed_ms),
+            ),
+            ("prompt_tokens".into(), JsonValue::u64(self.prompt_tokens)),
+            (
+                "completion_tokens".into(),
+                JsonValue::u64(self.completion_tokens),
+            ),
+            (
+                "truncated_calls".into(),
+                JsonValue::u64(self.truncated_calls),
+            ),
+        ])
+    }
+}
+
+/// Reads per-stage timing and truncation summaries from `work/<job-id>/ledger.jsonl`.
+#[must_use]
+pub fn read_stage_timing_summaries(path: &Path) -> Vec<StageTimingSummary> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, StageTimingSummary> = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = json::parse(trimmed) else {
+            continue;
+        };
+        let Some(stage) = val.get_str("stage") else {
+            continue;
+        };
+        let entry = map.entry(stage.to_owned()).or_insert_with(|| {
+            order.push(stage.to_owned());
+            StageTimingSummary {
+                stage: stage.to_owned(),
+                ..StageTimingSummary::default()
+            }
+        });
+        entry.calls = entry.calls.saturating_add(1);
+        entry.total_elapsed_ms = entry
+            .total_elapsed_ms
+            .saturating_add(val.get_u64("elapsed_ms").unwrap_or(0));
+        entry.prompt_tokens = entry
+            .prompt_tokens
+            .saturating_add(val.get_u64("prompt_tokens").unwrap_or(0));
+        entry.completion_tokens = entry
+            .completion_tokens
+            .saturating_add(val.get_u64("completion_tokens").unwrap_or(0));
+        if val.get_str("finish_reason").is_some_and(|r| {
+            r.eq_ignore_ascii_case("length") || r.eq_ignore_ascii_case("max_tokens")
+        }) {
+            entry.truncated_calls = entry.truncated_calls.saturating_add(1);
+        }
+    }
+    order.into_iter().filter_map(|s| map.remove(&s)).collect()
 }
 
 /// Reads all [`LedgerEntry`] records from `ledger.jsonl` (returns empty vec if file absent).
@@ -621,6 +748,8 @@ pub struct QuotaPlan {
     pub total_projected_cost_cents: u64,
     /// Effective metered cap applied for this run (if a metered route was considered).
     pub effective_metered_cap_cents: Option<u64>,
+    /// Probed or configured served context window on the primary local route (tokens).
+    pub served_context_window: Option<u64>,
     /// Stop or completion condition.
     pub stop_condition: StopCondition,
 }
@@ -631,6 +760,9 @@ impl QuotaPlan {
     pub fn to_json(&self) -> JsonValue {
         let cap_val = self
             .effective_metered_cap_cents
+            .map_or(JsonValue::Null, JsonValue::u64);
+        let ctx_val = self
+            .served_context_window
             .map_or(JsonValue::Null, JsonValue::u64);
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
@@ -670,6 +802,7 @@ impl QuotaPlan {
                 JsonValue::u64(self.total_projected_cost_cents),
             ),
             ("effective_metered_cap_cents".into(), cap_val),
+            ("served_context_window".into(), ctx_val),
             ("stop_condition".into(), self.stop_condition.to_json()),
         ])
     }
@@ -853,9 +986,31 @@ pub fn read_workspace_ledger(data_dir: &DataDir) -> Vec<LedgerEntry> {
     all
 }
 
+/// Explicit run-time overrides applied when computing a [`QuotaPlan`] (Issue #41).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanOverrides {
+    /// Explicit writer model selected via `--model`.
+    pub writer_model: Option<String>,
+    /// Explicit judge model selected via `--judge-model`.
+    pub judge_model: Option<String>,
+    /// Explicit Stage 4 candidate version count (`--versions`).
+    pub versions: Option<u64>,
+    /// Explicit Stage 6 maximum loop count (`--max-loops`).
+    pub max_loops: Option<u64>,
+    /// Served context window probed from the local server (Ollama `/api/ps` or llama.cpp `/props`).
+    pub served_context_window: Option<u64>,
+}
+
 /// Computes a deterministic [`QuotaPlan`] without making any model or network calls.
 #[must_use]
 pub fn compute_plan(input: &PlanInput) -> QuotaPlan {
+    compute_plan_with_overrides(input, &PlanOverrides::default())
+}
+
+/// Computes a deterministic [`QuotaPlan`] while honoring explicit model, version, and loop
+/// overrides from `homeworky plan` or `homeworky run`.
+#[must_use]
+pub fn compute_plan_with_overrides(input: &PlanInput, overrides: &PlanOverrides) -> QuotaPlan {
     if let Some(refusal) = input
         .ledger
         .iter()
@@ -891,8 +1046,8 @@ pub fn compute_plan(input: &PlanInput) -> QuotaPlan {
         return empty_plan(input, blocked, effective_metered_cap, stop);
     };
 
-    // 4. Pick writer and distinct-family judge models when available.
-    let (writer_model, judge_model) = pick_writer_and_judge_models(primary);
+    // 4. Pick writer and distinct-family judge models (honoring explicit CLI overrides first).
+    let (writer_model, judge_model) = resolve_plan_models(primary, overrides);
 
     // 5. Determine per-call token basis and cost per call.
     let (tokens_per_call, basis) = match avg_tokens_by_route.get(&primary.route_id) {
@@ -936,6 +1091,8 @@ pub fn compute_plan(input: &PlanInput) -> QuotaPlan {
         basis,
         generous_budget,
         call_ceiling,
+        overrides.versions,
+        overrides.max_loops,
     );
 
     let total_reserved_calls: u64 = stage_budgets
@@ -961,6 +1118,7 @@ pub fn compute_plan(input: &PlanInput) -> QuotaPlan {
         } else {
             None
         },
+        served_context_window: overrides.served_context_window,
         stop_condition,
     }
 }
@@ -976,6 +1134,8 @@ fn allocate_stages(
     basis: CostBasis,
     generous_budget: bool,
     call_ceiling: Option<u64>,
+    versions_override: Option<u64>,
+    max_loops_override: Option<u64>,
 ) -> (Vec<StageBudget>, StopCondition) {
     // Baseline full allocation (generous vs tight).
     let section_factor = task_count.clamp(1, 6);
@@ -988,6 +1148,8 @@ fn allocate_stages(
         cost_per_call_cents,
         basis,
         generous_budget,
+        versions_override,
+        max_loops_override,
     );
 
     let total_calls = |items: &[StageBudget]| -> u64 {
@@ -1011,6 +1173,8 @@ fn allocate_stages(
             cost_per_call_cents,
             basis,
             false,
+            versions_override.map(|v| v.min(1)),
+            max_loops_override.map(|l| l.min(1)),
         );
     }
 
@@ -1056,6 +1220,8 @@ fn build_stage_templates(
     cost_per_call_cents: u64,
     basis: CostBasis,
     generous: bool,
+    versions_override: Option<u64>,
+    max_loops_override: Option<u64>,
 ) -> Vec<StageBudget> {
     let mut out = Vec::with_capacity(PLANNED_STAGES.len());
     for stage in PLANNED_STAGES {
@@ -1072,10 +1238,18 @@ fn build_stage_templates(
                 if generous { (1, 1, 0, 4) } else { (1, 0, 0, 1) }
             }
             Stage::Build => {
-                if generous {
+                if let Some(v_req) = versions_override {
+                    let v = v_req.max(1);
+                    let pairs = v.saturating_mul(v.saturating_sub(1)) / 2;
+                    let judge_calls_per_sec = pairs.saturating_mul(2);
+                    let j = u64::from(v > 1);
+                    let calls =
+                        section_factor.saturating_mul(v.saturating_add(judge_calls_per_sec));
+                    (v, 0, j, calls.max(1))
+                } else if generous {
                     let v = 2;
                     let j = 1;
-                    // v versions + judge + consolidation
+                    // v versions + pairwise AB/BA judging per section
                     (v, 0, j, section_factor.saturating_mul(v).saturating_add(2))
                 } else {
                     (1, 0, 0, 1)
@@ -1083,7 +1257,9 @@ fn build_stage_templates(
             }
             Stage::Refine | Stage::Polish | Stage::Voice | Stage::Intake => (1, 0, 0, 1),
             Stage::Loop => {
-                if generous {
+                if let Some(loops_req) = max_loops_override {
+                    (1, loops_req, 0, loops_req)
+                } else if generous {
                     (1, 2, 0, 2)
                 } else {
                     (1, 1, 0, 1)
@@ -1136,6 +1312,7 @@ fn empty_plan(
         total_reserved_calls: 0,
         total_projected_cost_cents: 0,
         effective_metered_cap_cents,
+        served_context_window: None,
         stop_condition,
     }
 }
@@ -1266,18 +1443,65 @@ fn compute_remaining_metered_cap(
     Some(rem_run.min(rem_week))
 }
 
-/// Picks a writer model and, when available, a judge model from a distinct model family.
+fn resolve_plan_models(
+    primary: &QuotaView,
+    overrides: &PlanOverrides,
+) -> (Option<String>, Option<String>) {
+    let (auto_writer, auto_judge) = pick_writer_and_judge_models(primary);
+    let writer = overrides
+        .writer_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(auto_writer);
+    let judge = overrides
+        .judge_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or(auto_judge);
+    (writer, judge)
+}
+
+/// Returns `true` when `model` looks like a text-embedding or reranker model rather than a
+/// chat/completion writer model.
+#[must_use]
+pub fn is_likely_embedding_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let stem = lower.rsplit('/').next().unwrap_or(&lower);
+    stem.contains("embed")
+        || stem.contains("rerank")
+        || stem.starts_with("bge-")
+        || stem.starts_with("e5-")
+        || stem.starts_with("gte-")
+        || stem.starts_with("all-minilm")
+        || stem.starts_with("snowflake-arctic-embed")
+}
+
+/// Picks a writer model and, when available, a judge model from a distinct model family,
+/// skipping obvious embedding/reranker models when chat models are present.
 #[must_use]
 pub fn pick_writer_and_judge_models(qv: &QuotaView) -> (Option<String>, Option<String>) {
-    let Some(writer) = qv.models.first().cloned() else {
+    let chat_models: Vec<&String> = qv
+        .models
+        .iter()
+        .filter(|m| !is_likely_embedding_model(m))
+        .collect();
+    let pool: Vec<&String> = if chat_models.is_empty() {
+        qv.models.iter().collect()
+    } else {
+        chat_models
+    };
+    let Some(writer) = pool.first().map(|s| (*s).clone()) else {
         return (None, None);
     };
     let writer_family = model_family(&writer);
-    let judge = qv
-        .models
+    let judge = pool
         .iter()
         .find(|m| model_family(m) != writer_family)
-        .cloned()
+        .map(|s| (*s).clone())
         .or_else(|| Some(writer.clone()));
     (Some(writer), judge)
 }

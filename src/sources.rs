@@ -22,7 +22,7 @@ use crate::json::{self, JsonError, JsonValue};
 use crate::paths::{
     JobLayout, MAX_TEXT_FILE_BYTES, PathError, read_bounded_text_file, write_atomic,
 };
-use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry};
+use crate::planner::{CallOutcome, LedgerEntry};
 use crate::profile::{EducationLevel, ProfileBind};
 use crate::retention::now_epoch_secs;
 use crate::routes::{ModelRequest, RouteAdapter, RouteError, strip_api_key_env};
@@ -1938,6 +1938,7 @@ fn prepare_research_source_context(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_fanout_research(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -1962,9 +1963,13 @@ fn run_fanout_research(
             max_tokens: Some(2000),
             json_schema: None,
         };
+        let started = std::time::Instant::now();
         let reply = match adapter.call(&model_req) {
             Ok(r) => {
-                append_ledger_entry(
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let pt = r.prompt_tokens.unwrap_or(0);
+                let ct = r.completion_tokens.unwrap_or(0);
+                crate::planner::append_ledger_entry_with_meta(
                     &layout.ledger_path(),
                     &LedgerEntry {
                         timestamp_epoch_secs: now_epoch_secs(),
@@ -1973,11 +1978,13 @@ fn run_fanout_research(
                         route_id: adapter.id().to_owned(),
                         host: r.host.clone(),
                         model: r.model.clone(),
-                        prompt_tokens: r.prompt_tokens.unwrap_or(0),
-                        completion_tokens: r.completion_tokens.unwrap_or(0),
-                        observed_cost_cents: 0,
+                        prompt_tokens: pt,
+                        completion_tokens: ct,
+                        observed_cost_cents: adapter.observed_call_cost_cents(pt, ct),
                         outcome: CallOutcome::Ok,
                     },
+                    Some(elapsed_ms),
+                    r.finish_reason.as_deref(),
                 )?;
                 r
             }
@@ -1986,7 +1993,8 @@ fn run_fanout_research(
                 model: m,
                 reason,
             }) => {
-                append_ledger_entry(
+                let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                crate::planner::append_ledger_entry_with_meta(
                     &layout.ledger_path(),
                     &LedgerEntry {
                         timestamp_epoch_secs: now_epoch_secs(),
@@ -2000,6 +2008,8 @@ fn run_fanout_research(
                         observed_cost_cents: 0,
                         outcome: CallOutcome::Refusal,
                     },
+                    Some(elapsed_ms),
+                    Some("refusal"),
                 )?;
                 return Err(SourceError::RouteRefusal {
                     host,

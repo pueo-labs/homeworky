@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use homeworky::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use homeworky::deliver::{
-    PipelineRunOptions, VoiceOptions, run_full_pipeline_with_progress, run_retune,
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress, run_retune,
 };
 use homeworky::fun::{BuddyMood, FunTone, StudyBuddy, quiz_feedback_line, render_local_meme_card};
 use homeworky::intake::{IntakeRequest, run_intake};
@@ -30,7 +31,7 @@ use homeworky::tutor::{
     TutorIntent, TutorNotePreview, TutorNoteStore, TutorPresentation, TutorSession,
 };
 use homeworky_docs::ocr::detect_local_tesseract;
-use homeworky_routes::{enrich_study_guide_if_valid, resolve_full_route_adapter};
+use homeworky_routes::{enrich_study_guide_if_valid, resolve_full_route_adapter_for_job};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::markdown::parse_markdown_blocks;
@@ -465,6 +466,9 @@ impl GuiState {
             .map(SharedString::from)
             .collect();
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(cissues)));
+        win.set_qa_claim_sheet_line(SharedString::from(&job.claim_check_line));
+        win.set_qa_harness_line(SharedString::from(&job.harness_session_line));
+        win.set_qa_timing_line(SharedString::from(&job.timing_summary_line));
         win.set_qa_coherence_line(SharedString::from(&job.coherence_line));
         win.set_qa_conflict_line(SharedString::from(&job.conflict_resolution_line));
         win.set_qa_citations_export_line(SharedString::from(&job.citation_exports_line));
@@ -530,6 +534,9 @@ impl GuiState {
         win.set_qa_citation_line(SharedString::default());
         win.set_qa_citation_ok(true);
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_claim_sheet_line(SharedString::default());
+        win.set_qa_harness_line(SharedString::default());
+        win.set_qa_timing_line(SharedString::default());
         win.set_qa_coherence_line(SharedString::default());
         win.set_qa_conflict_line(SharedString::default());
         win.set_qa_citations_export_line(SharedString::default());
@@ -1262,9 +1269,10 @@ fn run_retune_job(
     } else {
         model_id.trim()
     };
-    let adapter = resolve_full_route_adapter(
+    let adapter = resolve_full_route_adapter_for_job(
         route_id,
         data_dir,
+        job_id,
         &config,
         None,
         model,
@@ -1602,6 +1610,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                             max_loops: u64::try_from(w.get_draft_max_loops())
                                 .unwrap_or(1)
                                 .clamp(1, 2),
+                            execution_mode: gui_execution_mode(w.get_draft_execution_mode()),
                             resume: false,
                         };
                         spawn_pipeline_cooking(&w, &st, req);
@@ -1636,6 +1645,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     max_loops: u64::try_from(w.get_draft_max_loops())
                         .unwrap_or(1)
                         .clamp(1, 2),
+                    execution_mode: gui_execution_mode(w.get_draft_execution_mode()),
                     resume: true,
                 };
                 spawn_pipeline_cooking(&w, &st, req);
@@ -1712,7 +1722,16 @@ struct PipelineBgRequest {
     model_id: String,
     versions: usize,
     max_loops: u64,
+    execution_mode: ExecutionMode,
     resume: bool,
+}
+
+const fn gui_execution_mode(idx: i32) -> ExecutionMode {
+    match idx {
+        1 => ExecutionMode::Agent,
+        2 => ExecutionMode::Classic,
+        _ => ExecutionMode::Auto,
+    }
 }
 
 fn spawn_pipeline_cooking(win: &MainWindow, state: &Arc<Mutex<GuiState>>, req: PipelineBgRequest) {
@@ -1780,9 +1799,10 @@ fn execute_pipeline_background(
     } else {
         req.model_id.trim().to_owned()
     };
-    let adapter = resolve_full_route_adapter(
+    let adapter = resolve_full_route_adapter_for_job(
         &req.route_id,
         data_dir,
+        &req.job_id,
         &config,
         None,
         &model,
@@ -1801,23 +1821,28 @@ fn execute_pipeline_background(
         },
         resume: req.resume,
     };
-    let res = run_full_pipeline_with_progress(data_dir, &layout, &opts, |progress| {
-        let w_step = weak.clone();
-        let stage = i32::try_from(progress.stage_number).unwrap_or(2);
-        let label = format!(
-            "Stage {}/9 - {}",
-            progress.stage_number, progress.stage_name
-        );
-        let detail = progress.detail;
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = w_step.upgrade() {
-                w.set_cooking_stage(stage);
-                w.set_cooking_label(SharedString::from(label));
-                w.set_cooking_detail(SharedString::from(detail));
-            }
-        });
-    })
-    .map_err(|err| format!("Drafting halted: {err}"))?;
+    let policy_cfg = PipelinePolicyConfig {
+        mode: req.execution_mode,
+        ..PipelinePolicyConfig::default()
+    };
+    let res =
+        run_pipeline_with_policy_and_progress(data_dir, &layout, &opts, &policy_cfg, |progress| {
+            let w_step = weak.clone();
+            let stage = i32::try_from(progress.stage_number).unwrap_or(2);
+            let label = format!(
+                "Stage {}/9 - {}",
+                progress.stage_number, progress.stage_name
+            );
+            let detail = progress.detail;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = w_step.upgrade() {
+                    w.set_cooking_stage(stage);
+                    w.set_cooking_label(SharedString::from(label));
+                    w.set_cooking_detail(SharedString::from(detail));
+                }
+            });
+        })
+        .map_err(|err| format!("Drafting halted: {err}"))?;
 
     // Post-delivery optional enrichment: deliverable is ALREADY written on disk and never delayed.
     if let (Ok(reqs), Ok(bind), Ok(guide)) = (

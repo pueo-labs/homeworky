@@ -245,6 +245,8 @@ async fn mcp_plan_start_answer_resume_receipt_matches_cli_and_enforces_security(
             versions: Some(1),
             max_loops: Some(1),
             tone: Some("chill".into()),
+            mode: Some("auto".into()),
+            max_turns: None,
         }))
         .await
         .expect("resume")
@@ -665,6 +667,8 @@ async fn verify_mcp_security_boundaries(server: &HomeworkyMcpServer, data: &Data
                 versions: None,
                 max_loops: None,
                 tone: None,
+                mode: None,
+                max_turns: None,
             }))
             .await
             .is_err()

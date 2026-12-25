@@ -76,6 +76,12 @@ impl LoopbackEndpoint {
         }
     }
 
+    /// Formats the canonical loopback base URL (`http://<host>:<port><base_path>`).
+    #[must_use]
+    pub fn base_url(&self) -> String {
+        format!("http://{}{}", self.host_label(), self.base_path)
+    }
+
     /// Builds the full request target path for a relative API path like `"/v1/models"`.
     #[must_use]
     pub fn request_path(&self, suffix: &str) -> String {

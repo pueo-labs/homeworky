@@ -11,16 +11,22 @@ use homeworky::adaptive::{StageDigestManifest, read_adaptive_decisions};
 use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::{CourseContext, CourseStore, read_course_bind_summary};
 use homeworky::fun::FunTone;
+use homeworky::harness::read_harness_session;
 use homeworky::intake::{IntakeSource, UnreadSourceKind};
 use homeworky::json;
-use homeworky::passages::read_citation_support_summary;
+use homeworky::passages::{
+    ClaimSupportStatus, read_citation_support_summary, read_claim_check_sheet,
+};
 use homeworky::paths::{DataDir, JobLayout, validate_id, write_atomic};
-use homeworky::planner::{CallOutcome, read_ledger};
+use homeworky::planner::{
+    CallOutcome, is_likely_embedding_model, read_ledger, read_stage_timing_summaries,
+};
 use homeworky::profile::{EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::quiz::{QuizBank, generate_quiz_bank};
 use homeworky::retention::{Config, JobMeta, now_epoch_secs, resolve_local_url, set_job_pinned};
 use homeworky::routes::{
-    RouteStatus, SystemProbeEnv, detect_routes, is_valid_opt_in_route, policy_notice_for,
+    LocalOpenAiAdapter, RouteStatus, SystemProbeEnv, detect_routes, is_valid_opt_in_route,
+    policy_notice_for,
 };
 use homeworky::schema::{OpenGap, OutputMode, QuestionsFile, Requirements};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record, read_source_records};
@@ -81,6 +87,12 @@ pub struct GuiJob {
     pub citation_support_ok: bool,
     /// Unsupported, unknown, or model-note-only citation lines for inspection.
     pub citation_issue_lines: Vec<String>,
+    /// Claim Check Sheet counts line (`total / unsupported / uncited`).
+    pub claim_check_line: String,
+    /// Pi-style A+ agent harness session summary line (`harness-session.jsonl`).
+    pub harness_session_line: String,
+    /// Per-stage wall-clock timing summary line (`ledger.jsonl`).
+    pub timing_summary_line: String,
     /// Cross-section document coherence summary (`notes/coherence-report.json`).
     pub coherence_line: String,
     /// Epistemic conflict-resolution audit summary (`notes/conflict-resolution.json`).
@@ -290,6 +302,8 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
     let (citation_support_line, citation_support_ok, citation_issue_lines) =
         load_citation_support_tuple(&layout);
+    let (claim_check_line, harness_session_line, timing_summary_line) =
+        read_wave81_audit_lines(&layout);
     let (coherence_line, conflict_resolution_line, citation_exports_line) =
         read_qa_parity_lines(&layout);
     let (adaptive_status_line, adaptive_decision_lines) = read_adaptive_summary(&layout);
@@ -332,6 +346,9 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         citation_support_line,
         citation_support_ok,
         citation_issue_lines,
+        claim_check_line,
+        harness_session_line,
+        timing_summary_line,
         coherence_line,
         conflict_resolution_line,
         citation_exports_line,
@@ -362,6 +379,61 @@ fn read_qa_parity_lines(layout: &JobLayout) -> (String, String, String) {
         read_conflict_resolution_summary(layout).unwrap_or_default(),
         format_citation_exports_line(layout),
     )
+}
+
+fn read_wave81_audit_lines(layout: &JobLayout) -> (String, String, String) {
+    let sheet = read_claim_check_sheet(layout);
+    let claim_check_line = if sheet.is_empty() {
+        String::new()
+    } else {
+        let unsupported = sheet
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    ClaimSupportStatus::UnsupportedClaim | ClaimSupportStatus::UnknownSourceId
+                )
+            })
+            .count();
+        let uncited = sheet
+            .iter()
+            .filter(|r| r.status == ClaimSupportStatus::UncitedFactualClaim)
+            .count();
+        format!(
+            "{} claim(s) ({unsupported} unsupported/unknown, {uncited} uncited)",
+            sheet.len()
+        )
+    };
+    let entries = read_harness_session(layout);
+    let harness_session_line = if entries.is_empty() {
+        String::new()
+    } else {
+        let turns = entries.iter().map(|e| e.turn).max().unwrap_or(0);
+        let tools = entries.iter().filter(|e| e.kind == "tool_call").count();
+        let compactions = entries.iter().filter(|e| e.kind == "compaction").count();
+        format!("{turns} turn(s), {tools} tool call(s), {compactions} compaction(s)")
+    };
+    let timings = read_stage_timing_summaries(&layout.ledger_path());
+    let timing_summary_line = if timings.is_empty() {
+        String::new()
+    } else {
+        let total_ms: u64 = timings
+            .iter()
+            .map(|t| t.total_elapsed_ms)
+            .fold(0, u64::saturating_add);
+        let total_calls: u64 = timings.iter().map(|t| t.calls).fold(0, u64::saturating_add);
+        if total_ms > 0 {
+            format!(
+                "{total_calls} call(s) across {} stage(s) ({}.{}s)",
+                timings.len(),
+                total_ms / 1000,
+                (total_ms % 1000) / 100
+            )
+        } else {
+            format!("{total_calls} call(s) across {} stage(s)", timings.len())
+        }
+    };
+    (claim_check_line, harness_session_line, timing_summary_line)
 }
 
 fn format_citation_exports_line(layout: &JobLayout) -> String {
@@ -546,16 +618,45 @@ pub fn probe_routes_snapshot(data_dir: &DataDir) -> RouteSnapshot {
     for r in inv.routes {
         let ready = r.status == RouteStatus::Ready;
         if r.id == "local-openai" && !r.models.is_empty() {
-            suggested_model = r.models.first().cloned();
-            let preview: Vec<&str> = r.models.iter().take(4).map(String::as_str).collect();
-            let extra = r.models.len().saturating_sub(preview.len());
+            // Skip embedding/reranker models when choosing the default drafting model.
+            let chat_models: Vec<&str> = r
+                .models
+                .iter()
+                .map(String::as_str)
+                .filter(|m| !is_likely_embedding_model(m))
+                .collect();
+            let chosen_pool: Vec<&str> = if chat_models.is_empty() {
+                r.models.iter().map(String::as_str).collect()
+            } else {
+                chat_models
+            };
+            suggested_model = chosen_pool.first().map(|s| (*s).to_owned());
+            let ctx_suffix = suggested_model
+                .as_deref()
+                .and_then(|m| {
+                    LocalOpenAiAdapter::from_url(&local_endpoint, Duration::from_millis(250))
+                        .ok()
+                        .and_then(|a| a.probe_served_context_window(m))
+                })
+                .map_or_else(String::new, |info| {
+                    if info.context_length <= 4_096 {
+                        format!(
+                            " [context: {} tokens - set OLLAMA_CONTEXT_LENGTH=16384 for long papers]",
+                            info.context_length
+                        )
+                    } else {
+                        format!(" [context: {} tokens]", info.context_length)
+                    }
+                });
+            let preview: Vec<&str> = chosen_pool.iter().take(4).copied().collect();
+            let extra = chosen_pool.len().saturating_sub(preview.len());
             models_hint = if extra > 0 {
                 format!(
-                    "Detected local models: {} (+{extra} more)",
+                    "Detected local models: {} (+{extra} more){ctx_suffix}",
                     preview.join(", ")
                 )
             } else {
-                format!("Detected local models: {}", preview.join(", "))
+                format!("Detected local models: {}{ctx_suffix}", preview.join(", "))
             };
         }
         let opted_in = config.enabled_routes.iter().any(|en| en == &r.id);

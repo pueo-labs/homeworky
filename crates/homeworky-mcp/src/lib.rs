@@ -26,11 +26,18 @@ use homeworky::code_verify::{CodeLanguage, extract_fenced_code_blocks, scan_code
 use homeworky::coherence::{audit_document_coherence, read_coherence_summary};
 use homeworky::courses::{attach_course_to_job, read_course_bind_summary};
 use homeworky::data_checks::{analyze_table_full, parse_delimited_table, parse_markdown_table};
-use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use homeworky::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress,
+};
 use homeworky::fun::{FunTone, StudyBuddy};
+use homeworky::harness::{MAX_HARNESS_TURNS_CEILING, read_harness_session};
 use homeworky::http::LoopbackEndpoint;
 use homeworky::intake::{IntakeRequest, IntakeSource, answer_question, run_intake};
-use homeworky::passages::{read_citation_support_summary, verify_draft_citation_support};
+use homeworky::passages::{
+    ClaimSupportStatus, read_citation_support_summary, read_claim_check_sheet,
+    verify_draft_citation_support,
+};
 use homeworky::paths::{DataDir, MAX_TEXT_FILE_BYTES, read_bounded_text_file, validate_id};
 use homeworky::planner::{PlanInput, compute_plan, read_workspace_ledger};
 use homeworky::profile::{CivilDate, EducationLevel, ProfileBind, ProfileStore};
@@ -206,6 +213,15 @@ pub struct StatusOutput {
     pub adaptive_decisions_count: usize,
     /// ALCE citation-support audit summary when `notes/citation-support.json` exists.
     pub citation_support: Option<CitationSupportStatus>,
+    /// Total rows in the persisted Claim Check Sheet (`notes/citation-support.json`).
+    #[serde(default)]
+    pub claim_check_sheet_count: usize,
+    /// Unsupported or unknown-source claims in the Claim Check Sheet.
+    #[serde(default)]
+    pub unsupported_claims_count: usize,
+    /// Number of Pi-style A+ harness turns recorded in `harness-session.jsonl` (`0` if unused).
+    #[serde(default)]
+    pub harness_turns: usize,
     /// Global coherence audit summary when `notes/coherence-report.json` exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coherence_summary: Option<String>,
@@ -272,6 +288,10 @@ pub struct ResumeParams {
     pub max_loops: Option<u64>,
     /// Optional fun tone dial (`plain`, `chill`, `hype`, `unhinged`).
     pub tone: Option<String>,
+    /// Optional execution mode (`auto`, `agent`, or `classic`; defaults to `auto`).
+    pub mode: Option<String>,
+    /// Optional Pi-style A+ harness turn budget (`1..=24`, used when `mode == "agent"`).
+    pub max_turns: Option<usize>,
 }
 
 /// Structured output for `resume` (`outputSchema`).
@@ -742,6 +762,22 @@ impl HomeworkyMcpServer {
                     summary,
                 }
             });
+            let claim_sheet = read_claim_check_sheet(&layout);
+            let claim_check_sheet_count = claim_sheet.len();
+            let unsupported_claims_count = claim_sheet
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.status,
+                        ClaimSupportStatus::UnsupportedClaim | ClaimSupportStatus::UnknownSourceId
+                    )
+                })
+                .count();
+            let harness_turns = read_harness_session(&layout)
+                .iter()
+                .map(|e| e.turn)
+                .max()
+                .unwrap_or(0);
             let coherence_summary = read_coherence_summary(&layout);
             let conflict_resolution_summary = read_conflict_resolution_summary(&layout);
             let has_citation_exports = layout.output_dir().join("references.bib").is_file()
@@ -780,6 +816,9 @@ impl HomeworkyMcpServer {
                 stage_digests_present,
                 adaptive_decisions_count,
                 citation_support,
+                claim_check_sheet_count,
+                unsupported_claims_count,
+                harness_turns,
                 coherence_summary,
                 conflict_resolution_summary,
                 has_citation_exports,
@@ -847,6 +886,15 @@ impl HomeworkyMcpServer {
             Some(raw) => FunTone::parse(raw).map_err(|e| McpError::invalid_params(e, None))?,
             None => FunTone::Chill,
         };
+        let execution_mode = match params.mode.as_deref() {
+            Some(raw) => {
+                ExecutionMode::parse(raw).map_err(|e| McpError::invalid_params(e, None))?
+            }
+            None => ExecutionMode::Auto,
+        };
+        let max_turns = params
+            .max_turns
+            .map(|t| t.clamp(1, MAX_HARNESS_TURNS_CEILING));
         let versions = params.versions.unwrap_or(1).clamp(1, MAX_MCP_VERSIONS);
         let max_loops = params.max_loops.unwrap_or(1).min(MAX_MCP_LOOPS);
         let judge_model = params.judge_model.unwrap_or_else(|| params.model.clone());
@@ -873,7 +921,12 @@ impl HomeworkyMcpServer {
                 },
                 resume: true,
             };
-            run_full_pipeline(&data_dir, &layout, &opts)
+            let policy_cfg = PipelinePolicyConfig {
+                mode: execution_mode,
+                max_turns,
+                ..PipelinePolicyConfig::default()
+            };
+            run_pipeline_with_policy_and_progress(&data_dir, &layout, &opts, &policy_cfg, |_| {})
                 .map_err(|e| McpError::internal_error(e.to_string(), None))
         })
         .await

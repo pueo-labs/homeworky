@@ -1446,6 +1446,8 @@ pub struct CitationSupportReport {
     pub syntactically_cited_claims: usize,
     /// Cited sentences whose cited source passage actually supports the claim.
     pub supported_claims: usize,
+    /// Audit records for supported claims preserving `matched_locator` (Issue #36).
+    pub supported_claim_audits: Vec<ClaimAudit>,
     /// Cited sentences where the source ID is valid but attached to an unsupported/wrong claim.
     pub unsupported_claims: Vec<ClaimAudit>,
     /// Sentences citing unknown `[S<n>]` IDs absent from `sources.jsonl`.
@@ -1721,6 +1723,7 @@ pub fn verify_draft_citation_support(
         total_claims: state.total,
         syntactically_cited_claims: state.syntactically_cited,
         supported_claims: state.supported,
+        supported_claim_audits: state.supported_audits,
         unsupported_claims: state.unsupported,
         unknown_citation_claims: state.unknown_citation,
         model_note_only_claims: state.model_note_only,
@@ -1743,6 +1746,7 @@ struct SupportAuditState {
     atomic_verifiable: usize,
     atomic_cited: usize,
     atomic_supported: usize,
+    supported_audits: Vec<ClaimAudit>,
     unsupported: Vec<ClaimAudit>,
     unknown_citation: Vec<ClaimAudit>,
     model_note_only: Vec<ClaimAudit>,
@@ -1810,6 +1814,7 @@ fn audit_sentence_claims(
     }
 
     let mut first_failure: Option<String> = None;
+    let mut first_matched: Option<(String, String)> = None;
     for atom in &atoms {
         state.atomic_cited += 1;
         state.atomic_verifiable += 1;
@@ -1817,8 +1822,11 @@ fn audit_sentence_claims(
         let atom_cited = if own.is_empty() { &cited_ids } else { &own };
         let stripped = strip_citation_tags(atom);
         match evaluate_claim_against_sources(&stripped, atom_cited, source_map) {
-            Ok((matched_id, _)) => {
+            Ok((matched_id, locator)) => {
                 state.atomic_supported += 1;
+                if first_matched.is_none() {
+                    first_matched = Some((matched_id.clone(), locator));
+                }
                 let kind = source_map[matched_id.as_str()].0.kind;
                 if kind.is_independent_evidence() {
                     state.independent_set.insert(matched_id.clone());
@@ -1837,12 +1845,252 @@ fn audit_sentence_claims(
             sentence,
             cited_ids,
             status: ClaimSupportStatus::UnsupportedClaim,
-            matched_locator: None,
+            matched_locator: first_matched.map(|(sid, loc)| format!("[{sid}] {loc}")),
             detail: reason,
         });
     } else {
         state.supported += 1;
+        let detail = match &first_matched {
+            Some((sid, loc)) => format!("Matched passage in [{sid}] at {loc}."),
+            None => "Supported by cited source passage.".into(),
+        };
+        state.supported_audits.push(ClaimAudit {
+            sentence,
+            cited_ids,
+            status: ClaimSupportStatus::Supported,
+            matched_locator: first_matched.map(|(sid, loc)| format!("[{sid}] {loc}")),
+            detail,
+        });
     }
+}
+
+/// One deduplicated row in the human-facing Claim Check Sheet (Issue #36).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimCheckRow {
+    /// Claim-support verdict (`supported`, `unsupported_claim`, `unknown_source_id`, etc.).
+    pub status: ClaimSupportStatus,
+    /// Distinct claim sentence from the draft.
+    pub sentence: String,
+    /// Cited `[S<n>]` IDs in the sentence.
+    pub cited_ids: Vec<String>,
+    /// Human-readable source title when resolved.
+    pub source_title: Option<String>,
+    /// Exact passage locator (`[S1] section:0#p1@bytes:0..240`), if matched.
+    pub matched_locator: Option<String>,
+    /// Bounded, CJK-safe excerpt of the matched passage (`<= 280` chars), if matched.
+    pub matched_excerpt: Option<String>,
+    /// Short audit rationale or failure explanation.
+    pub detail: String,
+    /// Whether the claim contains numeric values (used for verification priority sorting).
+    pub has_number: bool,
+}
+
+impl ClaimCheckRow {
+    /// Serializes to JSON for `notes/citation-support.json` and cross-surface consumers.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("status".into(), JsonValue::string(self.status.as_str())),
+            ("sentence".into(), JsonValue::string(&self.sentence)),
+            (
+                "cited_ids".into(),
+                JsonValue::Array(self.cited_ids.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "source_title".into(),
+                self.source_title
+                    .as_deref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "matched_locator".into(),
+                self.matched_locator
+                    .as_deref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
+            (
+                "matched_excerpt".into(),
+                self.matched_excerpt
+                    .as_deref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
+            ("detail".into(), JsonValue::string(&self.detail)),
+            ("has_number".into(), JsonValue::Bool(self.has_number)),
+        ])
+    }
+
+    /// Parses one [`ClaimCheckRow`] from JSON.
+    #[must_use]
+    pub fn from_json(val: &JsonValue) -> Option<Self> {
+        let status = match val.get_str("status")? {
+            "supported" => ClaimSupportStatus::Supported,
+            "unsupported_claim" => ClaimSupportStatus::UnsupportedClaim,
+            "unknown_source_id" => ClaimSupportStatus::UnknownSourceId,
+            "model_note_only" => ClaimSupportStatus::ModelNoteOnly,
+            "uncited_factual_claim" => ClaimSupportStatus::UncitedFactualClaim,
+            _ => return None,
+        };
+        let sentence = val.get_str("sentence")?.to_owned();
+        let cited_ids = val
+            .get("cited_ids")
+            .and_then(JsonValue::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
+        Some(Self {
+            status,
+            sentence,
+            cited_ids,
+            source_title: val.get_str("source_title").map(str::to_owned),
+            matched_locator: val.get_str("matched_locator").map(str::to_owned),
+            matched_excerpt: val.get_str("matched_excerpt").map(str::to_owned),
+            detail: val.get_str("detail").unwrap_or("").to_owned(),
+            has_number: val.get_bool("has_number").unwrap_or(false),
+        })
+    }
+}
+
+/// Truncates `text` cleanly on Unicode character boundaries (safe for Latin, Japanese, Korean,
+/// and other scripts without spaces) while collapsing internal newlines/tabs.
+#[must_use]
+pub fn bounded_unicode_excerpt(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = normalized.chars().count();
+    if count <= max_chars {
+        normalized
+    } else {
+        let head: String = normalized
+            .chars()
+            .take(max_chars.saturating_sub(3))
+            .collect();
+        format!("{head}...")
+    }
+}
+
+fn resolve_locator_passage(
+    locator_tagged: &str,
+    source_map: &HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)>,
+) -> (Option<String>, Option<String>) {
+    let trimmed = locator_tagged.trim();
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return (None, None);
+    };
+    let Some((sid, loc)) = rest.split_once(']') else {
+        return (None, None);
+    };
+    let loc = loc.trim();
+    let Some((rec, passages)) = source_map.get(sid) else {
+        return (None, None);
+    };
+    let title = Some(rec.title.clone());
+    let excerpt = passages
+        .iter()
+        .find(|p| p.locator() == loc)
+        .map(|p| bounded_unicode_excerpt(&p.text, 280))
+        .or_else(|| Some(bounded_unicode_excerpt(&rec.excerpt, 280)));
+    (title, excerpt)
+}
+
+fn claim_sort_priority(row: &ClaimCheckRow) -> u8 {
+    match row.status {
+        ClaimSupportStatus::UnsupportedClaim | ClaimSupportStatus::UnknownSourceId => 0,
+        ClaimSupportStatus::UncitedFactualClaim => 1,
+        ClaimSupportStatus::ModelNoteOnly => 2,
+        ClaimSupportStatus::Supported if row.has_number => 3,
+        ClaimSupportStatus::Supported => 4,
+    }
+}
+
+/// Builds a deduplicated, verification-ordered Claim Check Sheet placing each distinct claim
+/// sentence beside its matched source title, locator, and bounded excerpt (Issue #36).
+#[must_use]
+pub fn build_claim_check_sheet(
+    work_dir: &Path,
+    audit: &CitationSupportReport,
+    sources: &[SourceRecord],
+) -> Vec<ClaimCheckRow> {
+    let source_map: HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)> = sources
+        .iter()
+        .map(|rec| {
+            let full = load_source_full_text(work_dir, rec);
+            let chunks = split_document_passages(&full, DEFAULT_PASSAGE_CHARS);
+            (rec.id.as_str(), (rec, chunks))
+        })
+        .collect();
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut rows = Vec::new();
+    let mut push_audit = |item: &ClaimAudit| {
+        let key = item
+            .sentence
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        if !seen.insert(key) {
+            return;
+        }
+        let (source_title, matched_excerpt) = if let Some(loc) = &item.matched_locator {
+            resolve_locator_passage(loc, &source_map)
+        } else {
+            let title = item
+                .cited_ids
+                .first()
+                .and_then(|id| source_map.get(id.as_str()))
+                .map(|(rec, _)| rec.title.clone());
+            (title, None)
+        };
+        let has_number = item.sentence.chars().any(|c| c.is_ascii_digit());
+        rows.push(ClaimCheckRow {
+            status: item.status,
+            sentence: item.sentence.clone(),
+            cited_ids: item.cited_ids.clone(),
+            source_title,
+            matched_locator: item.matched_locator.clone(),
+            matched_excerpt,
+            detail: item.detail.clone(),
+            has_number,
+        });
+    };
+
+    // Priority insertion so any sentence present in both unsupported & model_note_only keeps its
+    // highest-severity verdict cleanly without duplicate rows.
+    for item in &audit.unsupported_claims {
+        push_audit(item);
+    }
+    for item in &audit.unknown_citation_claims {
+        push_audit(item);
+    }
+    for item in &audit.uncited_claims {
+        push_audit(item);
+    }
+    for item in &audit.model_note_only_claims {
+        push_audit(item);
+    }
+    for item in &audit.supported_claim_audits {
+        push_audit(item);
+    }
+
+    rows.sort_by_key(claim_sort_priority);
+    rows
+}
+
+/// Reads the persisted Claim Check Sheet rows from `work/<job-id>/notes/citation-support.json`.
+#[must_use]
+pub fn read_claim_check_sheet(layout: &crate::paths::JobLayout) -> Vec<ClaimCheckRow> {
+    let path = layout.notes_dir().join("citation-support.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = crate::json::parse(&raw) else {
+        return Vec::new();
+    };
+    val.get("claim_check_sheet")
+        .and_then(JsonValue::as_array)
+        .map_or_default(|arr| arr.iter().filter_map(ClaimCheckRow::from_json).collect())
 }
 
 fn evaluate_claim_against_sources(
@@ -2312,8 +2560,25 @@ fn find_directional_contradiction(
 
 fn split_draft_sentences(draft: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut in_fence: Option<char> = None;
     for line in draft.lines() {
         let trimmed = line.trim();
+        if let Some(ch) = in_fence {
+            if (ch == '`' && trimmed.starts_with("```"))
+                || (ch == '~' && trimmed.starts_with("~~~"))
+            {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            in_fence = Some('`');
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+            continue;
+        }
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with("---")
@@ -2345,8 +2610,10 @@ fn split_sentences_clean(text: &str) -> Vec<String> {
     let mut i = 0usize;
     while i < bytes.len() {
         if matches!(bytes[i], b'.' | b'!' | b'?') && bytes.get(i + 1) == Some(&b' ') {
+            // Do not split mid-ellipsis (`1 + 2 + ... + n`).
+            let is_ellipsis = bytes[i] == b'.' && i > 0 && bytes[i - 1] == b'.';
             let candidate = text[start..=i].trim();
-            if !candidate.is_empty() && !ends_with_common_abbrev(candidate) {
+            if !is_ellipsis && !candidate.is_empty() && !ends_with_common_abbrev(candidate) {
                 out.push(candidate.to_owned());
                 start = i + 2;
                 i += 2;

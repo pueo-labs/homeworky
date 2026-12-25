@@ -214,6 +214,32 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 73: Security whitespace hardening, conflict reconciliation scoping, and 4-surface MCP parity (complete)
 - Hardened `scan_code_safety` (`src/code_verify.rs`) with operator-whitespace normalization and standalone `unsafe` keyword matching, narrowed `classify_conflict_item` (`src/synthesis.rs`) to same-paragraph or adjacent-paragraph cross-citations to prevent false `Reconciled` ratings from unrelated paragraphs, and added `coherence_summary`/`conflict_resolution_summary`/`has_citation_exports`/`code_safety_findings` parity to `crates/homeworky-mcp` (`tests/wave73_security_synthesis_mcp_polish.rs`), preparing `0.8.1`.
 
+### Wave 74: Pricing refresh, live metered spend caps, dynamic token budgets, plan probing, and version batching (complete, closes Issues #32, #33, #39, #41, #42)
+- Updated conservative provider pricing tables and dated step rules in `crates/homeworky-routes` (Issue #32), recorded exact `observed_cost_cents` into `ledger.jsonl` across every stage and enforced cross-run/cross-retune weekly caps via `resolve_full_route_adapter_for_job` (Issue #33).
+- Replaced the hidden `.max(2400)` ceiling with dynamic `whole_draft_max_tokens`, truncation/structural-regression rejection, and `notes/stage-warnings.jsonl` surfaced in `handoff.md` (Issue #39).
+- Wired `homeworky plan` and `ensure_plan_written` to probe custom `--local-url`, honor `--model`/`--judge-model`/`--versions`/`--max-loops`, and skip embedding models (Issue #41); batched all Stage 4 writer calls before judge calls with distinct version angles and `--version-models` (Issue #42; `tests/wave74_money_truncation_plan_versions.rs`).
+
+### Wave 75: Local context window probing, timing ledger, measured stage policy, and adaptive fast path (complete, closes Issues #37, #38, #40)
+- Added native Ollama `/api/chat` (`--num-ctx`, `--think auto|on|off`), `/api/ps` and `llama.cpp` `/props` context-window probing, and CJK-aware context fit warnings (Issue #37).
+- Recorded `elapsed_ms` and `finish_reason` in `ledger.jsonl`, wrote `stage_timings` into `receipt.json`, added Rogan-Gladen judge calibration (`JudgeCalibration::calibrate`), and added `homeworky eval --ablate ... --write-policy` (`StagePolicy`, Issue #38).
+- Wired `choose_next_adaptive_action` into `run_pipeline_with_policy_and_progress` (`--mode auto`, `--full-pipeline`) so short direct tasks complete in 2-3 calls with zero-call resume markers (Issue #40; `tests/wave75_context_timing_adaptive_policy.rs`).
+
+### Wave 76: Section-scoped `EditSet` editing and Claim Check Sheet in `handoff.md` (complete, closes Issues #35, #36)
+- Added zero-dependency `src/edits.rs` (`IndexedDocument` preserving headings and backtick/tilde code fences, `EditSet::json_schema_for_doc` constraining `"id"` with an exact `P1..Pn` enum, exact-ID apply, dynamic long-form outline cap up to 12 sections, and guarded whole-draft fallback) and wired it into Stages 5 and 8 for drafts `> 1,200` words (Issue #35).
+- Preserved matched passage locators in ALCE verification and rendered a deduplicated, severity-sorted `## Claims to check` table in `handoff.md` labeled as lexical matching (Issue #36; `tests/wave76_edits_and_claim_sheet.rs`).
+
+### Wave 77: Native zero-dependency Rust Pi-style A+ Student agent harness (complete)
+- Added multi-turn tool calling on `RouteAdapter::call_chat` (`src/routes.rs`) and built `src/harness.rs` (`--mode agent`, `--max-turns`): 6 strictly workspace-scoped tools (`read_brief`, `read_source`, `write_section`, `edit_paragraph`, `run_checks`, `finish_draft`), parent-linked JSONL session tree (`work/<job-id>/harness-session.jsonl`), served-context-window compaction, deterministic `finish_draft` verification gate, dynamic tool phase progression, and guaranteed direct synthesis fallback (`tests/wave77_pi_rust_agent_harness.rs`).
+
+### Wave 78: Multi-round `$0` local Ollama validation and refinements (complete)
+- Executed 3 iterative validation and refinement rounds on local CPU Ollama (`everyday:latest`, 4.2B Q4_K_M, `$0.00`) across English short-direct (`live-ice`), Grade 10 Chemistry Lab + class library (`live-lab`), Kindergarten Fill worksheet (`live-kindy`), French Lycee Terminale Maths/NSI (`live-fr`), and live 5-paragraph `EditSet` JSON schema checks, fixing city shoehorning, prompt-H1 word overruns, double `## ##` headings, `[Reference: [S1]]` noise, and unconstrained `EditSet` IDs ([docs/eval/wave78-agent-harness-local-eval.md](docs/eval/wave78-agent-harness-local-eval.md)).
+
+### Waves 79-82: Bug hunt, security hardening, 4-surface UI/UX refinements, and `v0.9.0` release (complete)
+- Wave 79 bug hunt: skipped backtick/tilde fenced code blocks during ALCE prose claim extraction, preserved math ellipses (`1 + 2 + ... + n`), added balanced JSON extraction in `EditSet::parse_from_json`, blocked empty `finish_draft` loops, and normalized malformed tool arguments (`tests/wave79_bug_hunt_regressions.rs`).
+- Wave 80 security hardening: added `MAX_TOOL_CALLS_PER_TURN = 8`, branch sanitization, symlink rejection, secret scrubbing in `harness-session.jsonl`, `num_ctx` clamping, invalid model-ID rejection, and HTML/pipe/backtick escaping in Claim Check Sheet cells (`tests/wave80_security_hardening.rs`).
+- Wave 81 UI/UX parity: added Desktop GUI execution mode picker (`Auto`, `A+ Agent`, `Classic`), embedding-model filtering + served context hint, `homeworky workflow <job-id> --session`, and Claim Check Sheet / A+ Harness / Stage Timing reporting across CLI, Desktop GUI, Native TUI, and MCP (`resume` `mode`/`max_turns`).
+- Wave 82 docs, skills, and `0.9.0` release preparation across all manifests and installers.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

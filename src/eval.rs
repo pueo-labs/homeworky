@@ -16,7 +16,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use crate::deliver::{
+    PipelinePolicyConfig, PipelineRunOptions, StagePolicy, VoiceOptions, run_full_pipeline,
+    run_pipeline_with_policy_and_progress,
+};
 use crate::fun::FunTone;
 use crate::helpers::count_words;
 use crate::intake::{IntakeRequest, IntakeSource, run_intake};
@@ -842,6 +845,202 @@ pub fn combine_ab_ba(ab: &str, ba: &str) -> BlindVerdict {
         ("A", "B") => BlindVerdict::BaselineWin,
         _ => BlindVerdict::TieOrPositionDisagreement,
     }
+}
+
+/// Result of ablating one pipeline stage (`research`, `refine`, `loop`, or `polish`) against
+/// the full pipeline using position-debiased blind AB/BA judging (Issue #38).
+#[derive(Clone, Debug)]
+pub struct StageAblationReport {
+    /// Stage ablated (`"research"`, `"refine"`, `"loop"`, `"polish"`).
+    pub ablated_stage: String,
+    /// Writer model evaluated.
+    pub writer_model: String,
+    /// Judge model evaluated.
+    pub judge_model: String,
+    /// Fixtures where the full pipeline (with the stage) beat the ablated variant.
+    pub full_wins: usize,
+    /// Fixtures where the ablated variant (without the stage) beat the full pipeline.
+    pub ablated_wins: usize,
+    /// Fixtures with a tie or position disagreement.
+    pub ties: usize,
+    /// Exact two-sided binomial sign-test `p`-value across decisive pairs.
+    pub sign_test_p_value: f64,
+    /// Wilson 95% CI for `full_wins / (full_wins + ablated_wins)`.
+    pub full_win_rate_ci95: (f64, f64),
+    /// Recommended policy derived from this ablation (drops the stage only when it fails to
+    /// show a positive edge).
+    pub recommended_policy: StagePolicy,
+}
+
+impl StageAblationReport {
+    /// Serializes the ablation report to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("schema_version".into(), JsonValue::u64(1)),
+            (
+                "ablated_stage".into(),
+                JsonValue::string(&self.ablated_stage),
+            ),
+            ("writer_model".into(), JsonValue::string(&self.writer_model)),
+            ("judge_model".into(), JsonValue::string(&self.judge_model)),
+            ("full_wins".into(), JsonValue::u64(self.full_wins as u64)),
+            (
+                "ablated_wins".into(),
+                JsonValue::u64(self.ablated_wins as u64),
+            ),
+            ("ties".into(), JsonValue::u64(self.ties as u64)),
+            (
+                "sign_test_p_value".into(),
+                JsonValue::f64(self.sign_test_p_value),
+            ),
+            (
+                "full_win_rate_ci95".into(),
+                JsonValue::Array(vec![
+                    JsonValue::f64(self.full_win_rate_ci95.0),
+                    JsonValue::f64(self.full_win_rate_ci95.1),
+                ]),
+            ),
+            (
+                "recommended_policy".into(),
+                self.recommended_policy.to_json(),
+            ),
+        ])
+    }
+}
+
+/// Runs a blind AB/BA stage ablation comparing the full pipeline against the same pipeline
+/// with `ablated_stage` (`"research"`, `"refine"`, `"loop"`, or `"polish"`) disabled (Issue #38).
+///
+/// # Errors
+///
+/// Returns [`EvalError`] on invalid stage names or route/IO failure.
+#[allow(clippy::too_many_lines)]
+pub fn run_eval_ablation(
+    work_root: &Path,
+    fixtures: &[EvalFixture],
+    writer: (&dyn RouteAdapter, &str),
+    judge: (&dyn RouteAdapter, &str),
+    ablated_stage: &str,
+) -> Result<StageAblationReport, EvalError> {
+    let stage = ablated_stage.trim().to_ascii_lowercase();
+    if !matches!(stage.as_str(), "research" | "refine" | "loop" | "polish") {
+        return Err(EvalError(format!(
+            "unsupported --ablate stage '{ablated_stage}' (expected research, refine, loop, or polish)"
+        )));
+    }
+    let data = DataDir::new(work_root);
+    data.ensure_base_dirs()
+        .map_err(|e| EvalError(e.to_string()))?;
+    let store = ProfileStore::new(&data);
+
+    let full_policy = StagePolicy::all_enabled(writer.1, judge.1);
+    let mut ablated_policy = full_policy.clone();
+    match stage.as_str() {
+        "research" => ablated_policy.run_research = false,
+        "refine" => ablated_policy.run_refine = false,
+        "loop" => ablated_policy.run_loop = false,
+        "polish" => ablated_policy.run_polish = false,
+        _ => {}
+    }
+
+    let mut pairs: Vec<(&EvalFixture, String, String)> = Vec::with_capacity(fixtures.len());
+    for fix in fixtures {
+        let profile = Profile {
+            id: format!("abl-{}", fix.id),
+            name: "Eval Student".into(),
+            level: fix.level.clone(),
+            language: fix.language.to_owned(),
+            locale: fix.locale.to_owned(),
+            culture: fix.culture.to_owned(),
+            course: None,
+            ..Profile::default()
+        };
+        store.save(&profile).map_err(|e| EvalError(e.to_string()))?;
+
+        let run_variant = |suffix: &str, policy: &StagePolicy| -> Result<String, EvalError> {
+            let intake = run_intake(
+                &data,
+                &profile,
+                &IntakeRequest {
+                    job_id: format!("{}-{suffix}", fix.id),
+                    sources: vec![IntakeSource::PastedText {
+                        label: "prompt.txt".into(),
+                        content: fix.prompt.to_owned(),
+                    }],
+                    explicit_date: Some("2026-12-07".into()),
+                    level_override: None,
+                    today: CivilDate {
+                        year: 2026,
+                        month: 12,
+                        day: 7,
+                    },
+                },
+            )
+            .map_err(|e| EvalError(e.to_string()))?;
+            let res = run_pipeline_with_policy_and_progress(
+                &data,
+                &intake.layout,
+                &PipelineRunOptions {
+                    writer: (writer.0, writer.1.to_owned()),
+                    judge: (writer.0, writer.1.to_owned()),
+                    versions: 1,
+                    max_loops: 1,
+                    voice: VoiceOptions::default(),
+                    resume: false,
+                },
+                &PipelinePolicyConfig {
+                    mode: crate::deliver::ExecutionMode::Classic,
+                    force_full_pipeline: false,
+                    stage_policy: Some(policy.clone()),
+                    version_models: Vec::new(),
+                    max_turns: None,
+                },
+                |_| {},
+            )
+            .map_err(|e| EvalError(e.to_string()))?;
+            fs::read_to_string(&res.delivery.deliverable_path).map_err(|e| EvalError(e.to_string()))
+        };
+
+        let ablated_text = run_variant("abl", &ablated_policy)?;
+        let full_text = run_variant("full", &full_policy)?;
+        pairs.push((fix, ablated_text, full_text));
+    }
+
+    let mut full_wins = 0usize;
+    let mut ablated_wins = 0usize;
+    let mut ties = 0usize;
+    for (fix, ablated_text, full_text) in pairs {
+        let (ab, _) = blind_judge_pair(judge, fix, &ablated_text, &full_text)?;
+        let (ba, _) = blind_judge_pair(judge, fix, &full_text, &ablated_text)?;
+        match combine_ab_ba(&ab, &ba) {
+            BlindVerdict::PipelineWin => full_wins += 1,
+            BlindVerdict::BaselineWin => ablated_wins += 1,
+            BlindVerdict::TieOrPositionDisagreement => ties += 1,
+        }
+    }
+
+    let decisive = full_wins + ablated_wins;
+    let sign_test_p_value = crate::stats::exact_binomial_two_sided_p(full_wins, decisive);
+    let full_win_rate_ci95 = crate::stats::wilson_ci_95(full_wins, decisive);
+    let keep_stage = full_wins > ablated_wins;
+    let recommended_policy = if keep_stage {
+        full_policy
+    } else {
+        ablated_policy
+    };
+
+    Ok(StageAblationReport {
+        ablated_stage: stage,
+        writer_model: writer.1.to_owned(),
+        judge_model: judge.1.to_owned(),
+        full_wins,
+        ablated_wins,
+        ties,
+        sign_test_p_value,
+        full_win_rate_ci95,
+        recommended_policy,
+    })
 }
 
 /// Error returned by the Wave 8 evaluation harness.

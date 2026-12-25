@@ -654,6 +654,10 @@ pub fn choose_next_adaptive_action(state: &AdaptiveState<'_>) -> (AdaptiveAction
 #[must_use]
 pub fn is_short_direct_task(reqs: &Requirements) -> bool {
     let max_words = reqs.format_rules.word_count_max.unwrap_or(0);
+    let min_words = reqs.format_rules.word_count_min.unwrap_or(0);
+    if max_words > 180 || min_words > 180 {
+        return false;
+    }
     let few_tasks = reqs.tasks.len() <= 2;
     let no_req_headings = reqs.format_rules.required_headings.is_empty();
     let short_budget = max_words > 0 && max_words <= 180;
@@ -850,13 +854,16 @@ fn execute_single_adaptive_part(
     };
     let outcome = match adapter.call(&req) {
         Ok(reply) => {
+            let pt = reply.prompt_tokens.unwrap_or(0);
+            let ct = reply.completion_tokens.unwrap_or(0);
             log_adaptive_ledger(
                 layout,
                 adapter.id(),
                 &reply.host,
                 &reply.model,
-                reply.prompt_tokens.unwrap_or(0),
-                reply.completion_tokens.unwrap_or(0),
+                pt,
+                ct,
+                adapter.observed_call_cost_cents(pt, ct),
                 CallOutcome::Ok,
             );
             if looks_like_unstructured_decline(&reply.text) {
@@ -893,7 +900,16 @@ fn execute_single_adaptive_part(
             reason,
         }) => {
             metrics.false_refusals_on_benign += 1;
-            log_adaptive_ledger(layout, adapter.id(), &host, &m, 0, 0, CallOutcome::Refusal);
+            log_adaptive_ledger(
+                layout,
+                adapter.id(),
+                &host,
+                &m,
+                0,
+                0,
+                0,
+                CallOutcome::Refusal,
+            );
             PartOutcome {
                 part_id: part.id.clone(),
                 verified_answer: None,
@@ -918,6 +934,7 @@ fn execute_single_adaptive_part(
     (outcome, true)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn log_adaptive_ledger(
     layout: &JobLayout,
     route_id: &str,
@@ -925,6 +942,7 @@ fn log_adaptive_ledger(
     model: &str,
     prompt_tokens: u64,
     completion_tokens: u64,
+    observed_cost_cents: u64,
     outcome: CallOutcome,
 ) {
     let _ = append_ledger_entry(
@@ -938,7 +956,7 @@ fn log_adaptive_ledger(
             model: model.to_owned(),
             prompt_tokens,
             completion_tokens,
-            observed_cost_cents: 0,
+            observed_cost_cents,
             outcome,
         },
     );
@@ -1163,6 +1181,18 @@ fn revise_one_section(
         json_schema: None,
     };
     let reply = ctx.adapter.call(&req).map_err(DraftError::Route)?;
+    let pt = reply.prompt_tokens.unwrap_or(0);
+    let ct = reply.completion_tokens.unwrap_or(0);
+    log_adaptive_ledger(
+        ctx.layout,
+        ctx.adapter.id(),
+        &reply.host,
+        &reply.model,
+        pt,
+        ct,
+        ctx.adapter.observed_call_cost_cents(pt, ct),
+        CallOutcome::Ok,
+    );
     let cleaned = if ctx.valid_ids.is_empty() {
         reply.text.trim().to_owned()
     } else {

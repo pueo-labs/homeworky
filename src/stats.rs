@@ -795,3 +795,124 @@ pub fn expected_calibration_error(probs: &[f64], outcomes: &[bool], num_bins: us
     }
     ece
 }
+
+/// Bias-corrected LLM-as-a-Judge win-rate calibration from human-labeled pairs
+/// (Rogan-Gladen / Lee et al. ICML 2026 estimator, Issue #38).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JudgeCalibration {
+    /// Number of human-labeled calibration pairs `(human_prefers_pipeline, judge_prefers_pipeline)`.
+    pub labeled_pairs: usize,
+    /// Judge true-positive rate `P(judge = win | human = win)`.
+    pub sensitivity: f64,
+    /// Judge true-negative rate `P(judge = loss | human = loss)`.
+    pub specificity: f64,
+    /// Raw (uncalibrated) judge win rate on the evaluation set.
+    pub raw_win_rate: f64,
+    /// Rogan-Gladen bias-corrected win rate clamped to `[0.0, 1.0]`.
+    pub corrected_win_rate: f64,
+    /// Approximate 95% confidence interval for the bias-corrected win rate.
+    pub corrected_ci95: (f64, f64),
+}
+
+impl JudgeCalibration {
+    /// Calibrates a raw judge win rate (`eval_wins / eval_total`) using human-labeled
+    /// `(human_win, judge_win)` calibration pairs.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn calibrate(
+        calibration_pairs: &[(bool, bool)],
+        eval_wins: usize,
+        eval_total: usize,
+    ) -> Self {
+        let mut tp = 0usize;
+        let mut fn_ = 0usize;
+        let mut tn = 0usize;
+        let mut fp = 0usize;
+        for &(human_win, judge_win) in calibration_pairs {
+            match (human_win, judge_win) {
+                (true, true) => tp += 1,
+                (true, false) => fn_ += 1,
+                (false, false) => tn += 1,
+                (false, true) => fp += 1,
+            }
+        }
+        let pos = tp + fn_;
+        let neg = tn + fp;
+        let sensitivity = if pos == 0 {
+            1.0
+        } else {
+            tp as f64 / pos as f64
+        };
+        let specificity = if neg == 0 {
+            1.0
+        } else {
+            tn as f64 / neg as f64
+        };
+        let raw_win_rate = if eval_total == 0 {
+            0.0
+        } else {
+            eval_wins.min(eval_total) as f64 / eval_total as f64
+        };
+        let denom = sensitivity + specificity - 1.0;
+        let (corrected_win_rate, corrected_ci95) = if denom.abs() < 0.05 || eval_total == 0 {
+            (raw_win_rate, wilson_ci_95(eval_wins, eval_total))
+        } else {
+            let theta = ((raw_win_rate + specificity - 1.0) / denom).clamp(0.0, 1.0);
+            let var_p = (raw_win_rate * (1.0 - raw_win_rate)) / (eval_total as f64);
+            let var_sens = if pos > 0 {
+                (sensitivity * (1.0 - sensitivity)) / (pos as f64)
+            } else {
+                0.0
+            };
+            let var_spec = if neg > 0 {
+                (specificity * (1.0 - specificity)) / (neg as f64)
+            } else {
+                0.0
+            };
+            let total_var =
+                (var_p + theta * theta * var_sens + (1.0 - theta) * (1.0 - theta) * var_spec)
+                    / (denom * denom);
+            let half = 1.959_963_984_540_054 * total_var.max(0.0).sqrt();
+            (
+                theta,
+                (
+                    (theta - half).clamp(0.0, 1.0),
+                    (theta + half).clamp(0.0, 1.0),
+                ),
+            )
+        };
+        Self {
+            labeled_pairs: calibration_pairs.len(),
+            sensitivity,
+            specificity,
+            raw_win_rate,
+            corrected_win_rate,
+            corrected_ci95,
+        }
+    }
+
+    /// Serializes calibration results to JSON.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            (
+                "labeled_pairs".into(),
+                JsonValue::u64(self.labeled_pairs as u64),
+            ),
+            ("sensitivity".into(), JsonValue::f64(self.sensitivity)),
+            ("specificity".into(), JsonValue::f64(self.specificity)),
+            ("raw_win_rate".into(), JsonValue::f64(self.raw_win_rate)),
+            (
+                "corrected_win_rate".into(),
+                JsonValue::f64(self.corrected_win_rate),
+            ),
+            (
+                "corrected_ci95".into(),
+                JsonValue::Array(vec![
+                    JsonValue::f64(self.corrected_ci95.0),
+                    JsonValue::f64(self.corrected_ci95.1),
+                ]),
+            ),
+        ])
+    }
+}

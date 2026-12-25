@@ -1091,7 +1091,7 @@ impl ProfileBind {
             shared_items.push((
                 "location_context".into(),
                 format!(
-                    "{} (use for natural regional spelling, units, dates, and relatable examples when appropriate; do not force mentions)",
+                    "{} (use ONLY for natural regional spelling, measurement units, and date conventions; do NOT mention the city, state, or country name in the draft unless the assignment explicitly asks for a local or regional example)",
                     sanitize_header_field(loc)
                 ),
             ));

@@ -575,6 +575,219 @@ pub struct ModelReply {
     pub finish_reason: Option<String>,
 }
 
+/// Role of one message in a multi-turn agent harness conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatRole {
+    /// System instruction message.
+    System,
+    /// User message.
+    User,
+    /// Assistant message (may contain text and/or tool calls).
+    Assistant,
+    /// Tool execution result message fed back into the agent loop.
+    Tool,
+}
+
+impl ChatRole {
+    /// Canonical lowercase role string for `OpenAI` and Ollama chat APIs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
+/// JSON-schema function tool definition passed to a tool-capable chat route.
+#[derive(Clone, Debug)]
+pub struct ToolDefinition {
+    /// Tool name (for example `"read_source"` or `"run_checks"`).
+    pub name: String,
+    /// Short description of when and how to call the tool.
+    pub description: String,
+    /// JSON Schema object describing the tool's parameters.
+    pub parameters: JsonValue,
+}
+
+impl ToolDefinition {
+    /// Serializes this tool definition in `OpenAI` / Ollama `tools` format.
+    #[must_use]
+    pub fn to_openai_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("type".into(), JsonValue::string("function")),
+            (
+                "function".into(),
+                JsonValue::Object(vec![
+                    ("name".into(), JsonValue::string(&self.name)),
+                    ("description".into(), JsonValue::string(&self.description)),
+                    ("parameters".into(), self.parameters.clone()),
+                ]),
+            ),
+        ])
+    }
+}
+
+/// One tool invocation requested by an assistant turn.
+#[derive(Clone, Debug)]
+pub struct ToolCall {
+    /// Call identifier echoed back on the matching `Tool` result message.
+    pub id: String,
+    /// Invoked tool name.
+    pub name: String,
+    /// Parsed JSON arguments object.
+    pub arguments: JsonValue,
+}
+
+/// One message in a multi-turn agent harness conversation.
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    /// Message role.
+    pub role: ChatRole,
+    /// Plain text content (may be empty when `tool_calls` is non-empty).
+    pub content: String,
+    /// Tool calls issued by an assistant turn.
+    pub tool_calls: Vec<ToolCall>,
+    /// Matching `ToolCall::id` when `role == ChatRole::Tool`.
+    pub tool_call_id: Option<String>,
+    /// Optional tool name when `role == ChatRole::Tool`.
+    pub name: Option<String>,
+}
+
+impl ChatMessage {
+    /// Builds a simple text message with no tool calls.
+    #[must_use]
+    pub fn text(role: ChatRole, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    /// Builds a `Tool` result message replying to a specific [`ToolCall`].
+    #[must_use]
+    pub fn tool_result(
+        call_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call_id.into()),
+            name: Some(tool_name.into()),
+        }
+    }
+
+    /// Serializes to `OpenAI` `/v1/chat/completions` message JSON.
+    #[must_use]
+    pub fn to_openai_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("role".into(), JsonValue::string(self.role.as_str())),
+            ("content".into(), JsonValue::string(&self.content)),
+        ];
+        if let Some(ref cid) = self.tool_call_id {
+            fields.push(("tool_call_id".into(), JsonValue::string(cid)));
+        }
+        if let Some(ref name) = self.name {
+            fields.push(("name".into(), JsonValue::string(name)));
+        }
+        if !self.tool_calls.is_empty() {
+            let calls = self
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    JsonValue::Object(vec![
+                        ("id".into(), JsonValue::string(&tc.id)),
+                        ("type".into(), JsonValue::string("function")),
+                        (
+                            "function".into(),
+                            JsonValue::Object(vec![
+                                ("name".into(), JsonValue::string(&tc.name)),
+                                (
+                                    "arguments".into(),
+                                    JsonValue::string(tc.arguments.to_compact_string()),
+                                ),
+                            ]),
+                        ),
+                    ])
+                })
+                .collect();
+            fields.push(("tool_calls".into(), JsonValue::Array(calls)));
+        }
+        JsonValue::Object(fields)
+    }
+
+    /// Serializes to Ollama native `/api/chat` message JSON (where `arguments` is an object).
+    #[must_use]
+    pub fn to_ollama_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("role".into(), JsonValue::string(self.role.as_str())),
+            ("content".into(), JsonValue::string(&self.content)),
+        ];
+        if let Some(ref name) = self.name {
+            fields.push(("tool_name".into(), JsonValue::string(name)));
+        }
+        if !self.tool_calls.is_empty() {
+            let calls = self
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    JsonValue::Object(vec![(
+                        "function".into(),
+                        JsonValue::Object(vec![
+                            ("name".into(), JsonValue::string(&tc.name)),
+                            ("arguments".into(), tc.arguments.clone()),
+                        ]),
+                    )])
+                })
+                .collect();
+            fields.push(("tool_calls".into(), JsonValue::Array(calls)));
+        }
+        JsonValue::Object(fields)
+    }
+}
+
+/// Multi-turn tool-calling request used by the Pi-style Rust agent harness.
+#[derive(Clone, Debug)]
+pub struct ChatRequest {
+    /// Target model identifier.
+    pub model: String,
+    /// Ordered conversation history.
+    pub messages: Vec<ChatMessage>,
+    /// Available tools for this turn.
+    pub tools: Vec<ToolDefinition>,
+    /// Sampling temperature.
+    pub temperature: f64,
+    /// Optional completion token ceiling.
+    pub max_tokens: Option<u64>,
+}
+
+/// Reply from a multi-turn tool-calling chat turn.
+#[derive(Clone, Debug)]
+pub struct ChatReply {
+    /// Assistant prose content (with closed `<think>`/`<thought>` blocks stripped).
+    pub content: String,
+    /// Zero or more tool calls requested by the assistant.
+    pub tool_calls: Vec<ToolCall>,
+    /// Host or binary label recorded in receipts.
+    pub host: String,
+    /// Model identifier.
+    pub model: String,
+    /// Observed prompt tokens.
+    pub prompt_tokens: Option<u64>,
+    /// Observed completion tokens.
+    pub completion_tokens: Option<u64>,
+    /// Finish reason string.
+    pub finish_reason: Option<String>,
+}
+
 /// Errors produced when calling a model route adapter.
 #[derive(Debug)]
 pub enum RouteError {
@@ -670,13 +883,180 @@ pub trait RouteAdapter {
     /// Returns [`RouteError::Refusal`] on refusal (terminal), [`RouteError::QuotaExhausted`]
     /// on quota/rate limits, or transport/protocol errors.
     fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError>;
+    /// Returns the observed cost in US cents for the most recently completed call (`0` for
+    /// local and subscription routes).
+    fn observed_call_cost_cents(&self, _prompt_tokens: u64, _completion_tokens: u64) -> u64 {
+        0
+    }
+    /// Returns the validated loopback base URL when this adapter targets a local HTTP server.
+    fn local_endpoint_url(&self) -> Option<String> {
+        None
+    }
+    /// Probes or returns the served context window (tokens) loaded on a local server, if known.
+    fn probed_context_window(&self, _model: &str) -> Option<u64> {
+        None
+    }
+    /// Executes one multi-turn tool-calling chat turn for the Pi-style agent harness.
+    ///
+    /// Default implementation serializes the conversation and tool list through [`Self::call`]
+    /// using a deterministic JSON-action fallback so CLI harnesses and test mocks work without
+    /// native `OpenAI` `tool_calls` support.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RouteError`] on refusal, quota exhaustion, or transport/protocol error.
+    fn call_chat(&self, req: &ChatRequest) -> Result<ChatReply, RouteError> {
+        let mut system_parts = Vec::new();
+        let mut transcript = String::new();
+        for msg in &req.messages {
+            match msg.role {
+                ChatRole::System => system_parts.push(msg.content.clone()),
+                ChatRole::User => {
+                    transcript.push_str("USER:\n");
+                    transcript.push_str(&msg.content);
+                    transcript.push_str("\n\n");
+                }
+                ChatRole::Assistant => {
+                    transcript.push_str("ASSISTANT:\n");
+                    if !msg.content.is_empty() {
+                        transcript.push_str(&msg.content);
+                        transcript.push('\n');
+                    }
+                    for tc in &msg.tool_calls {
+                        transcript.push_str("TOOL_CALL ");
+                        transcript.push_str(&tc.name);
+                        transcript.push(' ');
+                        transcript.push_str(&tc.arguments.to_compact_string());
+                        transcript.push('\n');
+                    }
+                    transcript.push('\n');
+                }
+                ChatRole::Tool => {
+                    let tname = msg.name.as_deref().unwrap_or("tool");
+                    transcript.push_str("TOOL_RESULT (");
+                    transcript.push_str(tname);
+                    transcript.push_str("):\n");
+                    transcript.push_str(&msg.content);
+                    transcript.push_str("\n\n");
+                }
+            }
+        }
+        if !req.tools.is_empty() {
+            let tool_list: Vec<String> = req
+                .tools
+                .iter()
+                .map(|t| format!("- {}: {}", t.name, t.description))
+                .collect();
+            system_parts.push(format!(
+                "Available tools:\n{}\nTo call a tool, respond ONLY with JSON: {{\"tool\":\"<name>\",\"args\":{{...}}}}",
+                tool_list.join("\n")
+            ));
+        }
+        let reply = self.call(&ModelRequest {
+            system: system_parts.join("\n\n"),
+            user: transcript,
+            model: req.model.clone(),
+            temperature: req.temperature,
+            max_tokens: req.max_tokens,
+            json_schema: None,
+        })?;
+        let parsed_calls = extract_fallback_tool_calls(&reply.text);
+        let content = if parsed_calls.is_empty() {
+            reply.text
+        } else {
+            String::new()
+        };
+        Ok(ChatReply {
+            content,
+            tool_calls: parsed_calls,
+            host: reply.host,
+            model: reply.model,
+            prompt_tokens: reply.prompt_tokens,
+            completion_tokens: reply.completion_tokens,
+            finish_reason: reply.finish_reason,
+        })
+    }
 }
 
-/// Guaranteed local adapter talking to a loopback OpenAI-compatible `/v1/chat/completions` endpoint.
+/// Extracts fallback JSON-action tool calls (`{"tool":"...","args":{...}}` or
+/// `{"tool_calls":[{"name":"...","arguments":{...}}]}`) from plain assistant text.
+#[must_use]
+pub fn extract_fallback_tool_calls(text: &str) -> Vec<ToolCall> {
+    let trimmed = text.trim();
+    let Some(start) = trimmed.find('{') else {
+        return Vec::new();
+    };
+    let Some(end) = trimmed.rfind('}') else {
+        return Vec::new();
+    };
+    if end < start {
+        return Vec::new();
+    }
+    let Ok(val) = json::parse(&trimmed[start..=end]) else {
+        return Vec::new();
+    };
+    if let Some(name) = val.get_str("tool").or_else(|| val.get_str("name"))
+        && !name.trim().is_empty()
+    {
+        let args = val
+            .get("args")
+            .or_else(|| val.get("arguments"))
+            .cloned()
+            .unwrap_or_else(|| JsonValue::Object(Vec::new()));
+        return vec![ToolCall {
+            id: "call_fallback_1".into(),
+            name: name.trim().to_owned(),
+            arguments: args,
+        }];
+    }
+    if let Some(arr) = val.get_array("tool_calls") {
+        let mut out = Vec::new();
+        for (idx, item) in arr.iter().enumerate() {
+            if let Some(name) = item.get_str("name").or_else(|| item.get_str("tool")) {
+                let args = item
+                    .get("arguments")
+                    .or_else(|| item.get("args"))
+                    .cloned()
+                    .unwrap_or_else(|| JsonValue::Object(Vec::new()));
+                out.push(ToolCall {
+                    id: format!("call_fallback_{}", idx + 1),
+                    name: name.trim().to_owned(),
+                    arguments: args,
+                });
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
+/// Served context window discovered from a local inference server (`Ollama` `/api/ps` or
+/// `llama.cpp` `/props`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalContextInfo {
+    /// Context window in tokens currently loaded by the server.
+    pub context_length: u64,
+    /// Server kind that reported the window (`"ollama"`, `"llama.cpp"`, or `"configured"`).
+    pub backend: String,
+}
+
+/// Optional local-server tuning parameters passed via `--num-ctx` or `--think` (Issue #37).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalAdapterOptions {
+    /// Explicit context window requested on Ollama's native `/api/chat` (`options.num_ctx`).
+    pub num_ctx: Option<u64>,
+    /// Explicit reasoning/thinking toggle (`Some(false)` sets `"think": false` on Ollama `/api/chat`
+    /// and `"reasoning_effort": "none"` on OpenAI-compatible servers).
+    pub think: Option<bool>,
+}
+
+/// Guaranteed local adapter talking to a loopback OpenAI-compatible `/v1/chat/completions`
+/// (or native Ollama `/api/chat` when `num_ctx` / `think` options are requested) endpoint.
 #[derive(Clone, Debug)]
 pub struct LocalOpenAiAdapter {
     endpoint: LoopbackEndpoint,
     timeout: Duration,
+    options: LocalAdapterOptions,
 }
 
 impl LocalOpenAiAdapter {
@@ -687,7 +1067,26 @@ impl LocalOpenAiAdapter {
     /// Returns [`HttpError`] if `raw_url` is not a valid loopback `http://` URL.
     pub fn from_url(raw_url: &str, timeout: Duration) -> Result<Self, HttpError> {
         let endpoint = LoopbackEndpoint::parse(raw_url)?;
-        Ok(Self { endpoint, timeout })
+        Ok(Self {
+            endpoint,
+            timeout,
+            options: LocalAdapterOptions::default(),
+        })
+    }
+
+    /// Attaches optional local serving parameters (`num_ctx`, `think`) to this adapter,
+    /// clamping `num_ctx` to `1_024..=1_048_576` to avoid invalid or overflowing budgets.
+    #[must_use]
+    pub fn with_options(mut self, mut options: LocalAdapterOptions) -> Self {
+        options.num_ctx = options.num_ctx.map(|n| n.clamp(1_024, 1_048_576));
+        self.options = options;
+        self
+    }
+
+    /// Returns the configured local adapter options.
+    #[must_use]
+    pub const fn options(&self) -> LocalAdapterOptions {
+        self.options
     }
 
     /// Returns the validated loopback endpoint.
@@ -711,6 +1110,392 @@ impl LocalOpenAiAdapter {
         }
         Ok(parse_openai_model_ids(&resp.body))
     }
+
+    /// Probes the loaded context window from Ollama (`GET /api/ps`) or `llama.cpp` (`GET /props`)
+    /// strictly over the validated loopback endpoint (Issue #37).
+    #[must_use]
+    pub fn probe_served_context_window(&self, model: &str) -> Option<LocalContextInfo> {
+        if let Some(ctx) = self.options.num_ctx {
+            return Some(LocalContextInfo {
+                context_length: ctx,
+                backend: "configured".into(),
+            });
+        }
+        let probe_timeout = self.timeout.min(Duration::from_secs(2));
+        if let Ok(resp) = http::get_json(&self.endpoint, "/api/ps", probe_timeout)
+            && (200..300).contains(&resp.status)
+            && let Some(ctx) = parse_ollama_ps_context_length(&resp.body, model)
+        {
+            return Some(LocalContextInfo {
+                context_length: ctx,
+                backend: "ollama".into(),
+            });
+        }
+        if let Ok(resp) = http::get_json(&self.endpoint, "/props", probe_timeout)
+            && (200..300).contains(&resp.status)
+            && let Some(ctx) = parse_llama_cpp_props_n_ctx(&resp.body)
+        {
+            return Some(LocalContextInfo {
+                context_length: ctx,
+                backend: "llama.cpp".into(),
+            });
+        }
+        None
+    }
+
+    fn call_ollama_native_chat_multi(
+        &self,
+        req: &ChatRequest,
+    ) -> Result<Option<ChatReply>, RouteError> {
+        let mut options_fields = vec![("temperature".into(), JsonValue::f64(req.temperature))];
+        if let Some(max_tok) = req.max_tokens {
+            options_fields.push(("num_predict".into(), JsonValue::u64(max_tok)));
+        }
+        if let Some(num_ctx) = self.options.num_ctx {
+            options_fields.push(("num_ctx".into(), JsonValue::u64(num_ctx)));
+        }
+        let messages = JsonValue::Array(
+            req.messages
+                .iter()
+                .map(ChatMessage::to_ollama_json)
+                .collect(),
+        );
+        let mut fields = vec![
+            ("model".into(), JsonValue::string(&req.model)),
+            ("messages".into(), messages),
+            ("stream".into(), JsonValue::Bool(false)),
+            ("options".into(), JsonValue::Object(options_fields)),
+        ];
+        if let Some(think) = self.options.think {
+            fields.push(("think".into(), JsonValue::Bool(think)));
+        }
+        if !req.tools.is_empty() {
+            fields.push((
+                "tools".into(),
+                JsonValue::Array(
+                    req.tools
+                        .iter()
+                        .map(ToolDefinition::to_openai_json)
+                        .collect(),
+                ),
+            ));
+        }
+
+        let body = JsonValue::Object(fields).to_compact_string();
+        let resp = http::post_json(&self.endpoint, "/api/chat", &body, self.timeout)?;
+        if resp.status == 404 || resp.status == 405 {
+            return Ok(None);
+        }
+        let host = self.endpoint.host_label();
+        if (resp.status == 400 || resp.status == 403 || resp.status == 451)
+            && looks_like_policy_refusal(&resp.body)
+        {
+            return Err(RouteError::Refusal {
+                host,
+                model: req.model.clone(),
+                reason: truncate_preview(&resp.body, 240),
+            });
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(RouteError::Protocol(format!(
+                "HTTP {} from {host} /api/chat: {}",
+                resp.status,
+                truncate_preview(&resp.body, 200)
+            )));
+        }
+        parse_ollama_chat_reply(&resp.body, &host, &req.model).map(Some)
+    }
+
+    fn call_ollama_native_chat(
+        &self,
+        req: &ModelRequest,
+    ) -> Result<Option<ModelReply>, RouteError> {
+        let mut options_fields = vec![("temperature".into(), JsonValue::f64(req.temperature))];
+        if let Some(max_tok) = req.max_tokens {
+            options_fields.push(("num_predict".into(), JsonValue::u64(max_tok)));
+        }
+        if let Some(num_ctx) = self.options.num_ctx {
+            options_fields.push(("num_ctx".into(), JsonValue::u64(num_ctx)));
+        }
+
+        let mut fields = vec![
+            ("model".into(), JsonValue::string(&req.model)),
+            (
+                "messages".into(),
+                JsonValue::Array(vec![
+                    JsonValue::Object(vec![
+                        ("role".into(), JsonValue::string("system")),
+                        ("content".into(), JsonValue::string(&req.system)),
+                    ]),
+                    JsonValue::Object(vec![
+                        ("role".into(), JsonValue::string("user")),
+                        ("content".into(), JsonValue::string(&req.user)),
+                    ]),
+                ]),
+            ),
+            ("stream".into(), JsonValue::Bool(false)),
+            ("options".into(), JsonValue::Object(options_fields)),
+        ];
+        if let Some(think) = self.options.think {
+            fields.push(("think".into(), JsonValue::Bool(think)));
+        }
+        if let Some(schema) = &req.json_schema {
+            fields.push(("format".into(), schema.clone()));
+        }
+
+        let body = JsonValue::Object(fields).to_compact_string();
+        let resp = http::post_json(&self.endpoint, "/api/chat", &body, self.timeout)?;
+        if resp.status == 404 || resp.status == 405 {
+            return Ok(None);
+        }
+        let host = self.endpoint.host_label();
+        if (resp.status == 400 || resp.status == 403 || resp.status == 451)
+            && looks_like_policy_refusal(&resp.body)
+        {
+            return Err(RouteError::Refusal {
+                host,
+                model: req.model.clone(),
+                reason: truncate_preview(&resp.body, 240),
+            });
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(RouteError::Protocol(format!(
+                "HTTP {} from {host} /api/chat: {}",
+                resp.status,
+                truncate_preview(&resp.body, 200)
+            )));
+        }
+        parse_ollama_native_chat(&resp.body, &host, &req.model).map(Some)
+    }
+}
+
+/// Parses Ollama `GET /api/ps` JSON and returns `context_length` for `model` (or the first
+/// loaded model if `model` is not explicitly running yet).
+#[must_use]
+pub fn parse_ollama_ps_context_length(raw: &str, model: &str) -> Option<u64> {
+    let val = json::parse(raw).ok()?;
+    let models = val.get_array("models")?;
+    let target = model.trim();
+    if !target.is_empty() {
+        for item in models {
+            let name = item.get_str("name").or_else(|| item.get_str("model"));
+            if name.is_some_and(|n| n == target || n.strip_suffix(":latest") == Some(target))
+                && let Some(ctx) = item.get_u64("context_length")
+                && ctx > 0
+            {
+                return Some(ctx);
+            }
+        }
+    }
+    models
+        .iter()
+        .find_map(|item| item.get_u64("context_length").filter(|&c| c > 0))
+}
+
+/// Parses `llama.cpp` `GET /props` JSON and returns `n_ctx`.
+#[must_use]
+pub fn parse_llama_cpp_props_n_ctx(raw: &str) -> Option<u64> {
+    let val = json::parse(raw).ok()?;
+    val.get("default_generation_settings")
+        .and_then(|d| d.get_u64("n_ctx"))
+        .or_else(|| val.get_u64("n_ctx"))
+        .filter(|&c| c > 0)
+}
+
+/// Estimates prompt tokens conservatively across Latin and CJK/non-ASCII scripts so context
+/// window checks do not undercount Japanese, Korean, or Chinese briefs (Issue #37).
+#[must_use]
+pub fn estimate_prompt_tokens(text: &str) -> u64 {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut ascii_chars = 0u64;
+    let mut non_ascii_chars = 0u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_chars += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    // ~4 ASCII chars/token; CJK and non-ASCII average closer to 1.5 chars/token (2/3 tokens/char).
+    let ascii_toks = ascii_chars.div_ceil(4);
+    let non_ascii_toks = non_ascii_chars.saturating_mul(2).div_ceil(3);
+    ascii_toks.saturating_add(non_ascii_toks).max(1)
+}
+
+/// Checks whether `prompt_text` plus `max_tokens` fits inside `served_window` (with a 10%
+/// safety margin) and returns an actionable warning message when it overflows (Issue #37).
+#[must_use]
+pub fn check_context_window_fit(
+    prompt_text: &str,
+    max_tokens: u64,
+    served_window: u64,
+) -> Option<String> {
+    if served_window == 0 {
+        return None;
+    }
+    let est_prompt = estimate_prompt_tokens(prompt_text);
+    let margin = est_prompt / 10;
+    let projected = est_prompt.saturating_add(margin).saturating_add(max_tokens);
+    if projected > served_window {
+        Some(format!(
+            "estimated prompt (~{est_prompt} tokens) + max_tokens ({max_tokens}) = {projected} exceeds served context window ({served_window}); set OLLAMA_CONTEXT_LENGTH=16384 or pass --num-ctx 16384 (note: larger context increases VRAM/RAM usage)"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Parses an array of `OpenAI` or Ollama `tool_calls` JSON objects into [`ToolCall`] values.
+#[must_use]
+pub fn parse_tool_calls_array(arr: &[JsonValue]) -> Vec<ToolCall> {
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let id = item
+            .get_str("id")
+            .map_or_else(|| format!("call_{}", idx + 1), str::to_owned);
+        let func = item.get("function").unwrap_or(item);
+        let Some(name) = func.get_str("name").filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let arguments = match func.get("arguments") {
+            Some(JsonValue::String(s)) => match json::parse(s.trim()) {
+                Ok(obj @ JsonValue::Object(_)) => obj,
+                _ => JsonValue::Object(Vec::new()),
+            },
+            Some(obj @ JsonValue::Object(_)) => obj.clone(),
+            _ => JsonValue::Object(Vec::new()),
+        };
+        out.push(ToolCall {
+            id,
+            name: name.trim().to_owned(),
+            arguments,
+        });
+    }
+    out
+}
+
+/// Parses an Ollama native `/api/chat` response (including native `tool_calls`) into [`ChatReply`].
+///
+/// # Errors
+///
+/// Returns [`RouteError::Protocol`] if the JSON lacks a valid assistant message.
+pub fn parse_ollama_chat_reply(
+    raw: &str,
+    host: &str,
+    fallback_model: &str,
+) -> Result<ChatReply, RouteError> {
+    let val = json::parse(raw).map_err(|e| RouteError::Protocol(e.to_string()))?;
+    let model = val.get_str("model").unwrap_or(fallback_model).to_owned();
+    let msg = val
+        .get("message")
+        .ok_or_else(|| RouteError::Protocol("missing message in /api/chat response".into()))?;
+    let content = msg
+        .get_str("content")
+        .map_or_default(strip_reasoning_blocks);
+    let mut tool_calls = msg
+        .get_array("tool_calls")
+        .map_or_else(Vec::new, parse_tool_calls_array);
+    if tool_calls.is_empty() && !content.is_empty() {
+        tool_calls = extract_fallback_tool_calls(&content);
+    }
+    Ok(ChatReply {
+        content,
+        tool_calls,
+        host: host.to_owned(),
+        model,
+        prompt_tokens: val.get_u64("prompt_eval_count"),
+        completion_tokens: val.get_u64("eval_count"),
+        finish_reason: val.get_str("done_reason").map(str::to_owned),
+    })
+}
+
+/// Parses an OpenAI-compatible `/v1/chat/completions` response (including `tool_calls`) into [`ChatReply`].
+///
+/// # Errors
+///
+/// Returns [`RouteError::Refusal`] on policy refusal or [`RouteError::Protocol`] on malformed JSON.
+pub fn parse_openai_chat_reply(
+    raw: &str,
+    host: &str,
+    fallback_model: &str,
+) -> Result<ChatReply, RouteError> {
+    let val = json::parse(raw).map_err(|e| RouteError::Protocol(e.to_string()))?;
+    let model = val.get_str("model").unwrap_or(fallback_model).to_owned();
+    let choice = val
+        .get_array("choices")
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| RouteError::Protocol("missing choices[0] in chat response".into()))?;
+    let finish_reason = choice.get_str("finish_reason").map(str::to_owned);
+    let message = choice
+        .get("message")
+        .ok_or_else(|| RouteError::Protocol("missing choices[0].message".into()))?;
+    if let Some(refusal) = message.get_str("refusal")
+        && !refusal.trim().is_empty()
+    {
+        return Err(RouteError::Refusal {
+            host: host.to_owned(),
+            model,
+            reason: refusal.to_owned(),
+        });
+    }
+    if finish_reason.as_deref() == Some("content_filter") {
+        return Err(RouteError::Refusal {
+            host: host.to_owned(),
+            model,
+            reason: "blocked by content_filter".into(),
+        });
+    }
+    let content = extract_openai_message_text(message).unwrap_or_default();
+    let mut tool_calls = message
+        .get_array("tool_calls")
+        .map_or_else(Vec::new, parse_tool_calls_array);
+    if tool_calls.is_empty() && !content.is_empty() {
+        tool_calls = extract_fallback_tool_calls(&content);
+    }
+    let usage = val.get("usage");
+    Ok(ChatReply {
+        content,
+        tool_calls,
+        host: host.to_owned(),
+        model,
+        prompt_tokens: usage.and_then(|u| u.get_u64("prompt_tokens")),
+        completion_tokens: usage.and_then(|u| u.get_u64("completion_tokens")),
+        finish_reason,
+    })
+}
+
+/// Parses an Ollama native `/api/chat` JSON response into a [`ModelReply`].
+///
+/// # Errors
+///
+/// Returns [`RouteError::Protocol`] if the JSON lacks a valid assistant message.
+pub fn parse_ollama_native_chat(
+    raw: &str,
+    host: &str,
+    fallback_model: &str,
+) -> Result<ModelReply, RouteError> {
+    let val = json::parse(raw).map_err(|e| RouteError::Protocol(e.to_string()))?;
+    let model = val.get_str("model").unwrap_or(fallback_model).to_owned();
+    let msg = val
+        .get("message")
+        .ok_or_else(|| RouteError::Protocol("missing message in /api/chat response".into()))?;
+    let content = msg
+        .get_str("content")
+        .ok_or_else(|| RouteError::Protocol("missing message.content in /api/chat".into()))?;
+    let text = strip_reasoning_blocks(content);
+    let prompt_tokens = val.get_u64("prompt_eval_count");
+    let completion_tokens = val.get_u64("eval_count");
+    let finish_reason = val.get_str("done_reason").map(str::to_owned);
+    Ok(ModelReply {
+        text,
+        host: host.to_owned(),
+        model,
+        prompt_tokens,
+        completion_tokens,
+        finish_reason,
+    })
 }
 
 impl RouteAdapter for LocalOpenAiAdapter {
@@ -726,7 +1511,27 @@ impl RouteAdapter for LocalOpenAiAdapter {
         BillingPool::Local
     }
 
+    fn local_endpoint_url(&self) -> Option<String> {
+        Some(self.endpoint.base_url())
+    }
+
+    fn probed_context_window(&self, model: &str) -> Option<u64> {
+        self.probe_served_context_window(model)
+            .map(|c| c.context_length)
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        if req.model.trim().is_empty() || req.model.chars().any(char::is_control) {
+            return Err(RouteError::Protocol(
+                "invalid local model identifier".into(),
+            ));
+        }
+        if (self.options.num_ctx.is_some() || self.options.think.is_some())
+            && let Some(native_reply) = self.call_ollama_native_chat(req)?
+        {
+            return Ok(native_reply);
+        }
         let mut fields = vec![
             ("model".into(), JsonValue::string(&req.model)),
             (
@@ -747,6 +1552,9 @@ impl RouteAdapter for LocalOpenAiAdapter {
         ];
         if let Some(max_tok) = req.max_tokens {
             fields.push(("max_tokens".into(), JsonValue::u64(max_tok)));
+        }
+        if self.options.think == Some(false) {
+            fields.push(("reasoning_effort".into(), JsonValue::string("none")));
         }
         if let Some(schema) = &req.json_schema {
             fields.push((
@@ -822,6 +1630,82 @@ impl RouteAdapter for LocalOpenAiAdapter {
         }
 
         parse_openai_chat_completion(&resp.body, &host, &req.model)
+    }
+
+    fn call_chat(&self, req: &ChatRequest) -> Result<ChatReply, RouteError> {
+        if req.model.trim().is_empty() || req.model.chars().any(char::is_control) {
+            return Err(RouteError::Protocol(
+                "invalid local model identifier".into(),
+            ));
+        }
+        if (self.options.num_ctx.is_some() || self.options.think.is_some())
+            && let Some(native_reply) = self.call_ollama_native_chat_multi(req)?
+        {
+            return Ok(native_reply);
+        }
+        let mut fields = vec![
+            ("model".into(), JsonValue::string(&req.model)),
+            (
+                "messages".into(),
+                JsonValue::Array(
+                    req.messages
+                        .iter()
+                        .map(ChatMessage::to_openai_json)
+                        .collect(),
+                ),
+            ),
+            ("temperature".into(), JsonValue::f64(req.temperature)),
+            ("stream".into(), JsonValue::Bool(false)),
+        ];
+        if let Some(max_tok) = req.max_tokens {
+            fields.push(("max_tokens".into(), JsonValue::u64(max_tok)));
+        }
+        if self.options.think == Some(false) {
+            fields.push(("reasoning_effort".into(), JsonValue::string("none")));
+        }
+        if !req.tools.is_empty() {
+            fields.push((
+                "tools".into(),
+                JsonValue::Array(
+                    req.tools
+                        .iter()
+                        .map(ToolDefinition::to_openai_json)
+                        .collect(),
+                ),
+            ));
+        }
+
+        let body = JsonValue::Object(fields).to_compact_string();
+        let resp = http::post_json(&self.endpoint, "/v1/chat/completions", &body, self.timeout)?;
+        let host = self.endpoint.host_label();
+        if resp.status == 429 || resp.status == 402 {
+            return Err(RouteError::QuotaExhausted {
+                route: self.id().into(),
+                resets_at: None,
+                detail: format!(
+                    "HTTP {}: {}",
+                    resp.status,
+                    truncate_preview(&resp.body, 200)
+                ),
+            });
+        }
+        if (resp.status == 400 || resp.status == 403 || resp.status == 451)
+            && looks_like_policy_refusal(&resp.body)
+        {
+            return Err(RouteError::Refusal {
+                host,
+                model: req.model.clone(),
+                reason: truncate_preview(&resp.body, 240),
+            });
+        }
+        if !(200..300).contains(&resp.status) {
+            return Err(RouteError::Protocol(format!(
+                "HTTP {} from {host}: {}",
+                resp.status,
+                truncate_preview(&resp.body, 200)
+            )));
+        }
+        parse_openai_chat_reply(&resp.body, &host, &req.model)
     }
 }
 

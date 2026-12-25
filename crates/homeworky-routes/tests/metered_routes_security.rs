@@ -22,7 +22,8 @@ use homeworky::routes::{
 use homeworky::study_guide::generate_study_guide;
 use homeworky_routes::{
     MeteredProvider, MeteredRouteAdapter, ModelPricing, enrich_study_guide_if_valid,
-    known_reference_pricing, resolve_full_route_adapter, scrub_secret, validate_metered_endpoint,
+    job_metered_spend_cents, known_reference_pricing, known_reference_pricing_for_route_on_date,
+    resolve_full_route_adapter, scrub_secret, validate_metered_endpoint,
     weekly_metered_spend_cents,
 };
 
@@ -191,21 +192,49 @@ fn enforces_opt_in_spend_caps_known_pricing_and_https_only_for_remote_hosts() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn known_reference_pricing_recognizes_current_provider_models() {
+    use homeworky::profile::CivilDate;
+
+    let dec_2026 = CivilDate {
+        year: 2026,
+        month: 12,
+        day: 24,
+    };
+    let flash_step_date = CivilDate {
+        year: 2027,
+        month: 1,
+        day: 1,
+    };
+    let carbon_cache_date = CivilDate {
+        year: 2027,
+        month: 1,
+        day: 12,
+    };
+
     let cases = [
         ("openai/gpt-6-luna", 10, 50),
         ("openai/gpt-6.1-terra", 100, 500),
         ("openai/gpt-6.2-sol", 200, 1_000),
         ("openai/gpt-6.3-astra", 800, 4_000),
+        ("openai/gpt-6-astra", 1_000, 5_000),
+        ("openai/gpt-5.6-sol", 500, 3_000),
+        ("openai/gpt-5.5-pro", 3_000, 18_000),
+        ("openai/gpt-5.2-pro", 2_100, 16_800),
+        ("openai/gpt-5.4", 250, 1_500),
+        ("openai/gpt-5.6-terra", 200, 1_200),
+        ("openai/gpt-5-mini", 25, 200),
+        ("openai/gpt-4.1-mini", 40, 160),
+        ("anthropic/claude-opus-4-1", 1_500, 7_500),
         ("anthropic/claude-opus-5-5", 500, 2_500),
         ("anthropic/claude-sonnet-5-5", 300, 1_500),
-        ("google/gemini-3.8-flash", 75, 375),
-        ("google/gemini-4-carbon", 400, 2_000),
+        ("google/gemini-2.5-flash", 30, 250),
         ("google/gemini-helium", 400, 2_000),
         ("x-ai/grok-4.7", 300, 1_500),
+        ("x-ai/grok-4-fast", 125, 250),
     ];
     for (model, input, output) in cases {
-        let pricing = known_reference_pricing(model)
+        let pricing = known_reference_pricing_for_route_on_date(None, model, dec_2026, 0)
             .unwrap_or_else(|| panic!("expected known pricing for {model}"));
         assert_eq!(
             pricing.input_cents_per_1m, input,
@@ -218,14 +247,93 @@ fn known_reference_pricing_recognizes_current_provider_models() {
         assert!(pricing.is_known());
     }
 
+    // Dated Gemini Flash step on 2027-01-01 + OpenRouter rate already elevated.
+    for flash in [
+        "google/gemini-3.8-flash",
+        "google/gemini-3.6-flash",
+        "google/gemini-3.5-flash",
+    ] {
+        let before = known_reference_pricing_for_route_on_date(
+            Some(MeteredProvider::Gemini),
+            flash,
+            dec_2026,
+            0,
+        )
+        .expect("before 2027");
+        assert_eq!(
+            (before.input_cents_per_1m, before.output_cents_per_1m),
+            (75, 375)
+        );
+        let after = known_reference_pricing_for_route_on_date(
+            Some(MeteredProvider::Gemini),
+            flash,
+            flash_step_date,
+            0,
+        )
+        .expect("on 2027-01-01");
+        assert_eq!(
+            (after.input_cents_per_1m, after.output_cents_per_1m),
+            (150, 750)
+        );
+        let openrouter = known_reference_pricing_for_route_on_date(
+            Some(MeteredProvider::OpenRouter),
+            flash,
+            dec_2026,
+            0,
+        )
+        .expect("openrouter flash");
+        assert_eq!(
+            (
+                openrouter.input_cents_per_1m,
+                openrouter.output_cents_per_1m
+            ),
+            (150, 900)
+        );
+    }
+
+    // Dated Gemini 4 Carbon cache-write 1.25x input charge from 2027-01-12.
+    let carbon_before = known_reference_pricing_for_route_on_date(
+        Some(MeteredProvider::Gemini),
+        "google/gemini-4-carbon",
+        flash_step_date,
+        0,
+    )
+    .expect("carbon before");
+    assert_eq!(carbon_before.input_cents_per_1m, 400);
+    let carbon_after = known_reference_pricing_for_route_on_date(
+        Some(MeteredProvider::Gemini),
+        "google/gemini-4-carbon",
+        carbon_cache_date,
+        0,
+    )
+    .expect("carbon after");
+    assert_eq!(carbon_after.input_cents_per_1m, 500);
+    assert_eq!(carbon_after.output_cents_per_1m, 2_000);
+
+    // Grok long-context (>= 200k prompt tokens) input rate step from $3 to $4.
+    let grok_short = known_reference_pricing_for_route_on_date(
+        Some(MeteredProvider::Xai),
+        "x-ai/grok-4.7",
+        dec_2026,
+        199_999,
+    )
+    .expect("grok short");
+    assert_eq!(grok_short.input_cents_per_1m, 300);
+    let grok_long = known_reference_pricing_for_route_on_date(
+        Some(MeteredProvider::Xai),
+        "x-ai/grok-4.7",
+        dec_2026,
+        200_000,
+    )
+    .expect("grok long");
+    assert_eq!(grok_long.input_cents_per_1m, 400);
+    assert_eq!(grok_long.output_cents_per_1m, 1_500);
+
     // Nested prefixes must not fall through to a cheaper sibling tier.
     let flash_lite =
         known_reference_pricing("google/gemini-3.5-flash-lite").expect("flash-lite pricing");
     assert_eq!(flash_lite.input_cents_per_1m, 30);
     assert_eq!(flash_lite.output_cents_per_1m, 250);
-    let grok_fast = known_reference_pricing("x-ai/grok-4-fast").expect("grok-4-fast pricing");
-    assert_eq!(grok_fast.input_cents_per_1m, 30);
-    assert_eq!(grok_fast.output_cents_per_1m, 100);
 
     // Legacy entries remain recognized.
     assert!(known_reference_pricing("openai/gpt-4o").is_some());
@@ -235,6 +343,150 @@ fn known_reference_pricing_recognizes_current_provider_models() {
     // Unknown models still block metered routes.
     assert!(known_reference_pricing("unknown-vendor/mystery-99b").is_none());
     assert!(known_reference_pricing("openai/gpt-7-unknown").is_none());
+}
+
+struct EnvMetered(MeteredRouteAdapter);
+
+impl homeworky::routes::RouteAdapter for EnvMetered {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn kind(&self) -> RouteKind {
+        self.0.kind()
+    }
+    fn billing(&self) -> BillingPool {
+        self.0.billing()
+    }
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        self.0
+            .call_with_env_lookup(req, |_| Some("sk-proj-test-key".into()))
+    }
+    fn observed_call_cost_cents(&self, pt: u64, ct: u64) -> u64 {
+        self.0.observed_call_cost_cents(pt, ct)
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn metered_stage_calls_record_nonzero_ledger_cost_and_enforce_weekly_cap_across_runs() {
+    use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
+    use homeworky::planner::read_ledger;
+    use homeworky::profile::{EducationLevel, Profile, ProfileStore};
+    use homeworky::qa::run_refine_stage;
+    use homeworky::retention::now_epoch_secs;
+
+    let root =
+        std::env::temp_dir().join(format!("homeworky-routes-issue33-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = DataDir::new(&root);
+    let store = ProfileStore::new(&data);
+    let profile = Profile {
+        id: "u1".into(),
+        name: "Sam".into(),
+        level: EducationLevel::parse("10th grade").expect("level"),
+        language: "English".into(),
+        location: None,
+        locale: "en-US".into(),
+        culture: "United States".into(),
+        course: None,
+        style_guide: None,
+        writing_preferences: None,
+        about_me: None,
+        personal_notes: Vec::new(),
+        learning_patterns: Vec::new(),
+    };
+    store.save(&profile).expect("profile");
+
+    let cfg = Config {
+        enabled_routes: vec!["openai-api".into()],
+        paid_cap_per_run_cents: Some(50),
+        paid_cap_per_week_cents: Some(15),
+        ..Config::default()
+    };
+    cfg.save(&data).expect("save cfg");
+
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "metered-job-1".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "Brief".into(),
+                content: "Write a concise paragraph about gravity.".into(),
+            }],
+            explicit_date: None,
+            today: homeworky::profile::CivilDate::today_utc(),
+            level_override: None,
+        },
+    )
+    .expect("intake");
+    std::fs::write(
+        intake.layout.draft_dir().join("full-draft.md"),
+        "# Brief\n\n## Gravity\n\nGravity attracts mass.\n",
+    )
+    .expect("seed draft");
+    std::fs::write(intake.layout.sources_path(), "").expect("empty sources");
+
+    let stub = LoopbackStub::start(
+        "200 OK",
+        r##"{"model":"gpt-4o","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"# Brief\n\n## Gravity\n\nGravity attracts all objects with mass."}}],"usage":{"prompt_tokens":10000,"completion_tokens":10000}}"##,
+    );
+    let pricing = ModelPricing {
+        input_cents_per_1m: 250,
+        output_cents_per_1m: 1_000,
+    };
+    // 10k * 250 / 1M = 2.5c, 10k * 1000 / 1M = 10c -> ceil(12.5) = 13 cents.
+    let adapter1 = EnvMetered(
+        MeteredRouteAdapter::new(
+            MeteredProvider::OpenAi,
+            &cfg,
+            pricing,
+            0,
+            Some(&stub.url),
+            Duration::from_secs(3),
+        )
+        .expect("adapter1"),
+    );
+    let reqs = homeworky::schema::Requirements::read_from_file(&intake.layout.requirements_path())
+        .expect("reqs");
+    let bind = ProfileBind::read_from_job(&intake.layout).expect("bind");
+    run_refine_stage(&intake.layout, &reqs, &bind, &adapter1, "gpt-4o").expect("refine ok");
+
+    // Verify ledger recorded non-zero observed_cost_cents == 13.
+    let ledger = read_ledger(&intake.layout.ledger_path()).expect("ledger");
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].observed_cost_cents, 13);
+    assert_eq!(job_metered_spend_cents(&data, "metered-job-1"), 13);
+
+    // Second run sees 13c prior weekly spend; with a 15c weekly cap, projecting >= 3c blocks!
+    let week_spent = weekly_metered_spend_cents(&data, now_epoch_secs());
+    assert_eq!(week_spent, 13);
+    let adapter2 = MeteredRouteAdapter::new(
+        MeteredProvider::OpenAi,
+        &cfg,
+        pricing,
+        week_spent,
+        Some(&stub.url),
+        Duration::from_secs(3),
+    )
+    .expect("adapter2");
+    let blocked = adapter2
+        .call_with_env_lookup(
+            &ModelRequest {
+                system: "sys".into(),
+                user: "user".into(),
+                model: "gpt-4o".into(),
+                temperature: 0.1,
+                max_tokens: Some(3_000),
+                json_schema: None,
+            },
+            |_| Some("sk-proj-test-key".into()),
+        )
+        .expect_err("weekly cap must block second run");
+    assert!(matches!(blocked, RouteError::QuotaExhausted { .. }));
+    assert!(blocked.to_string().contains("per-week spend cap"));
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
