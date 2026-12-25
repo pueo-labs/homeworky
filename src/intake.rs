@@ -109,6 +109,10 @@ pub enum IntakeSource {
         /// Raw pasted text.
         content: String,
     },
+    /// A local UTF-8 reference reading / lab notes / data file attached alongside the brief.
+    /// Preserved cleanly in `brief/` and auto-indexed into `sources.jsonl` as `[S2..Sn]`
+    /// without polluting the assignment prompt's title, tasks, or unread-binary open questions.
+    ReadingFile(PathBuf),
     /// An image, screenshot, or unread PDF preserved in `brief/` and recorded as a gap.
     UnreadFile {
         /// Original path on disk.
@@ -510,6 +514,14 @@ fn preflight_sources(sources: &[IntakeSource]) -> Result<(), IntakeError> {
                     reason: concise_io_reason(&err),
                 })?;
             }
+            IntakeSource::ReadingFile(path) => {
+                verify_regular_bounded_file(path, "--reading")?;
+                let _ = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--reading",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
+            }
             IntakeSource::UnreadFile { path, .. } => {
                 verify_regular_bounded_file(path, "--attach")?;
                 let _ = fs::File::open(path).map_err(|err| IntakeError::SourceFile {
@@ -571,6 +583,7 @@ impl IngestAccumulator<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn ingest_one(&mut self, idx: usize, src: &IntakeSource) -> Result<(), IntakeError> {
         match src {
             IntakeSource::TextFile(path) => {
@@ -627,6 +640,36 @@ impl IngestAccumulator<'_> {
                 label.clone(),
                 content.clone(),
             ),
+            IntakeSource::ReadingFile(path) => {
+                verify_regular_bounded_file(path, "--reading")?;
+                let content = fs::read_to_string(path).map_err(|err| IntakeError::SourceFile {
+                    flag: "--reading",
+                    path: path.clone(),
+                    reason: concise_io_reason(&err),
+                })?;
+                let orig_name = file_label(path, "reading.txt");
+                let safe_name = sanitize_attachment_name(idx + 1, &orig_name);
+                let stored_name = format!("reading-{safe_name}");
+                write_atomic(
+                    &self.layout.brief_dir().join(&stored_name),
+                    content.as_bytes(),
+                )?;
+                let title = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Provided Reading")
+                    .replace(['_', '-'], " ");
+                self.manifest_items.push(JsonValue::Object(vec![
+                    ("kind".into(), JsonValue::string("provided_reading")),
+                    ("role".into(), JsonValue::string("provided_reading")),
+                    ("title".into(), JsonValue::string(title)),
+                    ("original".into(), JsonValue::string(orig_name)),
+                    ("stored_as".into(), JsonValue::string(stored_name)),
+                    ("readable".into(), JsonValue::Bool(true)),
+                ]));
+                Ok(())
+            }
             IntakeSource::UnreadFile { path, kind } => {
                 verify_regular_bounded_file(path, "--attach")?;
                 let orig_name = file_label(path, "attachment");
@@ -660,6 +703,44 @@ impl IngestAccumulator<'_> {
             }
         }
     }
+}
+
+/// Returns `true` when `path` has a plain-text, Markdown, structured data, or source-code
+/// extension that can be auto-ingested as a readable `ProvidedReading` during intake.
+#[must_use]
+pub fn is_plain_text_reading_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    matches!(
+        ext.as_deref(),
+        Some(
+            "txt"
+                | "md"
+                | "markdown"
+                | "csv"
+                | "tsv"
+                | "json"
+                | "html"
+                | "htm"
+                | "tex"
+                | "rst"
+                | "py"
+                | "rs"
+                | "js"
+                | "ts"
+                | "c"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "java"
+                | "sql"
+                | "yaml"
+                | "yml"
+                | "toml"
+        )
+    )
 }
 
 fn file_label(path: &Path, fallback: &str) -> String {

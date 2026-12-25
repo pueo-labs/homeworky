@@ -4,6 +4,18 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
+### Added
+- **Zero-friction `--reading` and plain-text `--attach` auto-ingestion (`src/intake.rs`, `src/cli.rs`, `src/deliver.rs`, Wave 87)**: readable attachments (`.txt`, `.md`, `.csv`, `.tsv`, `.json`, `.html`, `.tex`, code files) passed via `intake --reading` or `--attach` are validated against symlink and size bounds and automatically indexed into `sources.jsonl` as numbered `ProvidedReading` records (`[S2]`, `[S3]`, ...) with zero unread-binary gap questions.
+- **Step-Wise Rubric-as-Reward (`SRaR`) scoreboard, Best-of-Last-K rollback, & composable `HarnessHook` (`src/harness.rs`, Wave 88)**: compiles every task, rubric criterion, required heading, and attached reading into a deterministic `0..100` `RubricScoreboard` reported live on every `write_section`, `edit_paragraph`, and `run_checks` tool call, snapshots the highest-scoring verified draft (`draft/best-snapshot.md`) with automatic rollback (`HarnessEvent::RolledBackToBest`) if a late turn regresses, upgrades context compaction to a semantic `PROGRESS` card, and exposes a `pi-mono`-inspired `HarnessHook` trait (`run_student_agent_harness_with_hook`).
+- **Compound & percentage-error auto-math, smart `--mode auto` routing, & Classic KV-cache prefix reuse (`src/harness.rs`, `src/deliver.rs`, `src/drafting.rs`, Wave 89)**: extends `verify_inline_arithmetic_in_text` to parenthesized multi-operator and absolute-value percentage-error equations (`(13.56 + 13.60) / 2 = 13.58`, `|2.71 - 2.70| / 2.70 * 100 = 0.37%`), routes short zero-source elementary narratives down the cohesive single-pass fast path under `--mode auto`, moves Stage 4 version-angle suffixes to the prompt tail for cross-section/version KV-cache prefix reuse, and tightens essay word-count floors and counterargument depth (`tests/wave87_89_srar_attach_compound_math.rs`).
+- **Live streaming telemetry, GUI mid-flight steering, & one-click Claim-to-Fix (`src/cli.rs`, `crates/homeworky-gui`, Wave 90)**: streams live per-turn, per-tool, timing, and rubric updates to CLI `stderr` and Desktop GUI, adds an inline `"Steer run mid-flight..."` bar during drafting (`steering.jsonl`), and adds a one-click `Fix` button on Claim Check Sheet rows in Desktop GUI Handoff & QA (`crates/homeworky-gui/tests/wave90_steer_and_claim_fix.rs`).
+- **Wave 91 live `$0` multi-fixture validation report (`docs/eval/wave91-srar-attach-and-cross-family-eval.md`)**: empirical proof on local CPU Ollama (`everyday:latest` writer + `gemma4:e4b` cross-family judge) covering sourced density + percent-error lab (`100/100` SRaR, `3/3` math verified, `1/1` ALCE grounded, `100%` coherence), Grade 2 `--mode auto` fast path, and Grade 10 French essay eval.
+
+### Security
+- Enforced `symlink_metadata` + `MAX_TEXT_FILE_BYTES` bounds before reading plain-text `--attach` candidates in `src/cli.rs`, bounded reading ingestion via `read_bounded_text_file` in `src/deliver.rs`, and symlink rejection on `draft/best-snapshot.md` in `src/harness.rs`.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

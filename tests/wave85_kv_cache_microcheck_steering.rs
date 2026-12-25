@@ -405,24 +405,25 @@ fn inline_arithmetic_verifier_handles_rounding_unicode_code_fences_and_chained_e
 Aluminum density is 13.56 g ÷ 5.00 cm³ = 2.71 g/cm³.\n\
 Copper density is 17.9 g / 2.0 cm^3 ≈ 8.95 g/cm^3.\n\
 Order of operations: 2 + 3 * 4 = 14 and (10 + 5) / 3 = 5.\n\
+Percent error: |2.71 - 2.70| / 2.70 * 100 = 0.37%.\n\
 ```python\n\
 # Code fence intentionally ignored:\n\
 1 + 1 = 99\n\
 ```\n";
     let (checked, mismatches) = verify_inline_arithmetic_in_text(good);
     assert_eq!(
-        checked, 2,
-        "only standalone binary equations (with or without units) should be checked"
+        checked, 5,
+        "binary with units, parenthesized multi-op, and percent error equations should all verify"
     );
     assert!(
         mismatches.is_empty(),
         "unexpected mismatches: {mismatches:?}"
     );
 
-    let bad = "Student wrote 13.56 g / 5.00 cm^3 = 3.10 g/cm^3 and 6 × 7 = 43.\n";
+    let bad = "Student wrote 13.56 g / 5.00 cm^3 = 3.10 g/cm^3, 6 × 7 = 43, and |2.71 - 2.70| / 2.70 * 100 = 4.50%.\n";
     let (checked_bad, mismatches_bad) = verify_inline_arithmetic_in_text(bad);
-    assert_eq!(checked_bad, 2);
-    assert_eq!(mismatches_bad.len(), 2);
+    assert_eq!(checked_bad, 3);
+    assert_eq!(mismatches_bad.len(), 3);
 }
 
 #[test]

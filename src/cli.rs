@@ -575,8 +575,9 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                 read_stdin = true;
                 idx += 1;
             }
-            flag @ ("--job" | "--profile" | "--course" | "--file" | "--example" | "--attach"
-            | "--link" | "--date" | "--level" | "--vision-model" | "--local-url") => {
+            flag @ ("--job" | "--profile" | "--course" | "--file" | "--example" | "--reading"
+            | "--attach" | "--link" | "--date" | "--level" | "--vision-model"
+            | "--local-url") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -586,10 +587,24 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
                     "--course" => course_id = Some(val.clone()),
                     "--file" => sources.push(IntakeSource::TextFile(PathBuf::from(val))),
                     "--example" => sources.push(IntakeSource::PriorExampleFile(PathBuf::from(val))),
+                    "--reading" => sources.push(IntakeSource::ReadingFile(PathBuf::from(val))),
                     "--attach" => {
                         let p = PathBuf::from(val);
-                        let kind = UnreadSourceKind::from_path(&p);
-                        sources.push(IntakeSource::UnreadFile { path: p, kind });
+                        // Security: check symlink_metadata and size ceiling BEFORE reading so
+                        // symlinks or oversized files can never bypass intake bounds.
+                        let is_safe_text_reading = crate::intake::is_plain_text_reading_path(&p)
+                            && std::fs::symlink_metadata(&p).is_ok_and(|m| {
+                                !m.file_type().is_symlink()
+                                    && m.is_file()
+                                    && m.len() <= crate::paths::MAX_TEXT_FILE_BYTES
+                            })
+                            && std::fs::read_to_string(&p).is_ok();
+                        if is_safe_text_reading {
+                            sources.push(IntakeSource::ReadingFile(p));
+                        } else {
+                            let kind = UnreadSourceKind::from_path(&p);
+                            sources.push(IntakeSource::UnreadFile { path: p, kind });
+                        }
                     }
                     "--link" => sources.push(IntakeSource::UnfetchedLink(val.clone())),
                     "--date" => explicit_date = Some(val.clone()),
@@ -608,7 +623,7 @@ fn parse_intake_args(args: &[String]) -> Result<ParsedIntakeArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky intake --job <id> --profile <id> [--course <course-id>] (--file <path> | --stdin) [--example <path>] [--attach <path>] [--link <url>] [--date <date>] [--vision-model <model>] [--local-url <url>]".to_owned()
+        "usage: homeworky intake --job <id> --profile <id> [--course <course-id>] (--file <path> | --stdin) [--reading <path>...] [--example <path>] [--attach <path>] [--link <url>] [--date <date>] [--vision-model <model>] [--local-url <url>]".to_owned()
     })?;
     let profile_id = profile_id.ok_or_else(|| "--profile <id> is required".to_owned())?;
 
@@ -1853,7 +1868,16 @@ fn run_pipeline_cmd<W: Write, E: Write>(
         max_turns: parsed.max_turns,
     };
 
-    match run_pipeline_with_policy_and_progress(data_dir, &layout, &opts, &policy_cfg, |_| {}) {
+    match run_pipeline_with_policy_and_progress(data_dir, &layout, &opts, &policy_cfg, |progress| {
+        let _ = writeln!(
+            stderr,
+            "[{}/9 {}] {}",
+            progress.stage_number,
+            progress.stage_name,
+            sanitize_terminal_text(&progress.detail)
+        );
+        let _ = stderr.flush();
+    }) {
         Ok(res) => {
             let _ = writeln!(stdout, "Job '{}' delivered.", layout.job_id());
             let _ = writeln!(
@@ -2727,7 +2751,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         }
         "steer" => Some("usage: homeworky steer <job-id> <instruction>"),
         "intake" => Some(
-            "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
+            "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --reading <path>... | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
         "research" => Some(
             "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",

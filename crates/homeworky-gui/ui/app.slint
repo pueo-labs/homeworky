@@ -212,13 +212,14 @@ export component MainWindow inherits Window {
     in-out property <bool> drag-active: false;
     in-out property <bool> show-about-modal: false;
     in-out property <bool> show-buddy-picker-modal: false;
-    in-out property <string> app-version: "0.10.0";
+    in-out property <string> app-version: "0.11.0";
 
     // Live cooking state
     in-out property <bool> is-cooking: false;
     in-out property <int> cooking-stage: 0;
     in-out property <string> cooking-label: "";
     in-out property <string> cooking-detail: "";
+    in-out property <string> steer-input: "";
 
     // Sidebar jobs & active job
     in-out property <[JobRow]> jobs: [];
@@ -386,6 +387,8 @@ export component MainWindow inherits Window {
     callback reveal-quiz-answer();
     callback next-quiz-question();
     callback submit-retune(string);
+    callback steer-active-job(string);
+    callback fix-claim-row(string);
     callback submit-question-answer(string, string);
     callback browse-files();
     callback toggle-local-ocr();
@@ -891,9 +894,9 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Live Cooking Progress Banner (only visible while drafting)
+            // Live Cooking Progress Banner (only visible while drafting; supports mid-flight steering)
             if is-cooking : Rectangle {
-                height: 40px;
+                height: 44px;
                 background: StudioTheme.accent-soft;
 
                 VerticalLayout {
@@ -902,10 +905,11 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                         padding-left: 24px;
                         padding-right: 24px;
-                        spacing: 14px;
+                        spacing: 12px;
                         alignment: space-between;
 
                         HorizontalLayout {
+                            horizontal-stretch: 2;
                             spacing: 10px;
                             alignment: start;
                             Text {
@@ -924,6 +928,26 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        // Mid-flight steering input (appends cleanly to work/<job-id>/steering.jsonl)
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            alignment: end;
+                            StudioInput {
+                                min-width: 170px;
+                                max-width: 240px;
+                                height: 28px;
+                                text <=> steer-input;
+                                placeholder: "Steer run mid-flight...";
+                                accepted => { root.steer-active-job(steer-input); }
+                            }
+                            StudioButton {
+                                label: "Steer";
+                                btn-height: 28px;
+                                clicked => { root.steer-active-job(steer-input); }
+                            }
+                        }
+
                         // 9-stage segmented progress indicator
                         HorizontalLayout {
                             spacing: 3px;
@@ -931,7 +955,7 @@ export component MainWindow inherits Window {
                             for step in [1, 2, 3, 4, 5, 6, 7, 8, 9] : VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: 14px;
+                                    width: 12px;
                                     height: 5px;
                                     border-radius: 2.5px;
                                     background: step <= cooking-stage ? StudioTheme.accent : StudioTheme.border-strong;
@@ -1328,11 +1352,23 @@ export component MainWindow inherits Window {
                                         font-weight: 600;
                                         wrap: word-wrap;
                                     }
-                                    for citem in qa-claim-sheet-items : Text {
-                                        text: citem;
-                                        color: StudioTheme.fg-muted;
-                                        font-size: 10.5px;
-                                        wrap: word-wrap;
+                                    for citem in qa-claim-sheet-items : HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: space-between;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: citem;
+                                            color: StudioTheme.fg-muted;
+                                            font-size: 10.5px;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+                                        StudioButton {
+                                            label: "Fix";
+                                            btn-height: 22px;
+                                            disabled: is-cooking;
+                                            clicked => { root.fix-claim-row(citem); }
+                                        }
                                     }
                                 }
                                 if qa-harness-line != "" : Text {

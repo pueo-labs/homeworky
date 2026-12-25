@@ -1778,85 +1778,159 @@ fn index_assignment_brief_as_primary_source(
     reqs: &Requirements,
 ) -> io::Result<()> {
     let existing = read_source_records(&layout.sources_path()).unwrap_or_default();
-    if existing
+    if !existing
         .iter()
         .any(|s| s.url_or_citation == "assignment-brief")
     {
-        return Ok(());
-    }
-
-    // Read governing brief files (skipping any files marked `prior_example` in manifest).
-    let mut prior_files: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let manifest_path = layout.brief_dir().join("sources-manifest.json");
-    if let Ok(raw) = fs::read_to_string(&manifest_path)
-        && let Ok(val) = crate::json::parse(&raw)
-        && let Some(arr) = val.get("sources").and_then(JsonValue::as_array)
-    {
-        for item in arr {
-            if item.get("role").and_then(JsonValue::as_str) == Some("prior_example")
-                && let Some(f) = item.get("stored_file").and_then(JsonValue::as_str)
-            {
-                prior_files.insert(f.to_owned());
-            }
-        }
-    }
-
-    let mut brief_files: Vec<PathBuf> = Vec::new();
-    if let Ok(entries) = fs::read_dir(layout.brief_dir()) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with("source-")
-                && path.extension().and_then(|e| e.to_str()) == Some("txt")
-                && !prior_files.contains(name)
-                && path.is_file()
-            {
-                brief_files.push(path);
-            }
-        }
-    }
-    brief_files.sort();
-
-    let mut combined = String::new();
-    for path in brief_files {
-        if let Ok(text) = fs::read_to_string(&path)
-            && !text.trim().is_empty()
+        // Read governing brief files (skipping any files marked `prior_example` in manifest).
+        let mut prior_files: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let manifest_path = layout.brief_dir().join("sources-manifest.json");
+        if let Ok(raw) = fs::read_to_string(&manifest_path)
+            && let Ok(val) = crate::json::parse(&raw)
+            && let Some(arr) = val.get("sources").and_then(JsonValue::as_array)
         {
-            if !combined.is_empty() {
-                combined.push_str("\n\n---\n\n");
+            for item in arr {
+                if item.get("role").and_then(JsonValue::as_str) == Some("prior_example")
+                    && let Some(f) = item.get("stored_file").and_then(JsonValue::as_str)
+                {
+                    prior_files.insert(f.to_owned());
+                }
             }
-            combined.push_str(text.trim());
+        }
+
+        let mut brief_files: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = fs::read_dir(layout.brief_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with("source-")
+                    && path.extension().and_then(|e| e.to_str()) == Some("txt")
+                    && !prior_files.contains(name)
+                    && path.is_file()
+                {
+                    brief_files.push(path);
+                }
+            }
+        }
+        brief_files.sort();
+
+        let mut combined = String::new();
+        for path in brief_files {
+            if let Ok(text) = fs::read_to_string(&path)
+                && !text.trim().is_empty()
+            {
+                if !combined.is_empty() {
+                    combined.push_str("\n\n---\n\n");
+                }
+                combined.push_str(text.trim());
+            }
+        }
+        if brief_has_substantive_primary_material(&combined) {
+            let seq = existing.len() + 1;
+            let sid = format!("S{seq}");
+            let rel = "research/assignment-brief.md".to_owned();
+            let doc = format!(
+                "# Primary Assignment Packet [{sid}]: {}\n\n{}\n",
+                reqs.title,
+                combined.trim()
+            );
+            fs::create_dir_all(layout.research_dir())?;
+            write_atomic(&layout.work_dir().join(&rel), doc.as_bytes())?;
+            let excerpt: String = combined.trim().chars().take(240).collect();
+            let rec = crate::sources::SourceRecord {
+                id: sid,
+                kind: crate::sources::SourceKind::ProvidedReading,
+                title: format!("Assignment Packet: {}", reqs.title),
+                url_or_citation: "assignment-brief".into(),
+                retrieved_at_epoch_secs: now_epoch_secs(),
+                route: "assignment-brief".into(),
+                excerpt,
+                stored_path: rel,
+            };
+            crate::sources::append_source_record(&layout.sources_path(), &rec)
+                .map_err(|e| io::Error::other(e.to_string()))?;
         }
     }
-    if !brief_has_substantive_primary_material(&combined) {
-        return Ok(());
-    }
 
-    let seq = existing.len() + 1;
-    let sid = format!("S{seq}");
-    let rel = "research/assignment-brief.md".to_owned();
-    let doc = format!(
-        "# Primary Assignment Packet [{sid}]: {}\n\n{}\n",
-        reqs.title,
-        combined.trim()
-    );
-    fs::create_dir_all(layout.research_dir())?;
-    write_atomic(&layout.work_dir().join(&rel), doc.as_bytes())?;
-    let excerpt: String = combined.trim().chars().take(240).collect();
-    let rec = crate::sources::SourceRecord {
-        id: sid,
-        kind: crate::sources::SourceKind::ProvidedReading,
-        title: format!("Assignment Packet: {}", reqs.title),
-        url_or_citation: "assignment-brief".into(),
-        retrieved_at_epoch_secs: now_epoch_secs(),
-        route: "assignment-brief".into(),
-        excerpt,
-        stored_path: rel,
+    index_attached_readings_as_sources(layout)
+}
+
+/// Auto-indexes readable `provided_reading` files preserved in `brief/sources-manifest.json`
+/// (from `--reading` or plain-text `--attach`) into `sources.jsonl` as `[S2]`, `[S3]`, ...
+/// so agents and ALCE checks can ground claims in attached readings with zero extra CLI steps.
+fn index_attached_readings_as_sources(layout: &JobLayout) -> io::Result<()> {
+    let manifest_path = layout.brief_dir().join("sources-manifest.json");
+    let Ok(raw) = fs::read_to_string(&manifest_path) else {
+        return Ok(());
     };
-    crate::sources::append_source_record(&layout.sources_path(), &rec)
-        .map_err(|e| io::Error::other(e.to_string()))
+    let Ok(val) = crate::json::parse(&raw) else {
+        return Ok(());
+    };
+    let Some(arr) = val.get("sources").and_then(JsonValue::as_array) else {
+        return Ok(());
+    };
+    let mut existing = read_source_records(&layout.sources_path()).unwrap_or_default();
+    fs::create_dir_all(layout.research_dir())?;
+
+    for item in arr {
+        if item.get("role").and_then(JsonValue::as_str) != Some("provided_reading") {
+            continue;
+        }
+        let Some(stored_as) = item.get("stored_as").and_then(JsonValue::as_str) else {
+            continue;
+        };
+        if stored_as.contains("..") || stored_as.contains('/') || stored_as.contains('\\') {
+            continue;
+        }
+        let orig = item
+            .get("original")
+            .and_then(JsonValue::as_str)
+            .unwrap_or(stored_as);
+        let url_key = format!("local-reading:{stored_as}");
+        if existing.iter().any(|s| s.url_or_citation == url_key) {
+            continue;
+        }
+        let brief_file = layout.brief_dir().join(stored_as);
+        let Ok(content) =
+            crate::paths::read_bounded_text_file(&brief_file, crate::paths::MAX_TEXT_FILE_BYTES)
+        else {
+            continue;
+        };
+        if content.trim().is_empty() {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(JsonValue::as_str)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(orig)
+            .to_owned();
+        let seq = existing.len() + 1;
+        let sid = format!("S{seq}");
+        let rel = format!("research/reading-{seq:02}.md");
+        let doc = format!(
+            "# Reading [{sid}]: {title}\n\nSource file: {orig}\n\n{}\n",
+            content.trim()
+        );
+        write_atomic(&layout.work_dir().join(&rel), doc.as_bytes())?;
+        let excerpt: String = content.trim().chars().take(240).collect();
+        let rec = crate::sources::SourceRecord {
+            id: sid,
+            kind: crate::sources::SourceKind::ProvidedReading,
+            title,
+            url_or_citation: url_key,
+            retrieved_at_epoch_secs: now_epoch_secs(),
+            route: "user-reading".into(),
+            excerpt,
+            stored_path: rel,
+        };
+        crate::sources::append_source_record(&layout.sources_path(), &rec)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        existing.push(rec);
+    }
+    Ok(())
 }
 
 /// Runs Stages 2..=9 end-to-end (or resumes cleanly from the first unfinished stage).
@@ -2003,12 +2077,22 @@ where
         .word_count_max
         .is_some_and(|w| w > 0 && w <= 180);
     let is_fill_short = reqs.output_mode == Some(OutputMode::Fill) && reqs.tasks.len() <= 3;
+    let has_external_readings = sources_existing
+        .iter()
+        .any(|s| s.route != "assignment-brief");
+    let is_elementary_zero_source_narrative = matches!(
+        profile.effective_level(),
+        crate::profile::EducationLevel::Grade(1..=5)
+    ) && !has_external_readings
+        && reqs.rubric.is_empty()
+        && reqs.format_rules.word_count_max.is_none_or(|w| w <= 320);
     let use_direct_fast_path = !policy_cfg.force_full_pipeline
         && policy_cfg.mode != ExecutionMode::Classic
         && !options.resume
         && options.versions <= 1
-        && matches!(chosen_action, crate::adaptive::AdaptiveAction::DirectAnswer)
-        && (sources_existing.is_empty() || has_short_explicit_cap || is_fill_short);
+        && (is_elementary_zero_source_narrative
+            || (matches!(chosen_action, crate::adaptive::AdaptiveAction::DirectAnswer)
+                && (sources_existing.is_empty() || has_short_explicit_cap || is_fill_short)));
 
     if use_direct_fast_path {
         return run_adaptive_direct_fast_path(
@@ -2077,6 +2161,7 @@ where
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_agent_harness_pipeline<F>(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -2108,17 +2193,67 @@ where
     });
     let mut cfg = crate::harness::HarnessConfig::for_model(writer_model.clone());
     cfg.max_turns = policy_cfg.max_turns;
-    let _harness_res = crate::harness::run_student_agent_harness(
+    let _harness_res = crate::harness::run_student_agent_harness_with_events(
         layout,
         reqs,
         profile,
         writer_adapter,
         &cfg,
-        |step| {
+        |event| {
+            let detail = match event {
+                crate::harness::HarnessEvent::TurnStart { turn, max_turns } => {
+                    format!("A+ harness turn {turn}/{max_turns}")
+                }
+                crate::harness::HarnessEvent::TurnDone {
+                    turn,
+                    elapsed_ms,
+                    prompt_tokens,
+                    completion_tokens,
+                } => format!(
+                    "A+ harness turn {turn} done ({}.{}s, {}->{} tok)",
+                    elapsed_ms / 1000,
+                    (elapsed_ms % 1000) / 100,
+                    prompt_tokens.unwrap_or(0),
+                    completion_tokens.unwrap_or(0)
+                ),
+                crate::harness::HarnessEvent::ToolCallStart { turn, tool_name } => {
+                    format!("A+ harness [t{turn}] calling {tool_name}")
+                }
+                crate::harness::HarnessEvent::ToolCallDone {
+                    turn,
+                    tool_name,
+                    summary,
+                } => format!(
+                    "A+ harness [t{turn}] {tool_name}: {}",
+                    crate::passages::bounded_unicode_excerpt(&summary, 96)
+                ),
+                crate::harness::HarnessEvent::SteeringApplied { turn, note } => format!(
+                    "A+ harness [t{turn}] applied steering: {}",
+                    crate::passages::bounded_unicode_excerpt(&note, 72)
+                ),
+                crate::harness::HarnessEvent::Compacted { turn, detail } => {
+                    format!("A+ harness [t{turn}] compacted: {detail}")
+                }
+                crate::harness::HarnessEvent::RolledBackToBest {
+                    from_score,
+                    to_score,
+                } => format!(
+                    "A+ harness Best-of-K restored verified draft ({from_score}% -> {to_score}%)"
+                ),
+                crate::harness::HarnessEvent::Finished {
+                    turns,
+                    checks_passed,
+                    ..
+                } => {
+                    format!(
+                        "A+ harness finished in {turns} turn(s) (checks_passed={checks_passed})"
+                    )
+                }
+            };
             progress(StageProgress {
                 stage_number: 4,
                 stage_name: "harness",
-                detail: step.to_owned(),
+                detail,
             });
         },
     )

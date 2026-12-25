@@ -21,7 +21,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
 3. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`
 4. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`; bind a class library with `--course`; optionally transcribe attached PNG/JPEG/WEBP scans locally with `--vision-model`):
-   - `homeworky intake --job <job-id> --profile <id> [--course <course-id>] --file <prompt.txt> [--example <prior.txt>] [--attach <path>] [--vision-model <local-vl-model> --local-url http://127.0.0.1:11434] [--level "<override>"]`
+   - `homeworky intake --job <job-id> --profile <id> [--course <course-id>] --file <prompt.txt> [--reading <notes.md>...] [--example <prior.txt>] [--attach <path>] [--vision-model <local-vl-model> --local-url http://127.0.0.1:11434] [--level "<override>"]`
    - Answer open questions via `homeworky answer <job-id> --id Q1 --value "<answer>"`
    - Optionally inspect the A+ Student workflow plan, distill `research/concept-notes.md`, or inspect a Pi-style harness session tree via `homeworky workflow <job-id> [--write-notes] [--session]`
 5. Preview the quota plan (dry-run, zero calls) or check job status:

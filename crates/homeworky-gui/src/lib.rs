@@ -1236,7 +1236,70 @@ fn wire_read_aloud_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     });
 }
 
+#[allow(clippy::too_many_lines)]
 fn wire_retune_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_steer_active_job(move |note| {
+            let trimmed = note.trim();
+            if trimmed.is_empty() {
+                if let Some(w) = weak.upgrade() {
+                    w.set_status_message(SharedString::from(
+                        "Enter a short steering instruction first.",
+                    ));
+                }
+                return;
+            }
+            let (job_id_opt, data_dir) = {
+                let guard = lock_state(&st);
+                let job_id = guard.jobs.get(guard.selected_job).map(|j| j.job_id.clone());
+                (job_id, guard.data_dir.clone())
+            };
+            let msg = if let Some(job_id) = job_id_opt {
+                match data_dir.job(&job_id) {
+                    Ok(layout) => {
+                        match homeworky::harness::append_steering_note(&layout, trimmed) {
+                            Ok(()) => {
+                                if let Some(w) = weak.upgrade() {
+                                    w.set_steer_input(SharedString::new());
+                                }
+                                format!("Queued mid-flight steering for '{job_id}'.")
+                            }
+                            Err(err) => format!("Could not queue steering note: {err}"),
+                        }
+                    }
+                    Err(err) => format!("Invalid job id '{job_id}': {err}"),
+                }
+            } else {
+                "Select an active assignment to steer.".into()
+            };
+            if let Some(w) = weak.upgrade() {
+                w.set_status_message(SharedString::from(msg));
+            }
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        win.on_fix_claim_row(move |row_text| {
+            let clean = row_text.trim();
+            if clean.is_empty() {
+                return;
+            }
+            let excerpt = homeworky::passages::bounded_unicode_excerpt(clean, 140);
+            let prefill = format!(
+                "Verify and revise this claim strictly against the cited workspace source(s) (remove any unsupported figures): {excerpt}"
+            );
+            if let Some(w) = weak.upgrade() {
+                w.set_retune_input(SharedString::from(prefill));
+                w.set_status_message(SharedString::from(
+                    "Prepared surgical retune note from Claim Check Sheet; click Retune to apply.",
+                ));
+            }
+        });
+    }
+
     let st = Arc::clone(state);
     let weak = win.as_weak();
     win.on_submit_retune(move |feedback| {
