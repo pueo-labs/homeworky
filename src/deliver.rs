@@ -2246,6 +2246,13 @@ where
                 crate::harness::HarnessEvent::Compacted { turn, detail } => {
                     format!("A+ harness [t{turn}] compacted: {detail}")
                 }
+                crate::harness::HarnessEvent::ObservationMasked { turn, masked_count } => {
+                    format!("A+ harness [t{turn}] masked {masked_count} stale observation(s)")
+                }
+                crate::harness::HarnessEvent::DoomLoopDetected { turn, kind, detail } => format!(
+                    "A+ harness [t{turn}] circuit breaker ({kind}): {}",
+                    crate::passages::bounded_unicode_excerpt(&detail, 80)
+                ),
                 crate::harness::HarnessEvent::RolledBackToBest {
                     from_score,
                     to_score,

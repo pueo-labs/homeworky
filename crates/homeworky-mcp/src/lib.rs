@@ -231,6 +231,12 @@ pub struct StatusOutput {
     /// Whether `references.bib` or `references.csl.json` exists in `output/<job-id>/`.
     #[serde(default)]
     pub has_citation_exports: bool,
+    /// Number of potential echo/syndicated source pairs detected across `sources.jsonl`.
+    #[serde(default)]
+    pub echo_corroboration_count: usize,
+    /// Number of portable Nemalo evidence references (`nemaloevidence2:` / `1:`) in `sources.jsonl`.
+    #[serde(default)]
+    pub nemalo_evidence_refs: usize,
     /// Count of unanswered questions remaining in `questions.json`.
     pub open_questions: usize,
     /// Remaining non-secret gaps in `questions.json`.
@@ -544,7 +550,21 @@ impl HomeworkyMcpServer {
                 Duration::from_secs(1),
             );
             let input = PlanInput::from_job(&reqs, &inv, config, ledger, now_epoch_secs());
-            let plan = compute_plan(&input);
+            let mut plan = compute_plan(&input);
+            if let Some(primary_model) =
+                plan.stage_budgets.iter().find_map(|sb| sb.model.as_deref())
+                && let Some(tp) =
+                    homeworky::planner::observe_local_throughput(&data_dir, primary_model)
+            {
+                plan.estimated_wall_secs = Some(
+                    plan.total_reserved_calls
+                        .saturating_mul(tp.avg_secs_per_call),
+                );
+                plan.throughput_note = Some(format!(
+                    "observed {:.1} tok/s across {} call(s) on {}",
+                    tp.tokens_per_sec, tp.calls_observed, tp.model
+                ));
+            }
             let plan_path = if params.write {
                 let p = layout.plan_path();
                 plan.write_to_file(&p)
@@ -782,6 +802,11 @@ impl HomeworkyMcpServer {
             let conflict_resolution_summary = read_conflict_resolution_summary(&layout);
             let has_citation_exports = layout.output_dir().join("references.bib").is_file()
                 || layout.output_dir().join("references.csl.json").is_file();
+            let sources = read_source_records(&layout.sources_path()).unwrap_or_default();
+            let echo_corroboration_count =
+                homeworky::passages::detect_echo_corroboration(layout.work_dir(), &sources).len();
+            let nemalo_evidence_refs =
+                homeworky::sources::extract_nemalo_evidence_refs(&sources).len();
 
             let mut completed_stages = Vec::new();
             if layout.requirements_path().is_file() {
@@ -822,6 +847,8 @@ impl HomeworkyMcpServer {
                 coherence_summary,
                 conflict_resolution_summary,
                 has_citation_exports,
+                echo_corroboration_count,
+                nemalo_evidence_refs,
                 open_questions: pending_gaps.len(),
                 pending_gaps,
                 deliverable_path,
@@ -1155,6 +1182,18 @@ fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOu
         load_evidence_matrix(&layout).map(|m| audit_conflict_resolution(&m, &draft));
     let has_citation_exports = layout.output_dir().join("references.bib").is_file()
         || layout.output_dir().join("references.csl.json").is_file();
+    let echo_warnings = homeworky::passages::detect_echo_corroboration(layout.work_dir(), &sources);
+    let echo_json: Vec<serde_json::Value> = echo_warnings
+        .iter()
+        .map(|w| {
+            serde_json::json!({
+                "source_a": w.source_a,
+                "source_b": w.source_b,
+                "reason": w.reason,
+            })
+        })
+        .collect();
+    let nemalo_evidence_refs = homeworky::sources::extract_nemalo_evidence_refs(&sources).len();
     let code_safety_findings: usize = extract_fenced_code_blocks(&draft)
         .iter()
         .filter_map(|blk| {
@@ -1203,6 +1242,8 @@ fn run_mcp_check_job(data_dir: &DataDir, params: &CheckParams) -> Result<CheckOu
             "evidence_matrix": matrix_json,
             "conflict_resolution": conflict_val,
             "has_citation_exports": has_citation_exports,
+            "echo_corroboration_warnings": echo_json,
+            "nemalo_evidence_refs": nemalo_evidence_refs,
             "code_safety_findings": code_safety_findings,
         }),
     })

@@ -303,7 +303,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         .collect();
     let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
     let (citation_support_line, citation_support_ok, citation_issue_lines) =
-        load_citation_support_tuple(&layout);
+        load_citation_support_tuple(&layout, &sources);
     let (claim_check_line, claim_check_items, harness_session_line, timing_summary_line) =
         read_wave81_audit_lines(&layout);
     let (coherence_line, conflict_resolution_line, citation_exports_line) =
@@ -363,8 +363,11 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     })
 }
 
-fn load_citation_support_tuple(layout: &JobLayout) -> (String, bool, Vec<String>) {
-    read_citation_support_summary(layout).map_or_else(
+fn load_citation_support_tuple(
+    layout: &JobLayout,
+    sources: &[homeworky::sources::SourceRecord],
+) -> (String, bool, Vec<String>) {
+    let (mut line, ok, mut issues) = read_citation_support_summary(layout).map_or_else(
         || (String::new(), true, Vec::new()),
         |cs| {
             (
@@ -373,7 +376,22 @@ fn load_citation_support_tuple(layout: &JobLayout) -> (String, bool, Vec<String>
                 cs.issue_lines,
             )
         },
-    )
+    );
+    for w in homeworky::passages::detect_echo_corroboration(layout.work_dir(), sources) {
+        issues.push(format!(
+            "Source independence: [{}] and [{}] ({})",
+            w.source_a, w.source_b, w.reason
+        ));
+    }
+    let nemalo_refs = homeworky::sources::extract_nemalo_evidence_refs(sources).len();
+    if nemalo_refs > 0 {
+        use std::fmt::Write as _;
+        if !line.is_empty() {
+            line.push_str(" | ");
+        }
+        let _ = write!(line, "{nemalo_refs} Nemalo evidence token(s)");
+    }
+    (line, ok, issues)
 }
 
 fn read_qa_parity_lines(layout: &JobLayout) -> (String, String, String) {

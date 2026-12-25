@@ -397,11 +397,33 @@ impl GuiState {
             win.set_course_edit_notes(SharedString::from(
                 course.syllabus_notes.as_deref().unwrap_or(""),
             ));
+            let superseded_ids: std::collections::HashSet<String> = course
+                .materials
+                .iter()
+                .filter_map(|m| {
+                    m.replaces
+                        .as_ref()
+                        .filter(|r| !r.eq_ignore_ascii_case(&m.id))
+                        .map(|r| r.to_ascii_uppercase())
+                })
+                .collect();
             let mats: Vec<SharedString> = course
                 .materials
                 .iter()
                 .map(|m| {
-                    SharedString::from(format!("[{}] {} ({})", m.role.as_str(), m.title, m.id))
+                    let suffix = if superseded_ids.contains(&m.id.to_ascii_uppercase()) {
+                        " [superseded]".to_owned()
+                    } else if let Some(ref rep) = m.replaces {
+                        format!(" [replaces {rep}]")
+                    } else {
+                        String::new()
+                    };
+                    SharedString::from(format!(
+                        "[{}] {} ({}){suffix}",
+                        m.role.as_str(),
+                        m.title,
+                        m.id
+                    ))
                 })
                 .collect();
             win.set_course_materials(ModelRc::new(VecModel::from(mats)));
@@ -816,13 +838,26 @@ impl GuiState {
             .map(SharedString::from)
             .collect();
         win.set_available_routes(ModelRc::new(VecModel::from(runnable)));
-        win.set_available_models_hint(SharedString::from(&self.route_snapshot.models_hint));
-        if let Some(model) = &self.route_snapshot.suggested_model
-            && (win.get_draft_model_id().is_empty()
-                || win.get_draft_model_id().as_str() == "local-model")
-        {
-            win.set_draft_model_id(SharedString::from(model));
+        let mut models_hint = self.route_snapshot.models_hint.clone();
+        if let Some(model) = &self.route_snapshot.suggested_model {
+            if let Some(tp) = homeworky::planner::observe_local_throughput(&self.data_dir, model) {
+                use std::fmt::Write as _;
+                if !models_hint.is_empty() {
+                    models_hint.push_str(" | ");
+                }
+                let _ = write!(
+                    models_hint,
+                    "Observed speed: {:.1} tok/s (~{}s/call on {})",
+                    tp.tokens_per_sec, tp.avg_secs_per_call, tp.model
+                );
+            }
+            if win.get_draft_model_id().is_empty()
+                || win.get_draft_model_id().as_str() == "local-model"
+            {
+                win.set_draft_model_id(SharedString::from(model));
+            }
         }
+        win.set_available_models_hint(SharedString::from(models_hint));
     }
 }
 

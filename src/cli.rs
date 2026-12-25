@@ -2880,7 +2880,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
+            "usage: homeworky check (<job-id> [--nemalo-root <dir>] | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]) [--json]",
         ),
         "workflow" => {
             Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")
@@ -3336,6 +3336,7 @@ struct ParsedCheckArgs {
     allow_exec: bool,
     allow_si_convert: bool,
     sig_figs: Option<usize>,
+    nemalo_root: Option<PathBuf>,
     as_json: bool,
 }
 
@@ -3359,11 +3360,12 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
             | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
             | "--sig-figs" | "--csv" | "--x" | "--y" | "--welch-a" | "--welch-b"
-            | "--code" | "--lang" | "--timeout-secs") => {
+            | "--code" | "--lang" | "--timeout-secs" | "--nemalo-root") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
                 match flag {
+                    "--nemalo-root" => parsed.nemalo_root = Some(PathBuf::from(val)),
                     "--math" => parsed.math_expr = Some(val.clone()),
                     "--equation" => parsed.equation = Some(val.clone()),
                     "--var" => {
@@ -3459,7 +3461,14 @@ fn run_check_cmd<W: Write, E: Write>(
         return run_check_quantity(val, expected, &parsed, stdout, stderr);
     }
     if let Some(job_id) = &parsed.job_id {
-        return run_check_job(data_dir, job_id, parsed.as_json, stdout, stderr);
+        return run_check_job(
+            data_dir,
+            job_id,
+            parsed.nemalo_root.as_deref(),
+            parsed.as_json,
+            stdout,
+            stderr,
+        );
     }
     let _ = writeln!(
         stderr,
@@ -3780,9 +3789,100 @@ fn run_check_quantity<W: Write, E: Write>(
     u8::from(!ok)
 }
 
+type NemaloVerifyRow = (String, bool, String);
+
+fn verify_nemalo_job_tokens(
+    nemalo_root: Option<&Path>,
+    tokens: &[String],
+) -> Result<Option<Vec<NemaloVerifyRow>>, String> {
+    let Some(root) = nemalo_root else {
+        return Ok(None);
+    };
+    if tokens.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(bin) = find_in_path("nemalo") else {
+        return Err("'nemalo' binary not found on PATH".into());
+    };
+    let cli = NemaloCli::new(bin, root);
+    let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    cli.verify_evidence_refs(&refs)
+        .map(Some)
+        .map_err(|e| format!("nemalo evidence-check failed: {e}"))
+}
+
+fn build_check_job_json(ctx: &CheckJobTextView<'_>, draft_path: &Path) -> JsonValue {
+    let echo_json: Vec<JsonValue> = ctx
+        .echo_warnings
+        .iter()
+        .map(|w| {
+            JsonValue::Object(vec![
+                ("source_a".into(), JsonValue::string(&w.source_a)),
+                ("source_b".into(), JsonValue::string(&w.source_b)),
+                ("reason".into(), JsonValue::string(&w.reason)),
+            ])
+        })
+        .collect();
+    let nemalo_check_json = ctx.nemalo_verified.map_or(JsonValue::Null, |rows| {
+        JsonValue::Array(
+            rows.iter()
+                .map(|(r, ok, detail)| {
+                    JsonValue::Object(vec![
+                        ("reference".into(), JsonValue::string(r)),
+                        ("current".into(), JsonValue::Bool(*ok)),
+                        ("detail".into(), JsonValue::string(detail)),
+                    ])
+                })
+                .collect(),
+        )
+    });
+    JsonValue::Object(vec![
+        ("job_id".into(), JsonValue::string(ctx.job_id)),
+        (
+            "draft_path".into(),
+            JsonValue::string(draft_path.to_string_lossy()),
+        ),
+        ("citation_support".into(), ctx.summary.to_json()),
+        ("coherence".into(), ctx.coherence.to_json()),
+        (
+            "conflict_resolution".into(),
+            ctx.conflict_report.map_or(
+                JsonValue::Null,
+                crate::synthesis::ConflictResolutionReport::to_json,
+            ),
+        ),
+        (
+            "has_citation_exports".into(),
+            JsonValue::Bool(ctx.has_citation_exports),
+        ),
+        (
+            "code_safety_findings".into(),
+            JsonValue::u64(ctx.code_safety_findings as u64),
+        ),
+        (
+            "echo_corroboration_warnings".into(),
+            JsonValue::Array(echo_json),
+        ),
+        (
+            "nemalo_evidence_refs".into(),
+            JsonValue::u64(ctx.nemalo_evidence_refs as u64),
+        ),
+        ("nemalo_evidence_verified".into(), nemalo_check_json),
+        (
+            "stage_digest".into(),
+            ctx.digest.map_or(JsonValue::Null, JsonValue::string),
+        ),
+        (
+            "adaptive_decisions".into(),
+            JsonValue::u64(ctx.decisions_count as u64),
+        ),
+    ])
+}
+
 fn run_check_job<W: Write, E: Write>(
     data_dir: &DataDir,
     job_id: &str,
+    nemalo_root: Option<&Path>,
     as_json: bool,
     stdout: &mut W,
     stderr: &mut E,
@@ -3825,67 +3925,41 @@ fn run_check_job<W: Write, E: Write>(
         .map(|m| crate::synthesis::audit_conflict_resolution(&m, &draft));
     let has_citation_exports = citation_export_label(&layout).is_some();
     let code_safety_findings = count_draft_code_safety_findings(&draft);
-    let nemalo_evidence_refs = sources
-        .iter()
-        .filter(|s| {
-            s.url_or_citation.contains("nemaloevidence2:")
-                || s.url_or_citation.contains("nemaloevidence1:")
-        })
-        .count();
-
+    let echo_warnings = crate::passages::detect_echo_corroboration(layout.work_dir(), &sources);
+    let nemalo_tokens = crate::sources::extract_nemalo_evidence_refs(&sources);
+    let nemalo_verified = match verify_nemalo_job_tokens(nemalo_root, &nemalo_tokens) {
+        Ok(v) => v,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let any_nemalo_stale = nemalo_verified
+        .as_ref()
+        .is_some_and(|rows| rows.iter().any(|(_, ok, _)| !*ok));
+    let ctx = CheckJobTextView {
+        job_id,
+        summary: &summary,
+        coherence: &coherence,
+        conflict_report: conflict_report.as_ref(),
+        has_citation_exports,
+        code_safety_findings,
+        echo_warnings: &echo_warnings,
+        nemalo_evidence_refs: nemalo_tokens.len(),
+        nemalo_verified: nemalo_verified.as_deref(),
+        digest: digest.as_deref(),
+        decisions_count: decisions.len(),
+    };
     if as_json {
-        let doc = JsonValue::Object(vec![
-            ("job_id".into(), JsonValue::string(job_id)),
-            (
-                "draft_path".into(),
-                JsonValue::string(draft_path.to_string_lossy()),
-            ),
-            ("citation_support".into(), summary.to_json()),
-            ("coherence".into(), coherence.to_json()),
-            (
-                "conflict_resolution".into(),
-                conflict_report.as_ref().map_or(
-                    JsonValue::Null,
-                    crate::synthesis::ConflictResolutionReport::to_json,
-                ),
-            ),
-            (
-                "has_citation_exports".into(),
-                JsonValue::Bool(has_citation_exports),
-            ),
-            (
-                "code_safety_findings".into(),
-                JsonValue::u64(code_safety_findings as u64),
-            ),
-            (
-                "nemalo_evidence_refs".into(),
-                JsonValue::u64(nemalo_evidence_refs as u64),
-            ),
-            (
-                "stage_digest".into(),
-                digest.as_deref().map_or(JsonValue::Null, JsonValue::string),
-            ),
-            (
-                "adaptive_decisions".into(),
-                JsonValue::u64(decisions.len() as u64),
-            ),
-        ]);
-        let _ = write!(stdout, "{}", doc.to_pretty_string());
+        let _ = write!(
+            stdout,
+            "{}",
+            build_check_job_json(&ctx, &draft_path).to_pretty_string()
+        );
     } else {
-        let ctx = CheckJobTextView {
-            job_id,
-            summary: &summary,
-            coherence: &coherence,
-            conflict_report: conflict_report.as_ref(),
-            has_citation_exports,
-            code_safety_findings,
-            nemalo_evidence_refs,
-            digest: digest.as_deref(),
-            decisions_count: decisions.len(),
-        };
         print_check_job_text(stdout, &ctx);
     }
-    u8::from(!summary.all_cited_claims_supported)
+    u8::from(!summary.all_cited_claims_supported || any_nemalo_stale)
 }
 
 struct CheckJobTextView<'a> {
@@ -3895,7 +3969,9 @@ struct CheckJobTextView<'a> {
     conflict_report: Option<&'a crate::synthesis::ConflictResolutionReport>,
     has_citation_exports: bool,
     code_safety_findings: usize,
+    echo_warnings: &'a [crate::passages::EchoCorroborationWarning],
     nemalo_evidence_refs: usize,
+    nemalo_verified: Option<&'a [(String, bool, String)]>,
     digest: Option<&'a str>,
     decisions_count: usize,
 }
@@ -3927,12 +4003,45 @@ fn print_check_job_text<W: Write>(stdout: &mut W, ctx: &CheckJobTextView<'_>) {
     if ctx.has_citation_exports {
         let _ = writeln!(stdout, "citation_exports: present");
     }
+    if !ctx.echo_warnings.is_empty() {
+        let _ = writeln!(
+            stdout,
+            "echo_corroboration_warnings: {} potential duplicate/syndicated source pair(s)",
+            ctx.echo_warnings.len()
+        );
+        for w in ctx.echo_warnings {
+            let _ = writeln!(
+                stdout,
+                "  - [{}] and [{}]: {}",
+                w.source_a,
+                w.source_b,
+                sanitize_terminal_text(&w.reason)
+            );
+        }
+    }
     if ctx.nemalo_evidence_refs > 0 {
         let _ = writeln!(
             stdout,
             "nemalo_evidence_refs: {} portable token(s)",
             ctx.nemalo_evidence_refs
         );
+    }
+    if let Some(rows) = ctx.nemalo_verified {
+        let ok_count = rows.iter().filter(|(_, ok, _)| *ok).count();
+        let stale_count = rows.len().saturating_sub(ok_count);
+        let _ = writeln!(
+            stdout,
+            "nemalo_evidence_verified: {ok_count}/{} current ({stale_count} stale)",
+            rows.len()
+        );
+        for (tok, _ok, detail) in rows.iter().filter(|(_, ok, _)| !*ok) {
+            let _ = writeln!(
+                stdout,
+                "  - stale {}: {}",
+                sanitize_terminal_text(tok),
+                sanitize_terminal_text(detail)
+            );
+        }
     }
     if ctx.code_safety_findings > 0 {
         let _ = writeln!(stdout, "code_safety_findings: {}", ctx.code_safety_findings);

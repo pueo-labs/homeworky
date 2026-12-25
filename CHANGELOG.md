@@ -4,6 +4,19 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-25
+
+### Added
+- **Multi-hit bounded `nemalo` retrieval & live `homeworky check --nemalo-root` verification (`src/sources.rs`, `src/cli.rs`, Wave 96)**: adds `NemaloBackend::lookup_bounded_multi` (up to 3 deduplicated `(asset_id, unit)` hits per query with per-asset citation caching), forwards validated `--representation=<rep>` (`pdf-text/1`, `epub-text/2`) on `content read`, raises `is_safe_nemalo_evidence_ref` cap to `2,048` bytes for real ~725-byte base64url `nemaloevidence2:` tokens, and wires `--nemalo-root <dir>` into `homeworky check <job-id>` to run live `nemalo library evidence-check` and report `current` vs `stale` tokens alongside `echo_corroboration_warnings`.
+- **A+ Agent Harness scientific & academic verification upgrades (`src/harness.rs`, Wave 97)**: adds `<1ms` inline SI unit conversion verification (`verify_inline_si_conversions_in_text`, catching blunders like `500 g = 5.0 kg`), unclosed Markdown code-fence detection (`has_unclosed_code_fence`), static fenced-code safety advisories, source echo-corroboration advisories, and crisp 1-line `NEXT:` directives in `run_checks` and `instant_section_micro_check`.
+- **Cross-surface parity across MCP `2026-07-28`, Native TUI, and Desktop GUI (`crates/homeworky-mcp`, `crates/homeworky-tui`, `crates/homeworky-gui`, Wave 98)**: surfaces ledger-observed wall-clock ETA in MCP `plan` and Desktop GUI model hints, exposes `echo_corroboration_warnings` and `nemalo_evidence_refs` across MCP `status`/`check`, Native TUI Dashboard, and Desktop GUI Handoff & QA, and shows `[superseded]` / `[replaces M<n>]` badges in Desktop Class Context Studio.
+- **Prompt, Context, Loop, & Harness Engineering 2.0 (`src/harness.rs`, `src/deliver.rs`, Wave 99)**:
+  - Front-loaded XML-delimited static system prompt (`<role>`, `<workflow>`, `<constraints>`, `<uncertainty>`, `<voice>`) with uncertainty calibration and anti-evasion `word_count_min` detail-density scoring in `SRaR`.
+  - 3-tier context engineering ladder: Tier-1 disk offloading (`work/<job-id>/notes/tool-outputs/` for tool outputs `> 1,600` chars), Tier-2 rolling-window observation masking at 65% of served context (`HarnessEvent::ObservationMasked`), and Tier-3 `PROGRESS` compaction at 82%.
+  - Sliding-window `DoomLoopDetector` catching A-B-A-B `tool_cycle` repeats, whitespace-normalized A->B->A `state_oscillation`, and `failure_stagnation` (`HarnessEvent::DoomLoopDetected`).
+  - Programmatic small-model schema self-healing (`heal_tool_arguments` normalizing `title`/`content`/`paragraph_id`/`new_text`/`q`/`note` aliases).
+- **Live real-binary `nemalo` & Wave 99 validation report ([docs/eval/wave100-nemalo-and-harness2-eval.md](docs/eval/wave100-nemalo-and-harness2-eval.md), Wave 100)**: verified end-to-end against real `nemalo 0.5.0` / `v0.5.1` (`1/1 current`, `1/1 cited claims grounded`, `100%` coherence) plus deterministic Wave 96-99 tests (`tests/wave96_98_nemalo_harness_and_parity.rs`, `tests/wave99_context_loop_harness_engineering.rs`).
+
 ## [0.12.0] - 2026-12-25
 
 ### Added

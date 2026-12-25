@@ -199,6 +199,10 @@ pub struct JobSummary {
     pub conflict_resolution_line: String,
     /// Whether `references.bib` or `references.csl.json` exists in `output/<job-id>/`.
     pub has_citation_exports: bool,
+    /// Potential duplicate/syndicated source pair warning line (`detect_echo_corroboration`).
+    pub echo_warnings_line: String,
+    /// Portable Nemalo evidence token count line (`extract_nemalo_evidence_refs`).
+    pub nemalo_evidence_line: String,
     /// Input-digest reuse and adaptive decision log summary line.
     pub adaptive_status_line: String,
     /// Bound profile education level (`Unspecified` when unbound or blank).
@@ -718,49 +722,7 @@ impl TuiApp {
                 "Empty workspace.\n\nQuick start:\n1. homeworky profile set me --name \"Your Name\" --level \"first-year apprentice\"\n2. homeworky intake --job essay-1 --profile me --file prompt.txt\n3. homeworky run essay-1 --model gemma4:e2b\n\nOutput is always a draft to consider. Deliverable comes first."
                     .to_owned()
             },
-            |job| {
-                let mut extra = String::new();
-                if !job.course_bind_line.is_empty() {
-                    extra.push('\n');
-                    extra.push_str(&job.course_bind_line);
-                }
-                if !job.citation_support_line.is_empty() {
-                    extra.push_str("\nCitation support: ");
-                    extra.push_str(&job.citation_support_line);
-                }
-                if !job.claim_check_line.is_empty() {
-                    extra.push_str("\nClaim check sheet: ");
-                    extra.push_str(&job.claim_check_line);
-                }
-                if !job.harness_session_line.is_empty() {
-                    extra.push_str("\nA+ harness: ");
-                    extra.push_str(&job.harness_session_line);
-                }
-                if !job.coherence_line.is_empty() {
-                    extra.push_str("\nCoherence: ");
-                    extra.push_str(&job.coherence_line);
-                }
-                if !job.conflict_resolution_line.is_empty() {
-                    extra.push_str("\nConflict resolution: ");
-                    extra.push_str(&job.conflict_resolution_line);
-                }
-                if job.has_citation_exports {
-                    extra.push_str("\nCitation exports: references.bib / references.csl.json");
-                }
-                if !job.adaptive_status_line.is_empty() {
-                    extra.push('\n');
-                    extra.push_str(&job.adaptive_status_line);
-                }
-                format!(
-                    "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete{extra}\n\n--- Handoff Summary ---\n{}",
-                    job.title,
-                    job.profile_badge,
-                    job.effective_level_detail,
-                    job.route_context_summary,
-                    job.completed_stages,
-                    job.handoff
-                )
-            },
+            format_dashboard_job_detail,
         );
         let detail = Paragraph::new(detail_text)
             .wrap(Wrap { trim: false })
@@ -1158,6 +1120,19 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
     let conflict_resolution_line = read_conflict_resolution_summary(&layout).unwrap_or_default();
     let has_citation_exports = layout.output_dir().join("references.bib").is_file()
         || layout.output_dir().join("references.csl.json").is_file();
+    let echo_count =
+        homeworky::passages::detect_echo_corroboration(layout.work_dir(), &sources).len();
+    let echo_warnings_line = if echo_count > 0 {
+        format!("{echo_count} potential duplicate/syndicated source pair(s)")
+    } else {
+        String::new()
+    };
+    let nemalo_count = homeworky::sources::extract_nemalo_evidence_refs(&sources).len();
+    let nemalo_evidence_line = if nemalo_count > 0 {
+        format!("{nemalo_count} portable token(s)")
+    } else {
+        String::new()
+    };
     let adaptive_status_line = tui_adaptive_status_line(&layout);
     let course_bind_line =
         read_course_bind_summary(&layout).map_or_else(String::new, |cb| cb.status_line());
@@ -1174,6 +1149,8 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         coherence_line,
         conflict_resolution_line,
         has_citation_exports,
+        echo_warnings_line,
+        nemalo_evidence_line,
         adaptive_status_line,
         level,
         completed_stages: completed.min(9),
@@ -1340,4 +1317,56 @@ pub fn run_tui(data_dir: &DataDir) -> io::Result<()> {
             }
         }
     }
+}
+
+fn format_dashboard_job_detail(job: &JobSummary) -> String {
+    let mut extra = String::new();
+    if !job.course_bind_line.is_empty() {
+        extra.push('\n');
+        extra.push_str(&job.course_bind_line);
+    }
+    if !job.citation_support_line.is_empty() {
+        extra.push_str("\nCitation support: ");
+        extra.push_str(&job.citation_support_line);
+    }
+    if !job.claim_check_line.is_empty() {
+        extra.push_str("\nClaim check sheet: ");
+        extra.push_str(&job.claim_check_line);
+    }
+    if !job.harness_session_line.is_empty() {
+        extra.push_str("\nA+ harness: ");
+        extra.push_str(&job.harness_session_line);
+    }
+    if !job.coherence_line.is_empty() {
+        extra.push_str("\nCoherence: ");
+        extra.push_str(&job.coherence_line);
+    }
+    if !job.conflict_resolution_line.is_empty() {
+        extra.push_str("\nConflict resolution: ");
+        extra.push_str(&job.conflict_resolution_line);
+    }
+    if job.has_citation_exports {
+        extra.push_str("\nCitation exports: references.bib / references.csl.json");
+    }
+    if !job.echo_warnings_line.is_empty() {
+        extra.push_str("\nSource independence: ");
+        extra.push_str(&job.echo_warnings_line);
+    }
+    if !job.nemalo_evidence_line.is_empty() {
+        extra.push_str("\nNemalo evidence: ");
+        extra.push_str(&job.nemalo_evidence_line);
+    }
+    if !job.adaptive_status_line.is_empty() {
+        extra.push('\n');
+        extra.push_str(&job.adaptive_status_line);
+    }
+    format!(
+        "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete{extra}\n\n--- Handoff Summary ---\n{}",
+        job.title,
+        job.profile_badge,
+        job.effective_level_detail,
+        job.route_context_summary,
+        job.completed_stages,
+        job.handoff
+    )
 }

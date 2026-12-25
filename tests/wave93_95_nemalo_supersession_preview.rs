@@ -83,6 +83,13 @@ fn wave93_nemalo_evidence_token_validation_and_modern_contract() {
     assert!(is_safe_nemalo_evidence_ref(
         "nemaloevidence2:abc123_def-456"
     ));
+    let real_len_token = format!("nemaloevidence2:{}", "a".repeat(740));
+    assert!(
+        is_safe_nemalo_evidence_ref(&real_len_token),
+        "must accept real ~740-byte base64url nemaloevidence2 tokens"
+    );
+    let oversized_token = format!("nemaloevidence2:{}", "a".repeat(2050));
+    assert!(!is_safe_nemalo_evidence_ref(&oversized_token));
     assert!(is_safe_nemalo_evidence_ref("nemaloevidence1:legacy_tok"));
     assert!(!is_safe_nemalo_evidence_ref("--ref=bad"));
     assert!(!is_safe_nemalo_evidence_ref("nemaloevidence2:bad;rm -rf /"));

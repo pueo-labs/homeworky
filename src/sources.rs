@@ -260,6 +260,37 @@ pub trait NemaloBackend {
         query: &str,
         max_bytes: usize,
     ) -> Result<Option<NemaloHit>, SourceError>;
+
+    /// Searches and reads up to `max_hits` bounded excerpts (`1..=3`) for `query`.
+    /// Default implementation delegates to [`Self::lookup_bounded`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError`] if the underlying Nemalo command fails unexpectedly.
+    fn lookup_bounded_multi(
+        &self,
+        query: &str,
+        max_hits: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<NemaloHit>, SourceError> {
+        if max_hits == 0 {
+            return Ok(Vec::new());
+        }
+        Ok(self.lookup_bounded(query, max_bytes)?.into_iter().collect())
+    }
+}
+
+/// Extracts validated portable `nemaloevidence2:` / `nemaloevidence1:` tokens recorded in `sources`.
+#[must_use]
+pub fn extract_nemalo_evidence_refs(sources: &[SourceRecord]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sources {
+        let trimmed = s.url_or_citation.trim();
+        if is_safe_nemalo_evidence_ref(trimmed) && !out.iter().any(|x| x == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 /// Subprocess adapter driving the official `nemalo` CLI read-only (`search` + `content read`).
@@ -291,15 +322,26 @@ fn is_safe_nemalo_asset_id(id: &str) -> bool {
 
 /// Validates a portable `nemaloevidence2:` or `nemaloevidence1:` token before passing it to
 /// `nemalo library evidence-check` (rejects leading dashes, whitespace, and control chars).
+/// Real `nemaloevidence2:` base64url tokens containing 6 SHA-256 digests are ~720-900 bytes,
+/// so the upper bound is 2,048 bytes.
 #[must_use]
 pub fn is_safe_nemalo_evidence_ref(token: &str) -> bool {
     let min_len = "nemaloevidence2:".len() + 1;
     (token.starts_with("nemaloevidence2:") || token.starts_with("nemaloevidence1:"))
         && token.len() >= min_len
-        && token.len() <= 512
+        && token.len() <= 2048
         && token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-' | b'='))
+}
+
+fn is_safe_nemalo_representation(rep: &str) -> bool {
+    !rep.is_empty()
+        && rep.len() <= 48
+        && !rep.starts_with('-')
+        && rep
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
 }
 
 fn sanitize_single_line_meta(raw: &str) -> String {
@@ -472,49 +514,29 @@ fn sanitize_slug(raw: &str, fallback: &str) -> String {
     }
 }
 
-impl NemaloBackend for NemaloCli {
-    fn lookup_bounded(
+impl NemaloCli {
+    #[allow(clippy::too_many_arguments)]
+    fn read_bounded_hit(
         &self,
-        query: &str,
+        root_arg: &OsString,
+        asset_id: &str,
+        representation: Option<&str>,
+        title: String,
+        unit: u64,
         max_bytes: usize,
+        citation_meta: Option<String>,
     ) -> Result<Option<NemaloHit>, SourceError> {
-        let mut root_arg = OsString::from("--root=");
-        root_arg.push(&self.library_root);
-
-        let mut search_cmd = Command::new(&self.binary);
-        strip_api_key_env(&mut search_cmd);
-        let search = search_cmd
-            .args(["content", "search"])
-            .arg(&self.library_root)
-            .arg(format!("--query={query}"))
-            .arg("--json")
-            .output()?;
-        if !search.status.success() {
-            return Ok(None);
-        }
-        let search_parsed = json::parse(&String::from_utf8_lossy(&search.stdout))?;
-        let Some(val) = unwrap_nemalo_envelope(&search_parsed) else {
-            return Ok(None);
-        };
-        let Some(first) = val.get_array("hits").and_then(|arr| arr.first()) else {
-            return Ok(None);
-        };
-        let Some(asset_id) = first.get_str("asset_id").or_else(|| first.get_str("asset")) else {
-            return Ok(None);
-        };
-        if !is_safe_nemalo_asset_id(asset_id) {
-            return Ok(None);
-        }
-        let title = first.get_str("title").unwrap_or(query).to_owned();
-        let unit = first.get_u64("unit").unwrap_or(0);
-
         let mut read_cmd = Command::new(&self.binary);
         strip_api_key_env(&mut read_cmd);
-        let mut read = read_cmd
+        read_cmd
             .args(["content", "read"])
             .arg(&self.library_root)
-            .arg(&root_arg)
-            .arg(format!("--asset={asset_id}"))
+            .arg(root_arg)
+            .arg(format!("--asset={asset_id}"));
+        if let Some(rep) = representation.filter(|r| is_safe_nemalo_representation(r)) {
+            read_cmd.arg(format!("--representation={rep}"));
+        }
+        let mut read = read_cmd
             .arg(format!("--unit={unit}"))
             .arg(format!("--max-bytes={max_bytes}"))
             .arg("--evidence")
@@ -524,11 +546,15 @@ impl NemaloBackend for NemaloCli {
         if !read.status.success() {
             let mut fallback_cmd = Command::new(&self.binary);
             strip_api_key_env(&mut fallback_cmd);
-            read = fallback_cmd
+            fallback_cmd
                 .args(["content", "read"])
                 .arg(&self.library_root)
-                .arg(&root_arg)
-                .arg(format!("--asset={asset_id}"))
+                .arg(root_arg)
+                .arg(format!("--asset={asset_id}"));
+            if let Some(rep) = representation.filter(|r| is_safe_nemalo_representation(r)) {
+                fallback_cmd.arg(format!("--representation={rep}"));
+            }
+            read = fallback_cmd
                 .arg(format!("--unit={unit}"))
                 .arg(format!("--max-bytes={max_bytes}"))
                 .arg("--json")
@@ -564,7 +590,6 @@ impl NemaloBackend for NemaloCli {
             .and_then(|cov| cov.get_array("gaps"))
             .or_else(|| read_val.get_array("gaps"))
             .map_or(0, <[json::JsonValue]>::len);
-        let citation_meta = self.fetch_citation_summary(asset_id);
         Ok(Some(NemaloHit {
             title,
             asset_id: asset_id.to_owned(),
@@ -574,6 +599,88 @@ impl NemaloBackend for NemaloCli {
             gap_count,
             citation_meta,
         }))
+    }
+}
+
+impl NemaloBackend for NemaloCli {
+    fn lookup_bounded(
+        &self,
+        query: &str,
+        max_bytes: usize,
+    ) -> Result<Option<NemaloHit>, SourceError> {
+        Ok(self
+            .lookup_bounded_multi(query, 1, max_bytes)?
+            .into_iter()
+            .next())
+    }
+
+    fn lookup_bounded_multi(
+        &self,
+        query: &str,
+        max_hits: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<NemaloHit>, SourceError> {
+        let cap = max_hits.clamp(1, 3);
+        let mut root_arg = OsString::from("--root=");
+        root_arg.push(&self.library_root);
+
+        let mut search_cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut search_cmd);
+        let search = search_cmd
+            .args(["content", "search"])
+            .arg(&self.library_root)
+            .arg(format!("--query={query}"))
+            .arg("--json")
+            .output()?;
+        if !search.status.success() {
+            return Ok(Vec::new());
+        }
+        let search_parsed = json::parse(&String::from_utf8_lossy(&search.stdout))?;
+        let Some(val) = unwrap_nemalo_envelope(&search_parsed) else {
+            return Ok(Vec::new());
+        };
+        let Some(hits) = val.get_array("hits") else {
+            return Ok(Vec::new());
+        };
+
+        let mut results = Vec::new();
+        let mut seen_units: Vec<(String, u64)> = Vec::new();
+        let mut citation_cache: std::collections::HashMap<String, Option<String>> =
+            std::collections::HashMap::new();
+        for hit in hits {
+            if results.len() >= cap {
+                break;
+            }
+            let Some(asset_id) = hit.get_str("asset_id").or_else(|| hit.get_str("asset")) else {
+                continue;
+            };
+            if !is_safe_nemalo_asset_id(asset_id) {
+                continue;
+            }
+            let unit = hit.get_u64("unit").unwrap_or(0);
+            if seen_units.iter().any(|(a, u)| a == asset_id && *u == unit) {
+                continue;
+            }
+            seen_units.push((asset_id.to_owned(), unit));
+            let title = hit.get_str("title").unwrap_or(query).to_owned();
+            let representation = hit.get_str("representation");
+            let citation_meta = citation_cache
+                .entry(asset_id.to_owned())
+                .or_insert_with(|| self.fetch_citation_summary(asset_id))
+                .clone();
+            if let Some(read_hit) = self.read_bounded_hit(
+                &root_arg,
+                asset_id,
+                representation,
+                title,
+                unit,
+                max_bytes,
+                citation_meta,
+            )? {
+                results.push(read_hit);
+            }
+        }
+        Ok(results)
     }
 }
 
@@ -1991,7 +2098,22 @@ fn run_nemalo_lookups(
     let mut hits = 0_usize;
     let mut misses = 0_usize;
     for query in queries {
-        if let Some(hit) = nemalo.lookup_bounded(query, 4096)? {
+        let found = nemalo.lookup_bounded_multi(query, 3, 4096)?;
+        if found.is_empty() {
+            misses += 1;
+            continue;
+        }
+        for hit in found {
+            let url_or_citation = hit
+                .evidence_ref
+                .clone()
+                .unwrap_or_else(|| format!("nemalo:{}#unit={}", hit.asset_id, hit.unit));
+            if existing
+                .iter()
+                .any(|s| s.url_or_citation == url_or_citation)
+            {
+                continue;
+            }
             hits += 1;
             let seq = existing.len() + 1;
             let sid = format!("S{seq}");
@@ -2023,9 +2145,6 @@ fn run_nemalo_lookups(
             write_atomic(&full_path, doc.as_bytes())?;
             research_files.push(full_path);
 
-            let url_or_citation = hit
-                .evidence_ref
-                .unwrap_or_else(|| format!("nemalo:{}#unit={}", hit.asset_id, hit.unit));
             let rec = SourceRecord {
                 id: sid,
                 kind: SourceKind::NemaloBook,
@@ -2038,8 +2157,6 @@ fn run_nemalo_lookups(
             };
             append_source_record(&layout.sources_path(), &rec)?;
             existing.push(rec);
-        } else {
-            misses += 1;
         }
     }
     Ok((hits, misses))
