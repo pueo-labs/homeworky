@@ -141,7 +141,10 @@ pub fn classify_assignment_archetype(reqs: &Requirements, raw_prompt: &str) -> A
         || lower.contains("multiple-choice")
         || lower.contains("qcm")
         || lower.contains("opcion multiple")
-        || lower.contains("opción múltiple");
+        || lower.contains("opción múltiple")
+        || lower.contains("auswahlaufgabe")
+        || combined.contains("選択問題")
+        || combined.contains("객관식");
 
     if lower.contains("literature review")
         || lower.contains("systematic synthesis")
@@ -170,8 +173,14 @@ pub fn classify_assignment_archetype(reqs: &Requirements, raw_prompt: &str) -> A
         || lower.contains("par récurrence")
         || lower.contains("par recurrence")
         || lower.contains("demuestra")
+        || lower.contains("beweis")
+        || lower.contains("beweisen")
+        || lower.contains("vollständige induktion")
+        || lower.contains("vollstaendige induktion")
         || combined.contains("証明")
         || combined.contains("数学的帰納法")
+        || combined.contains("증명")
+        || combined.contains("귀납법")
         || lower.contains("bolzano")
     {
         return AssignmentArchetype::ProofOrFormalReasoning;
@@ -218,6 +227,9 @@ pub fn classify_assignment_archetype(reqs: &Requirements, raw_prompt: &str) -> A
         || lower.contains("linear equation")
         || lower.contains("slope-intercept")
         || lower.contains("fraction")
+        || lower.contains("rechenaufgabe")
+        || lower.contains("energieerhaltung")
+        || combined.contains("등비수열")
     {
         return AssignmentArchetype::MathOrStemProblemSet;
     }

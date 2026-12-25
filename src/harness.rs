@@ -1005,7 +1005,7 @@ pub fn evaluate_rubric_scoreboard(
     sources: &[SourceRecord],
     hard_failures: usize,
 ) -> RubricScoreboard {
-    let draft_lower = draft.to_ascii_lowercase();
+    let draft_folded = crate::helpers::fold_latin_diacritics(draft);
     let mut covered = 0usize;
     let mut total = 0usize;
     let mut missing = Vec::new();
@@ -1013,7 +1013,7 @@ pub fn evaluate_rubric_scoreboard(
 
     for (idx, task) in reqs.tasks.iter().enumerate() {
         total += 1;
-        if text_covers_item_keywords(&draft_lower, &task.description) {
+        if text_covers_item_keywords(&draft_folded, &task.description) {
             covered += 1;
         } else {
             missing.push(format!(
@@ -1026,7 +1026,7 @@ pub fn evaluate_rubric_scoreboard(
     for (idx, crit) in reqs.rubric.iter().enumerate() {
         total += 1;
         let combined = format!("{} {}", crit.name, crit.description);
-        if text_covers_item_keywords(&draft_lower, &combined) {
+        if text_covers_item_keywords(&draft_folded, &combined) {
             covered += 1;
         } else {
             missing.push(format!(
@@ -1038,7 +1038,7 @@ pub fn evaluate_rubric_scoreboard(
     }
     for h in &reqs.format_rules.required_headings {
         total += 1;
-        if draft_lower.contains(&h.to_ascii_lowercase()) {
+        if draft_folded.contains(&crate::helpers::fold_latin_diacritics(h)) {
             covered += 1;
         } else {
             missing.push(format!("Heading '{h}'"));
@@ -1094,7 +1094,17 @@ pub fn evaluate_rubric_scoreboard(
     }
 }
 
-fn text_covers_item_keywords(draft_lower: &str, item_text: &str) -> bool {
+fn is_cjk_or_hangul(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+            | 0x3400..=0x4DBF // CJK Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xAC00..=0xD7AF // Hangul Syllables
+    )
+}
+
+fn text_covers_item_keywords(draft_folded: &str, item_text: &str) -> bool {
     const STOPS: &[&str] = &[
         "about",
         "after",
@@ -1153,19 +1163,32 @@ fn text_covers_item_keywords(draft_lower: &str, item_text: &str) -> bool {
         "write",
         "your",
     ];
+    let folded_item = crate::helpers::fold_latin_diacritics(item_text);
     let mut keys: Vec<String> = Vec::new();
-    for raw in item_text.split(|c: char| !c.is_alphanumeric() && c != '_') {
-        let w = raw.to_ascii_lowercase();
-        if w.len() >= 4 && !STOPS.contains(&w.as_str()) && !keys.contains(&w) {
-            keys.push(w);
+    for raw in folded_item.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.chars().any(is_cjk_or_hangul) {
+            let script_chars: Vec<char> = raw.chars().filter(|&c| is_cjk_or_hangul(c)).collect();
+            for win in script_chars.windows(2) {
+                let bg: String = win.iter().collect();
+                if !keys.contains(&bg) {
+                    keys.push(bg);
+                }
+            }
+            continue;
+        }
+        if raw.len() >= 4 && !STOPS.contains(&raw) && !keys.contains(&raw.to_owned()) {
+            keys.push(raw.to_owned());
         }
     }
     if keys.is_empty() {
-        return !draft_lower.trim().is_empty();
+        return !draft_folded.trim().is_empty();
     }
     let hits = keys
         .iter()
-        .filter(|k| draft_lower.contains(k.as_str()))
+        .filter(|k| draft_folded.contains(k.as_str()))
         .count();
     let needed = if keys.len() <= 2 {
         1
@@ -1389,6 +1412,28 @@ fn evaluate_draft_checks(
                 "Code safety note: {code_findings} privileged/unsafe primitive(s) detected in fenced code blocks (verify they are requested by the assignment)."
             );
         }
+    }
+
+    // Multi-archetype A+ grading checks (Markdown tables, MCQ selection, induction proof
+    // structure, and target-language fidelity).
+    for tbl_issue in check_markdown_table_integrity(&draft).into_iter().take(3) {
+        hard_failures.push(format!("table error: {tbl_issue}"));
+        let _ = writeln!(out, "  - TABLE ERROR: {tbl_issue}");
+    }
+    let brief_raw = fs::read_to_string(layout.framing_brief_path()).unwrap_or_default();
+    if let Some(mcq_err) = check_mcq_selection_present(&brief_raw, &draft) {
+        hard_failures.push(mcq_err.clone());
+        let _ = writeln!(out, "  - MCQ ERROR: {mcq_err}");
+    }
+    if let Some(proof_err) = check_induction_proof_structure(&brief_raw, &draft) {
+        hard_failures.push(proof_err.clone());
+        let _ = writeln!(out, "  - PROOF ERROR: {proof_err}");
+    }
+    if let Ok(bind) = ProfileBind::read_from_job(layout)
+        && let Some(lang_err) = check_target_language_fidelity(&draft, &bind, &brief_raw)
+    {
+        hard_failures.push(lang_err.clone());
+        let _ = writeln!(out, "  - LANGUAGE ERROR: {lang_err}");
     }
 
     // Source independence (echo corroboration) advisory so the draft never treats mirrors as
@@ -3143,6 +3188,378 @@ fn count_harness_code_safety_findings(draft: &str) -> usize {
         .sum()
 }
 
+/// Checks Markdown tables in `draft` (outside code fences) for empty/placeholder data cells
+/// (`""`, `TBD`, `???`, `___`, `TODO`) and mismatched column counts across rows.
+#[must_use]
+pub fn check_markdown_table_integrity(draft: &str) -> Vec<String> {
+    let mut issues = Vec::new();
+    let mut in_fence: Option<char> = None;
+    let mut expected_cols: Option<usize> = None;
+    let mut saw_sep = false;
+
+    for (idx, raw) in draft.lines().enumerate() {
+        let trimmed = raw.trim();
+        if let Some(ch) = in_fence {
+            if (ch == '`' && trimmed.starts_with("```"))
+                || (ch == '~' && trimmed.starts_with("~~~"))
+            {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            in_fence = Some('`');
+            expected_cols = None;
+            saw_sep = false;
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+            expected_cols = None;
+            saw_sep = false;
+            continue;
+        }
+        if !(trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3) {
+            expected_cols = None;
+            saw_sep = false;
+            continue;
+        }
+        let cells: Vec<&str> = trimmed[1..trimmed.len() - 1]
+            .split('|')
+            .map(str::trim)
+            .collect();
+        let is_sep_row = !cells.is_empty()
+            && cells
+                .iter()
+                .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')));
+        if expected_cols.is_none() {
+            expected_cols = Some(cells.len());
+            saw_sep = false;
+            continue;
+        }
+        if is_sep_row {
+            saw_sep = true;
+            if Some(cells.len()) != expected_cols {
+                issues.push(format!(
+                    "table separator row (line {}) has {} columns, header has {}",
+                    idx + 1,
+                    cells.len(),
+                    expected_cols.unwrap_or(0)
+                ));
+            }
+            continue;
+        }
+        if saw_sep {
+            if Some(cells.len()) != expected_cols {
+                issues.push(format!(
+                    "table data row (line {}) has {} columns, expected {}",
+                    idx + 1,
+                    cells.len(),
+                    expected_cols.unwrap_or(0)
+                ));
+            }
+            for cell in &cells {
+                let lower = cell.to_ascii_lowercase();
+                if cell.is_empty()
+                    || matches!(lower.as_str(), "tbd" | "todo" | "???" | "...")
+                    || cell.contains("___")
+                {
+                    issues.push(format!(
+                        "table data row (line {}) contains incomplete/placeholder cell '{cell}'",
+                        idx + 1
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    issues
+}
+
+/// When `brief_raw` contains explicit MCQ choices (`A)`/`B)`/`C)` or `A.`/`B.`/`C.`), checks
+/// that `draft` states an explicit option letter (`A`-`D`) rather than omitting the choice.
+#[must_use]
+pub fn check_mcq_selection_present(brief_raw: &str, draft: &str) -> Option<String> {
+    let bl = brief_raw.to_ascii_lowercase();
+    let has_mcq = (bl.contains("a)") && bl.contains("b)") && bl.contains("c)"))
+        || (bl.contains("\na.") && bl.contains("\nb.") && bl.contains("\nc."));
+    if !has_mcq {
+        return None;
+    }
+    let has_choice = draft.lines().any(|line| {
+        let l = line.trim();
+        let up = l.to_ascii_uppercase();
+        [
+            "A)",
+            "B)",
+            "C)",
+            "D)",
+            "**A**",
+            "**B**",
+            "**C**",
+            "**D**",
+            "OPTION A",
+            "OPTION B",
+            "OPTION C",
+            "OPTION D",
+            "ANSWER: A",
+            "ANSWER: B",
+            "ANSWER: C",
+            "ANSWER: D",
+            "ANSWER IS A",
+            "ANSWER IS B",
+            "ANSWER IS C",
+            "ANSWER IS D",
+            "CHOICE A",
+            "CHOICE B",
+            "CHOICE C",
+            "CHOICE D",
+            "REPONSE : A",
+            "REPONSE : B",
+            "REPONSE : C",
+            "REPONSE : D",
+            "RESPUESTA: A",
+            "RESPUESTA: B",
+            "RESPUESTA: C",
+            "RESPUESTA: D",
+            "ANTWORT: A",
+            "ANTWORT: B",
+            "ANTWORT: C",
+            "ANTWORT: D",
+        ]
+        .iter()
+        .any(|pat| up.contains(pat))
+            || ["A", "B", "C", "D"].iter().any(|letter| {
+                up.contains(&format!("**{letter})"))
+                    || up.contains(&format!("({letter})"))
+                    || up.contains(&format!(": {letter}"))
+                    || up.contains(&format!(" {letter}."))
+            })
+    });
+    if has_choice {
+        None
+    } else {
+        Some("multiple-choice question appears unanswered: explicitly state the chosen option letter (A, B, C, or D) and brief justification".into())
+    }
+}
+
+/// When `brief_raw` explicitly requests a proof by mathematical induction (EN/FR/ES/DE/JA/KO),
+/// verifies that both a base-case anchor and an inductive-step anchor appear in `draft`.
+#[must_use]
+pub fn check_induction_proof_structure(brief_raw: &str, draft: &str) -> Option<String> {
+    let folded_brief = crate::helpers::fold_latin_diacritics(brief_raw);
+    let asks_induction = folded_brief.contains("mathematical induction")
+        || folded_brief.contains("by induction")
+        || folded_brief.contains("par recurrence")
+        || folded_brief.contains("por induccion")
+        || folded_brief.contains("vollstandige induktion")
+        || folded_brief.contains("vollstaendige induktion")
+        || brief_raw.contains("数学的帰納法")
+        || brief_raw.contains("수학적 귀납법");
+    if !asks_induction {
+        return None;
+    }
+    let folded_draft = crate::helpers::fold_latin_diacritics(draft);
+    let has_base = [
+        "base case",
+        "initialisation",
+        "initialization",
+        "caso base",
+        "induktionsanfang",
+        "n = 0",
+        "n = 1",
+        "n=0",
+        "n=1",
+    ]
+    .iter()
+    .any(|k| folded_draft.contains(k))
+        || draft.contains("基底")
+        || draft.contains("初期")
+        || draft.contains("n=1")
+        || draft.contains("n = 1");
+    let has_step = [
+        "inductive step",
+        "induction hypothesis",
+        "inductive hypothesis",
+        "heredite",
+        "paso inductivo",
+        "hipotesis",
+        "induktionsschritt",
+        "induktionsvoraussetzung",
+        "k + 1",
+        "k+1",
+        "n + 1",
+        "n+1",
+    ]
+    .iter()
+    .any(|k| folded_draft.contains(k))
+        || draft.contains("帰納")
+        || draft.contains("仮定")
+        || draft.contains("귀납")
+        || draft.contains("가정");
+
+    match (has_base, has_step) {
+        (true, true) => None,
+        (false, true) => Some(
+            "induction proof is missing an explicit base case (e.g. n = 0 or n = 1 / initialisation)".into(),
+        ),
+        (true, false) => Some(
+            "induction proof is missing an explicit inductive step / induction hypothesis (k -> k + 1 / heredite)".into(),
+        ),
+        (false, false) => Some(
+            "induction proof is missing both base case and inductive step".into(),
+        ),
+    }
+}
+
+fn detect_expected_non_english_target(
+    profile: &ProfileBind,
+    brief_raw: &str,
+) -> Option<&'static str> {
+    let lang_l = profile.language.to_ascii_lowercase();
+    let loc_l = profile.locale.to_ascii_lowercase();
+    let brief_l = brief_raw.to_ascii_lowercase();
+    if lang_l.contains("japan") || loc_l.starts_with("ja") || brief_raw.contains("日本語で") {
+        Some("Japanese")
+    } else if lang_l.contains("korea") || loc_l.starts_with("ko") || brief_raw.contains("한국어로")
+    {
+        Some("Korean")
+    } else if lang_l.contains("french")
+        || lang_l.contains("fran")
+        || loc_l.starts_with("fr")
+        || brief_l.contains("en français")
+        || brief_l.contains("en francais")
+    {
+        Some("French")
+    } else if lang_l.contains("span")
+        || lang_l.contains("espa")
+        || loc_l.starts_with("es")
+        || brief_l.contains("en español")
+        || brief_l.contains("en espanol")
+    {
+        Some("Spanish")
+    } else if lang_l.contains("german")
+        || lang_l.contains("deutsch")
+        || loc_l.starts_with("de")
+        || brief_l.contains("auf deutsch")
+    {
+        Some("German")
+    } else {
+        None
+    }
+}
+
+fn count_latin_language_hits(words: &[&str], target: &str) -> usize {
+    const FR: &[&str] = &[
+        "les", "des", "une", "dans", "pour", "avec", "est", "que", "qui", "par",
+    ];
+    const ES: &[&str] = &[
+        "los", "las", "una", "para", "con", "que", "por", "como", "del", "esta",
+    ];
+    const DE: &[&str] = &[
+        "der", "die", "das", "und", "eine", "einer", "mit", "fuer", "fur", "ist", "aus", "sich",
+    ];
+    let list = match target {
+        "French" => FR,
+        "Spanish" => ES,
+        _ => DE,
+    };
+    words.iter().filter(|w| list.contains(w)).count()
+}
+
+/// Checks that a non-English assignment/profile (`ja`, `ko`, `fr`, `es`, `de`) was not
+/// accidentally drafted in English.
+#[must_use]
+pub fn check_target_language_fidelity(
+    draft: &str,
+    profile: &ProfileBind,
+    brief_raw: &str,
+) -> Option<String> {
+    let target = detect_expected_non_english_target(profile, brief_raw)?;
+    if crate::helpers::count_chars_no_space(draft) < 40 {
+        return None;
+    }
+    match target {
+        "Japanese" => {
+            let jp = draft
+                .chars()
+                .filter(|&c| matches!(c as u32, 0x3040..=0x30FF | 0x4E00..=0x9FFF))
+                .count();
+            (jp < 8).then(|| {
+                "target language mismatch: assignment expects Japanese, but draft has almost no Japanese script".into()
+            })
+        }
+        "Korean" => {
+            let ko = draft
+                .chars()
+                .filter(|&c| matches!(c as u32, 0xAC00..=0xD7AF))
+                .count();
+            (ko < 8).then(|| {
+                "target language mismatch: assignment expects Korean, but draft has almost no Hangul script".into()
+            })
+        }
+        "French" | "Spanish" | "German" => {
+            let folded = crate::helpers::fold_latin_diacritics(draft);
+            let words: Vec<&str> = folded
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|w| !w.is_empty())
+                .collect();
+            if words.len() < 25 {
+                return None;
+            }
+            let en_hits = words
+                .iter()
+                .filter(|&&w| {
+                    matches!(
+                        w,
+                        "the" | "and" | "that" | "with" | "this" | "from" | "which" | "because"
+                    )
+                })
+                .count();
+            let target_hits = count_latin_language_hits(&words, target);
+            (en_hits >= 6 && target_hits <= 1).then(|| {
+                format!(
+                    "target language mismatch: assignment expects {target}, but draft appears to be written in English"
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Normalizes European decimal commas (`0,50` -> `0.50`, `9,8` -> `9.8`) while leaving
+/// English thousands separators (`1,000`) untouched.
+fn normalize_decimal_commas_in_line(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b','
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            let frac_digits = bytes[i + 1..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            // Treat 1, 2, or >= 4 fractional digits as decimal comma (`9,8`, `0,50`, `3,1416`);
+            // preserve 3-digit grouping (`1,000`) unless the integer part is `0` (`0,125`).
+            let int_is_zero = bytes[i - 1] == b'0' && (i == 1 || !bytes[i - 2].is_ascii_digit());
+            if frac_digits != 3 || int_is_zero {
+                out.push('.');
+                i += 1;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Deterministically checks explicit inline SI unit conversions (`<num1> <unit1> = <num2> <unit2>`,
 /// e.g. `500 g = 0.5 kg`, `2.5 km = 2500 m`) using exact rational conversion in `src/checks.rs`,
 /// skipping fenced code blocks, headings, tables, and compound arithmetic expressions.
@@ -3177,7 +3594,9 @@ pub fn verify_inline_si_conversions_in_text(text: &str) -> (usize, Vec<String>) 
         {
             continue;
         }
-        let normalized = raw_trimmed.replace('\u{2248}', "=").replace('`', " ");
+        let normalized = normalize_decimal_commas_in_line(raw_trimmed)
+            .replace('\u{2248}', "=")
+            .replace('`', " ");
         let tokens: Vec<&str> = normalized.split_whitespace().collect();
         for i in 0..tokens.len().saturating_sub(4) {
             if i > 0 && matches!(tokens[i - 1], "+" | "-" | "*" | "/" | "^" | "=") {
@@ -3250,7 +3669,7 @@ pub fn verify_inline_arithmetic_in_text(text: &str) -> (usize, Vec<String>) {
         {
             continue;
         }
-        let normalized = raw_trimmed
+        let normalized = normalize_decimal_commas_in_line(raw_trimmed)
             .replace('\u{00f7}', "/")
             .replace('\u{00d7}', "*")
             .replace('\u{2248}', "=")

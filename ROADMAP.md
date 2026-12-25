@@ -269,6 +269,11 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Wave 99: Implemented 2025-2026 Prompt, Context, Loop, & Harness Engineering 2.0 in `src/harness.rs`: static XML-delimited prompt with uncertainty calibration and anti-evasion `SRaR` detail density, 3-tier context ladder (disk offloading to `notes/tool-outputs/` -> 65% rolling observation masking -> 82% `PROGRESS` compaction), sliding-window `DoomLoopDetector` (`tool_cycle`, whitespace-normalized `state_oscillation`, `failure_stagnation`), and programmatic small-model argument self-healing (`heal_tool_arguments`; `tests/wave99_context_loop_harness_engineering.rs`).
 - Wave 100: Verified end-to-end against the real installed `nemalo` Go binary (`1/1 current`, `1/1 cited claims grounded`, `100%` coherence), catching and fixing PDF `--representation` forwarding and 725-byte `nemaloevidence2:` token bounds ([docs/eval/wave100-nemalo-and-harness2-eval.md](docs/eval/wave100-nemalo-and-harness2-eval.md)), and bumped to `0.13.0`.
 
+### Waves 101-103: All-20 K-to-PhD Multilingual A+ Verification Matrix (`v0.14.0`, complete)
+- Wave 101: Fixed multi-task sub-paragraph word-limit poisoning in `extract_length_bounds` (`src/helpers.rs`), added German `woerter`/`woertern` support, and expanded Korean/German/Japanese archetype classification (`src/student_workflow.rs`).
+- Wave 102: Added CJK/Hangul 2-char bigram + Latin diacritic-folded `SRaR` scoring, European decimal-comma arithmetic/SI normalization (`0,50 * 9,8 = 4,9`), and four deterministic A+ grading gates in `src/harness.rs` (Markdown table integrity, MCQ selection, multilingual induction proof structure, and target-language fidelity).
+- Wave 103: Added `tests/wave101_103_all_20_aplus_matrix.rs` auditing all 20 benchmark assignments (`examples/01..20`) and bumped to `0.14.0`.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

@@ -702,24 +702,64 @@ fn strip_problem_prefix(line: &str) -> Option<&str> {
     None
 }
 
-/// Extracts word-count and page-count bounds when explicitly stated in the assignment
-/// (English, French, Spanish, and German units and range connectors).
-#[must_use]
-pub fn extract_length_bounds(text: &str) -> LengthBounds {
-    let mut bounds = LengthBounds::default();
-    let folded = fold_latin_diacritics(&text.to_lowercase());
-    let tokens: Vec<String> = folded
+fn is_numbered_subtask_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return false;
+    }
+    let rest = &trimmed[digits..];
+    rest.starts_with(". ") || rest.starts_with(") ")
+}
+
+fn length_scope_tokens(text: &str) -> Vec<String> {
+    let numbered_lines = text.lines().filter(|l| is_numbered_subtask_line(l)).count();
+    let scope_text = if numbered_lines >= 2 {
+        text.lines()
+            .filter(|l| !is_numbered_subtask_line(l))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        text.to_owned()
+    };
+    fold_latin_diacritics(&scope_text.to_lowercase())
         .split_whitespace()
         .map(|t| t.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
-        .collect();
+        .collect()
+}
+
+fn is_word_length_unit(tok: &str) -> bool {
+    matches!(
+        tok,
+        "word"
+            | "words"
+            | "mot"
+            | "mots"
+            | "palabra"
+            | "palabras"
+            | "wort"
+            | "worter"
+            | "wortern"
+            | "woerter"
+            | "woertern"
+    )
+}
+
+/// Extracts whole-document word-count and page-count bounds when explicitly stated in the
+/// assignment (English, French, Spanish, and German units and range connectors).
+///
+/// When an assignment contains multiple numbered subtasks (`>= 2`), length ranges scoped inside
+/// an individual numbered subtask line (for example `"4. Write one short paragraph (80 to 120 words)"`)
+/// are not promoted to whole-document word limits so earlier tasks are never truncated.
+#[must_use]
+pub fn extract_length_bounds(text: &str) -> LengthBounds {
+    let mut bounds = LengthBounds::default();
+    let tokens = length_scope_tokens(text);
 
     for (i, tok) in tokens.iter().enumerate() {
-        let is_word_unit = matches!(
-            tok.as_str(),
-            "word" | "words" | "mot" | "mots" | "palabra" | "palabras" | "wort" | "worter"
-        );
+        let is_word_unit = is_word_length_unit(tok);
         let is_page_unit = matches!(
             tok.as_str(),
             "page" | "pages" | "pagina" | "paginas" | "seite" | "seiten"
@@ -1102,7 +1142,7 @@ pub fn detect_output_mode(text: &str) -> Option<OutputMode> {
     }
 }
 
-fn fold_latin_diacritics(text: &str) -> String {
+pub(crate) fn fold_latin_diacritics(text: &str) -> String {
     text.to_lowercase()
         .chars()
         .map(|c| match c {

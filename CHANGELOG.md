@@ -4,6 +4,16 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-25
+
+### Fixed and Added
+- **Multi-task sub-paragraph length isolation & German/Korean/Japanese intake precision (`src/helpers.rs`, `src/student_workflow.rs`, Wave 101)**: prevents numbered sub-task paragraph budgets (such as `"4. Write one short paragraph (80 to 120 words)"` in Grade 8 STEM/Humanities or `"3. Quellenkritik ... 100 bis 150 Woertern"` in German Gymnasium Q2) from poisoning whole-document `word_count_max` across multi-task assignments, adds German `woerter`/`woertern`/`wortern` length tokens, and adds Korean (`증명`/`귀납법`/`객관식`/`등비수열`) and German (`beweis`/`beweisen`/`auswahlaufgabe`/`rechenaufgabe`) archetype classification.
+- **Multilingual CJK/Hangul `SRaR`, European decimal-comma math/SI, and 4 multi-archetype A+ grading gates (`src/harness.rs`, Wave 102)**:
+  - Upgrades `evaluate_rubric_scoreboard` (`text_covers_item_keywords`) with CJK/Hangul 2-character overlapping bigram matching and Latin diacritic folding so Japanese, Korean, French, Spanish, and German rubrics score accurately without external tokenizers.
+  - Adds European decimal-comma normalization (`0,50 * 9,8 = 4,9`, `0,50 kg = 500 g`, while preserving `1,000` thousands separators) to `<1ms` inline arithmetic and SI conversion checks.
+  - Adds four deterministic A+ grading gates inside `evaluate_draft_checks`: Markdown table integrity (`check_markdown_table_integrity`, catching empty/placeholder cells and mismatched column counts), MCQ option-letter selection (`check_mcq_selection_present`), multilingual mathematical induction structure (`check_induction_proof_structure`, requiring both base case and inductive step in EN/FR/ES/DE/JA/KO), and target-language fidelity (`check_target_language_fidelity`, catching accidental English output on non-English assignments).
+- **All-20 K-to-PhD Multilingual Verification Matrix (`tests/wave101_103_all_20_aplus_matrix.rs`, Wave 103)**: audits all 20 benchmark assignments (`examples/01..20`) through intake, workflow classification, length bounds, CJK/Hangul `SRaR`, European decimal-comma math/SI, and all four deterministic A+ grading gates.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added
