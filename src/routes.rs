@@ -486,7 +486,24 @@ pub fn probe_local_openai(raw_url: &str, timeout: Duration) -> DetectedRoute {
 
     match http::get_json(&endpoint, "/v1/models", timeout) {
         Ok(resp) if (200..300).contains(&resp.status) => {
-            let models = parse_openai_model_ids(&resp.body);
+            let raw_models = parse_openai_model_ids(&resp.body);
+            let remote_models = probe_ollama_remote_models(&endpoint, timeout);
+            let mut models = Vec::with_capacity(raw_models.len());
+            let mut skipped_cloud = 0usize;
+            for m in raw_models {
+                if is_cloud_proxied_local_model(&m) || remote_models.contains(&m) {
+                    skipped_cloud += 1;
+                } else {
+                    models.push(m);
+                }
+            }
+            let telemetry_note = if skipped_cloud > 0 {
+                format!(
+                    "loopback only; zero external network (excluded {skipped_cloud} cloud-proxied tag(s))"
+                )
+            } else {
+                "loopback only; zero external network".into()
+            };
             DetectedRoute {
                 id: "local-openai".into(),
                 kind: RouteKind::LocalOpenAi,
@@ -495,7 +512,7 @@ pub fn probe_local_openai(raw_url: &str, timeout: Duration) -> DetectedRoute {
                 enabled: true,
                 detail: format!("http://{}", endpoint.host_label()),
                 models,
-                telemetry_note: "loopback only; zero external network".into(),
+                telemetry_note,
                 policy_notice: None,
             }
         }
@@ -522,6 +539,54 @@ pub fn probe_local_openai(raw_url: &str, timeout: Duration) -> DetectedRoute {
             policy_notice: None,
         },
     }
+}
+
+/// Returns `true` when `model` looks like a cloud-proxied tag served through a local daemon
+/// (for example Ollama's `:cloud` or `-cloud` proxy tags). Loopback alone is not billing proof:
+/// local-only `$0` routes refuse cloud-proxied tags fail-closed.
+#[must_use]
+pub fn is_cloud_proxied_local_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.ends_with(":cloud")
+        || lower.ends_with("-cloud")
+        || lower.contains(":cloud-")
+        || lower.contains("/cloud:")
+}
+
+/// Probes Ollama's `/api/tags` endpoint for models carrying `remote_host` or `remote_model`
+/// metadata (indicating cloud-proxied execution rather than on-device `$0` inference).
+/// Returns an empty set cleanly on non-Ollama servers or unreachable endpoints.
+fn probe_ollama_remote_models(
+    endpoint: &LoopbackEndpoint,
+    timeout: Duration,
+) -> std::collections::HashSet<String> {
+    let mut remote = std::collections::HashSet::new();
+    let Ok(resp) = http::get_json(endpoint, "/api/tags", timeout) else {
+        return remote;
+    };
+    if !(200..300).contains(&resp.status) {
+        return remote;
+    }
+    let Ok(val) = json::parse(&resp.body) else {
+        return remote;
+    };
+    let Some(models) = val.get_array("models") else {
+        return remote;
+    };
+    for item in models {
+        let has_remote_host = item
+            .get_str("remote_host")
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_remote_model = item
+            .get_str("remote_model")
+            .is_some_and(|s| !s.trim().is_empty());
+        if (has_remote_host || has_remote_model)
+            && let Some(name) = item.get_str("name").or_else(|| item.get_str("model"))
+        {
+            remote.insert(name.to_owned());
+        }
+    }
+    remote
 }
 
 /// Parses model IDs from an OpenAI-compatible `GET /v1/models` JSON response.
@@ -1527,6 +1592,12 @@ impl RouteAdapter for LocalOpenAiAdapter {
                 "invalid local model identifier".into(),
             ));
         }
+        if is_cloud_proxied_local_model(&req.model) {
+            return Err(RouteError::Protocol(format!(
+                "refusing cloud-proxied model '{}' on local-only route (loopback alone is not billing proof; choose an on-device local model or enable an explicit cloud route)",
+                req.model
+            )));
+        }
         if (self.options.num_ctx.is_some() || self.options.think.is_some())
             && let Some(native_reply) = self.call_ollama_native_chat(req)?
         {
@@ -1637,6 +1708,12 @@ impl RouteAdapter for LocalOpenAiAdapter {
             return Err(RouteError::Protocol(
                 "invalid local model identifier".into(),
             ));
+        }
+        if is_cloud_proxied_local_model(&req.model) {
+            return Err(RouteError::Protocol(format!(
+                "refusing cloud-proxied model '{}' on local-only route (loopback alone is not billing proof; choose an on-device local model or enable an explicit cloud route)",
+                req.model
+            )));
         }
         if (self.options.num_ctx.is_some() || self.options.think.is_some())
             && let Some(native_reply) = self.call_ollama_native_chat_multi(req)?

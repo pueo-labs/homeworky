@@ -4,6 +4,20 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
+### Added
+- **Fail-closed local cloud-proxy guard (`src/routes.rs`, Wave 92)**: refuses cloud-proxied tags (`:cloud`, `-cloud`, `/cloud`) on `LocalOpenAiAdapter` and filters Ollama `/api/tags` models carrying `remote_host` or `remote_model` metadata during `probe_local_openai` so loopback alone can never silently route to cloud billing.
+- **Automatic local wall-clock ETA in `homeworky plan` (`src/planner.rs`, `src/cli.rs`, Wave 92)**: computes observed `tok/s` and mean seconds per call purely from prior `work/*/ledger.jsonl` records (`observe_local_throughput`) and displays `Estimated wall-clock time` in dry-run plans with zero extra subcommands or model calls.
+- **Source echo corroboration detection & retraction-impact tracing (`src/passages.rs`, `src/deliver.rs`, Wave 92)**: `detect_echo_corroboration` flags independent sources sharing a canonical URL, DOI, arXiv ID, or `>= 50%` 5-word text shingle overlap directly under `### Source independence notes` in `handoff.md`; `trace_source_impact_paragraphs` deterministically identifies exact `[P<n>]` paragraphs affected when a source changes (`tests/wave92_ecosystem_patterns.rs`).
+- **Explicit per-page PDF coverage-gap reporting (`crates/homeworky-docs/src/pdf.rs`, `lib.rs`, Wave 92)**: records 1-based `unreadable_pages` on mixed text + scanned PDFs and emits a plain-language `PDF coverage gap` warning instead of silently dropping image-only pages (`crates/homeworky-docs/tests/wave92_pdf_coverage_gaps.rs`).
+- **Modern optional `nemalo` evidence & citation contract (`src/sources.rs`, `src/cli.rs`, Wave 93)**: aligns `NemaloCli` with live `nemalo v0.5.0+` JSON envelopes (`content search <library> --query=... --json`, `content read <library> --root=<library> --asset=... --unit=... --max-bytes=... --evidence --json` with fallback), validates portable `nemaloevidence2:` / `nemaloevidence1:` tokens (`is_safe_nemalo_evidence_ref`), fetches compact CSL-JSON bibliographic metadata via `nemalo library citation`, adds batch `NemaloCli::verify_evidence_refs` (`nemalo library evidence-check`), persists located coverage gaps into `research/nemalo-NN.md`, and reports portable Nemalo evidence token counts in `homeworky check <job-id>`.
+- **Pure-Rust class material supersession & retraction-impact retuning (`src/courses.rs`, `src/cli.rs`, Wave 94)**: adds optional `--replaces <M<n>>`, `--valid-from <date>`, and `--valid-until <date>` metadata to `homeworky course add-doc` (automatically skipping superseded documents in `attach_course_to_job` and `course_readings_for_research` with self-replacement defense-in-depth) and adds `--source-changed <S<n>>` to `homeworky retune` to trace exact affected `[P<n>]` paragraphs before surgical revision.
+- **Pure-Rust `homeworky research --preview` shortlist (`src/cli.rs`, Wave 95)**: prints candidate readings, saved web files, transcripts, Nemalo queries, estimated token totals, and observed local model speed without writing `sources.jsonl` or making model calls (`tests/wave93_95_nemalo_supersession_preview.rs`).
+
+### Security
+- Hardened `observe_local_throughput` (`src/planner.rs`) to reject symlinked job directories and read `ledger.jsonl` via `read_bounded_text_file`, hardened `is_safe_nemalo_evidence_ref` against whitespace/empty tokens, sanitized single-line CSL citation metadata from `nemalo`, and prevented self-replacement suppression in `CourseStore::add_material_file_with_meta`.
+
 ## [0.11.0] - 2026-12-25
 
 ### Added

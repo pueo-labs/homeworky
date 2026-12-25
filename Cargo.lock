@@ -2109,11 +2109,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "homeworky"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "homeworky-docs"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "homeworky",
  "lopdf",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "homeworky-gui"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "arboard",
  "fontique",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "homeworky-mcp"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "axum",
  "homeworky",
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "homeworky-routes"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "homeworky",
  "rustls",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "homeworky-tui"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "crossterm",
  "homeworky",

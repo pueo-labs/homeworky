@@ -23,6 +23,8 @@ pub struct PdfExtract {
     pub kind: PdfExtractKind,
     /// Total number of pages in the PDF.
     pub page_count: usize,
+    /// 1-based page numbers with negligible extractable text (likely scanned images).
+    pub unreadable_pages: Vec<u32>,
     /// Extracted UTF-8 text (empty when [`PdfExtractKind::ScannedOrImageOnly`]).
     pub text: String,
     /// Interactive `AcroForm` field names discovered in `/AcroForm/Fields`, if any.
@@ -31,6 +33,8 @@ pub struct PdfExtract {
 
 /// Minimum non-whitespace characters required to consider a PDF as having a readable text layer.
 const MIN_READABLE_CHARS: usize = 16;
+/// Minimum non-whitespace characters on an individual page before flagging it as a coverage gap.
+const MIN_PAGE_READABLE_CHARS: usize = 8;
 
 /// Extracts readable text and `AcroForm` field names from a local PDF file in pure Rust.
 ///
@@ -45,13 +49,19 @@ pub fn extract_pdf(path: &Path) -> Result<PdfExtract, DocError> {
     let pages = doc.get_pages();
     let page_count = pages.len();
     let mut page_texts = Vec::new();
+    let mut unreadable_pages = Vec::new();
 
     for &page_num in pages.keys() {
-        if let Ok(raw) = doc.extract_text(&[page_num]) {
-            let cleaned = normalize_pdf_text(&raw);
-            if !cleaned.is_empty() {
-                page_texts.push(cleaned);
-            }
+        let cleaned = doc
+            .extract_text(&[page_num])
+            .ok()
+            .map_or_default(|raw| normalize_pdf_text(&raw));
+        let page_chars = cleaned.chars().filter(|c| !c.is_whitespace()).count();
+        if page_chars < MIN_PAGE_READABLE_CHARS {
+            unreadable_pages.push(page_num);
+        }
+        if !cleaned.is_empty() {
+            page_texts.push(cleaned);
         }
     }
 
@@ -68,6 +78,7 @@ pub fn extract_pdf(path: &Path) -> Result<PdfExtract, DocError> {
     Ok(PdfExtract {
         kind,
         page_count,
+        unreadable_pages,
         text,
         form_fields,
     })

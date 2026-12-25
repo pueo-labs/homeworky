@@ -1155,6 +1155,18 @@ fn write_handoff_claim_check_sheet(
         );
     }
     let _ = writeln!(out);
+    let echo_warnings = crate::passages::detect_echo_corroboration(layout.work_dir(), sources);
+    if !echo_warnings.is_empty() {
+        let _ = writeln!(out, "### Source independence notes");
+        for ew in echo_warnings.iter().take(6) {
+            let _ = writeln!(
+                out,
+                "- Echo warning: `[{}]` and `[{}]` {} (verify independent primary evidence).",
+                ew.source_a, ew.source_b, ew.reason
+            );
+        }
+        let _ = writeln!(out);
+    }
 }
 
 fn write_handoff_review_items(

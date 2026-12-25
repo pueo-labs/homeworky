@@ -132,6 +132,9 @@ fn wave4_essay_nemalo_hit_miss_transcript_and_unsourced_marker() {
             asset_id: "sha256:abc123".into(),
             excerpt: "Shallow seams near Newcastle enabled rapid steam pump adoption.".into(),
             unit: 2,
+            evidence_ref: None,
+            gap_count: 0,
+            citation_meta: None,
         },
     );
     let nemalo = FakeNemalo { books };
@@ -267,6 +270,9 @@ fn wave4_grade2_math_and_grade10_book_report_and_nemalo_off_by_default() {
             asset_id: "sha256:abc123".into(),
             excerpt: "Shallow seams.".into(),
             unit: 2,
+            evidence_ref: None,
+            gap_count: 0,
+            citation_meta: None,
         },
     );
     let nemalo = FakeNemalo { books };

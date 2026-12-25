@@ -253,13 +253,36 @@ fn extract_pdf_document(
         }
     }
     match res.kind {
-        PdfExtractKind::ReadableText => Ok(ExtractedDocument {
-            kind: DocumentKind::PdfText,
-            text: Some(res.text),
-            page_count: Some(res.page_count),
-            form_fields: res.form_fields,
-            warning: sidecar_warning,
-        }),
+        PdfExtractKind::ReadableText => {
+            let gap_warning = if res.unreadable_pages.is_empty() {
+                None
+            } else {
+                let page_list: Vec<String> = res
+                    .unreadable_pages
+                    .iter()
+                    .take(12)
+                    .map(u32::to_string)
+                    .collect();
+                Some(format!(
+                    "PDF coverage gap: page(s) {} of {} had no extractable text (likely scanned images; run --vision-model or enable Local OCR to read them).",
+                    page_list.join(", "),
+                    res.page_count
+                ))
+            };
+            let combined_warning = match (sidecar_warning, gap_warning) {
+                (Some(sw), Some(gw)) => Some(format!("{sw} {gw}")),
+                (Some(sw), None) => Some(sw),
+                (None, Some(gw)) => Some(gw),
+                (None, None) => None,
+            };
+            Ok(ExtractedDocument {
+                kind: DocumentKind::PdfText,
+                text: Some(res.text),
+                page_count: Some(res.page_count),
+                form_fields: res.form_fields,
+                warning: combined_warning,
+            })
+        }
         PdfExtractKind::ScannedOrImageOnly => Ok(ExtractedDocument {
             kind: DocumentKind::ScannedPdf,
             text: None,

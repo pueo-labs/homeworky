@@ -240,6 +240,12 @@ pub struct NemaloHit {
     pub excerpt: String,
     /// Unit/chapter index read.
     pub unit: u64,
+    /// Optional portable `nemaloevidence2:` / `nemaloevidence1:` token returned by `--evidence`.
+    pub evidence_ref: Option<String>,
+    /// Count of located coverage gaps (omitted figures/tables/math) reported by `nemalo`.
+    pub gap_count: usize,
+    /// Optional bibliographic summary projected via `nemalo library citation`.
+    pub citation_meta: Option<String>,
 }
 
 /// Read-only interface to an optional local Nemalo library (`blisspixel/nemalo`).
@@ -283,6 +289,169 @@ fn is_safe_nemalo_asset_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
 }
 
+/// Validates a portable `nemaloevidence2:` or `nemaloevidence1:` token before passing it to
+/// `nemalo library evidence-check` (rejects leading dashes, whitespace, and control chars).
+#[must_use]
+pub fn is_safe_nemalo_evidence_ref(token: &str) -> bool {
+    let min_len = "nemaloevidence2:".len() + 1;
+    (token.starts_with("nemaloevidence2:") || token.starts_with("nemaloevidence1:"))
+        && token.len() >= min_len
+        && token.len() <= 512
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-' | b'='))
+}
+
+fn sanitize_single_line_meta(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| c >= ' ' && c != '\x7f')
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn unwrap_nemalo_envelope(val: &json::JsonValue) -> Option<&json::JsonValue> {
+    if val.get_str("status") == Some("error") {
+        return None;
+    }
+    Some(val.get("data").unwrap_or(val))
+}
+
+impl NemaloCli {
+    /// Fetches a compact read-only bibliographic citation line for `asset_id` via
+    /// `nemalo library citation <library> --asset=<id> --json` without opening stored bodies.
+    #[must_use]
+    pub fn fetch_citation_summary(&self, asset_id: &str) -> Option<String> {
+        if !is_safe_nemalo_asset_id(asset_id) {
+            return None;
+        }
+        let mut cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut cmd);
+        let out = cmd
+            .args(["library", "citation"])
+            .arg(&self.library_root)
+            .arg(format!("--asset={asset_id}"))
+            .arg("--json")
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let parsed = json::parse(&String::from_utf8_lossy(&out.stdout)).ok()?;
+        let val = unwrap_nemalo_envelope(&parsed)?;
+        let item = val
+            .get_array("csl_json")
+            .and_then(|arr| arr.first())
+            .or_else(|| val.as_array().and_then(|arr| arr.first()))
+            .unwrap_or(val);
+        let title = sanitize_single_line_meta(item.get_str("title").unwrap_or(""));
+        let publisher = sanitize_single_line_meta(item.get_str("publisher").unwrap_or(""));
+        let author = sanitize_single_line_meta(
+            item.get_array("author")
+                .and_then(|arr| arr.first())
+                .and_then(|a| a.get_str("literal").or_else(|| a.get_str("family")))
+                .unwrap_or(""),
+        );
+        let mut parts = Vec::new();
+        if !author.is_empty() {
+            parts.push(author);
+        }
+        if !title.is_empty() {
+            parts.push(title);
+        }
+        if !publisher.is_empty() {
+            parts.push(publisher);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" - "))
+        }
+    }
+
+    /// Batch-verifies `1..=100` portable `nemaloevidence2:` / `nemaloevidence1:` references
+    /// against committed Nemalo journals via `nemalo library evidence-check <library> --ref=... --json`.
+    /// Returns `(reference, ok, detail)` per checked token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError`] if the subprocess fails to execute or returns invalid JSON.
+    pub fn verify_evidence_refs(
+        &self,
+        refs: &[&str],
+    ) -> Result<Vec<(String, bool, String)>, SourceError> {
+        let valid_refs: Vec<&str> = refs
+            .iter()
+            .copied()
+            .filter(|r| is_safe_nemalo_evidence_ref(r))
+            .take(100)
+            .collect();
+        if valid_refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut cmd = Command::new(&self.binary);
+        strip_api_key_env(&mut cmd);
+        cmd.args(["library", "evidence-check"])
+            .arg(&self.library_root);
+        for r in &valid_refs {
+            cmd.arg(format!("--ref={r}"));
+        }
+        cmd.arg("--json");
+        let out = cmd.output()?;
+        if !out.status.success() {
+            return Ok(valid_refs
+                .into_iter()
+                .map(|r| {
+                    (
+                        r.to_owned(),
+                        false,
+                        "nemalo evidence-check exited non-zero".into(),
+                    )
+                })
+                .collect());
+        }
+        let parsed = json::parse(&String::from_utf8_lossy(&out.stdout))?;
+        let Some(val) = unwrap_nemalo_envelope(&parsed) else {
+            return Ok(Vec::new());
+        };
+        let mut results = Vec::new();
+        if let Some(arr) = val
+            .get_array("items")
+            .or_else(|| val.get_array("results"))
+            .or_else(|| val.get_array("checks"))
+            .or_else(|| val.as_array())
+        {
+            for item in arr {
+                let reference = item
+                    .get_str("reference")
+                    .or_else(|| item.get_str("ref"))
+                    .unwrap_or("")
+                    .to_owned();
+                let status = item.get_str("status").unwrap_or("");
+                let ok = item
+                    .get_bool("valid")
+                    .unwrap_or(matches!(status, "current" | "ok" | "valid" | "matched"));
+                let detail = item
+                    .get_str("stale_binding")
+                    .map(|b| format!("stale_binding:{b}"))
+                    .or_else(|| item.get_str("detail").map(str::to_owned))
+                    .unwrap_or_else(|| {
+                        if status.is_empty() {
+                            if ok { "current".into() } else { "stale".into() }
+                        } else {
+                            status.to_owned()
+                        }
+                    });
+                if !reference.is_empty() {
+                    results.push((reference, ok, detail));
+                }
+            }
+        }
+        Ok(results)
+    }
+}
+
 fn sanitize_slug(raw: &str, fallback: &str) -> String {
     let slug: String = raw
         .chars()
@@ -316,18 +485,21 @@ impl NemaloBackend for NemaloCli {
         strip_api_key_env(&mut search_cmd);
         let search = search_cmd
             .args(["content", "search"])
-            .arg(&root_arg)
+            .arg(&self.library_root)
             .arg(format!("--query={query}"))
             .arg("--json")
             .output()?;
         if !search.status.success() {
             return Ok(None);
         }
-        let val = json::parse(&String::from_utf8_lossy(&search.stdout))?;
+        let search_parsed = json::parse(&String::from_utf8_lossy(&search.stdout))?;
+        let Some(val) = unwrap_nemalo_envelope(&search_parsed) else {
+            return Ok(None);
+        };
         let Some(first) = val.get_array("hits").and_then(|arr| arr.first()) else {
             return Ok(None);
         };
-        let Some(asset_id) = first.get_str("asset") else {
+        let Some(asset_id) = first.get_str("asset_id").or_else(|| first.get_str("asset")) else {
             return Ok(None);
         };
         if !is_safe_nemalo_asset_id(asset_id) {
@@ -338,27 +510,69 @@ impl NemaloBackend for NemaloCli {
 
         let mut read_cmd = Command::new(&self.binary);
         strip_api_key_env(&mut read_cmd);
-        let read = read_cmd
+        let mut read = read_cmd
             .args(["content", "read"])
+            .arg(&self.library_root)
             .arg(&root_arg)
             .arg(format!("--asset={asset_id}"))
             .arg(format!("--unit={unit}"))
             .arg(format!("--max-bytes={max_bytes}"))
+            .arg("--evidence")
             .arg("--json")
             .output()?;
+        // Backward-compatible fallback for older `nemalo` builds without `--evidence`.
         if !read.status.success() {
-            return Ok(None);
+            let mut fallback_cmd = Command::new(&self.binary);
+            strip_api_key_env(&mut fallback_cmd);
+            read = fallback_cmd
+                .args(["content", "read"])
+                .arg(&self.library_root)
+                .arg(&root_arg)
+                .arg(format!("--asset={asset_id}"))
+                .arg(format!("--unit={unit}"))
+                .arg(format!("--max-bytes={max_bytes}"))
+                .arg("--json")
+                .output()?;
+            if !read.status.success() {
+                return Ok(None);
+            }
         }
-        let read_val = json::parse(&String::from_utf8_lossy(&read.stdout))?;
-        let excerpt = read_val.get_str("text").unwrap_or("").to_owned();
+        let read_parsed = json::parse(&String::from_utf8_lossy(&read.stdout))?;
+        let Some(read_val) = unwrap_nemalo_envelope(&read_parsed) else {
+            return Ok(None);
+        };
+        let excerpt = read_val
+            .get_str("text")
+            .or_else(|| {
+                read_val
+                    .get("evidence")
+                    .and_then(|ev| ev.get_str("quotation"))
+            })
+            .unwrap_or("")
+            .to_owned();
         if excerpt.trim().is_empty() {
             return Ok(None);
         }
+        let evidence_ref = read_val
+            .get("evidence")
+            .and_then(|ev| ev.get_str("reference"))
+            .filter(|r| is_safe_nemalo_evidence_ref(r))
+            .map(str::to_owned);
+        let gap_count = read_val
+            .get("evidence")
+            .and_then(|ev| ev.get("coverage"))
+            .and_then(|cov| cov.get_array("gaps"))
+            .or_else(|| read_val.get_array("gaps"))
+            .map_or(0, <[json::JsonValue]>::len);
+        let citation_meta = self.fetch_citation_summary(asset_id);
         Ok(Some(NemaloHit {
             title,
             asset_id: asset_id.to_owned(),
             excerpt,
             unit,
+            evidence_ref,
+            gap_count,
+            citation_meta,
         }))
     }
 }
@@ -1784,21 +1998,39 @@ fn run_nemalo_lookups(
             let rel =
                 next_unused_rel_path(layout.work_dir(), |n| format!("research/nemalo-{n:02}.md"));
             let full_path = layout.work_dir().join(&rel);
+            let mut meta_lines = format!("Asset: {} (unit {})", hit.asset_id, hit.unit);
+            if let Some(ref ev) = hit.evidence_ref {
+                meta_lines.push_str("\nEvidence Reference: ");
+                meta_lines.push_str(ev);
+            }
+            if let Some(ref cm) = hit.citation_meta {
+                meta_lines.push_str("\nBibliographic Citation: ");
+                meta_lines.push_str(cm);
+            }
+            if hit.gap_count > 0 {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    meta_lines,
+                    "\nLocated coverage gaps: {} omitted element(s) in unit",
+                    hit.gap_count
+                );
+            }
             let doc = format!(
-                "# Nemalo Excerpt [{sid}]: {}\n\nAsset: {} (unit {})\n\n{}\n",
+                "# Nemalo Excerpt [{sid}]: {}\n\n{meta_lines}\n\n{}\n",
                 hit.title,
-                hit.asset_id,
-                hit.unit,
                 hit.excerpt.trim()
             );
             write_atomic(&full_path, doc.as_bytes())?;
             research_files.push(full_path);
 
+            let url_or_citation = hit
+                .evidence_ref
+                .unwrap_or_else(|| format!("nemalo:{}#unit={}", hit.asset_id, hit.unit));
             let rec = SourceRecord {
                 id: sid,
                 kind: SourceKind::NemaloBook,
                 title: hit.title,
-                url_or_citation: format!("nemalo:{}#unit={}", hit.asset_id, hit.unit),
+                url_or_citation,
                 retrieved_at_epoch_secs: now,
                 route: "nemalo".into(),
                 excerpt: first_excerpt(&hit.excerpt, 200),

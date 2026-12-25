@@ -164,11 +164,17 @@ pub struct CourseMaterial {
     pub sha256: String,
     /// UNIX epoch timestamp when added.
     pub added_epoch_secs: u64,
+    /// Optional earlier material ID (`M1`, ...) superseded by this updated version.
+    pub replaces: Option<String>,
+    /// Optional start of validity window (`YYYY-MM-DD`).
+    pub valid_from: Option<String>,
+    /// Optional end of validity window (`YYYY-MM-DD`).
+    pub valid_until: Option<String>,
 }
 
 impl CourseMaterial {
     fn to_json(&self) -> JsonValue {
-        JsonValue::Object(vec![
+        let mut fields = vec![
             ("id".into(), JsonValue::string(&self.id)),
             ("title".into(), JsonValue::string(&self.title)),
             ("role".into(), JsonValue::string(self.role.as_str())),
@@ -181,7 +187,17 @@ impl CourseMaterial {
                 "added_epoch_secs".into(),
                 JsonValue::u64(self.added_epoch_secs),
             ),
-        ])
+        ];
+        if let Some(ref rep) = self.replaces {
+            fields.push(("replaces".into(), JsonValue::string(rep)));
+        }
+        if let Some(ref vf) = self.valid_from {
+            fields.push(("valid_from".into(), JsonValue::string(vf)));
+        }
+        if let Some(ref vu) = self.valid_until {
+            fields.push(("valid_until".into(), JsonValue::string(vu)));
+        }
+        JsonValue::Object(fields)
     }
 
     fn from_json(val: &JsonValue) -> Option<Self> {
@@ -198,6 +214,18 @@ impl CourseMaterial {
             .get("added_epoch_secs")
             .and_then(JsonValue::as_u64)
             .unwrap_or(0);
+        let replaces = val
+            .get("replaces")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| nonempty_line(s, 32));
+        let valid_from = val
+            .get("valid_from")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| nonempty_line(s, 32));
+        let valid_until = val
+            .get("valid_until")
+            .and_then(JsonValue::as_str)
+            .and_then(|s| nonempty_line(s, 32));
         Some(Self {
             id,
             title,
@@ -205,6 +233,9 @@ impl CourseMaterial {
             stored_rel_path,
             sha256,
             added_epoch_secs,
+            replaces,
+            valid_from,
+            valid_until,
         })
     }
 }
@@ -605,6 +636,36 @@ impl<'a> CourseStore<'a> {
         title_override: Option<&str>,
         role: CourseMaterialRole,
     ) -> Result<CourseMaterial, CourseError> {
+        self.add_material_file_with_meta(
+            course_id,
+            src_path,
+            title_override,
+            role,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Copies a local text/Markdown document into `<data-dir>/courses/<course-id>/materials/`
+    /// with optional supersession (`replaces` an earlier `M<n>` ID) and validity dates
+    /// (`valid_from`, `valid_until`). Superseded materials are automatically skipped when
+    /// attaching the class to new jobs so updated syllabi or errata take clean precedence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CourseError`] if the class does not exist or the file cannot be read/written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_material_file_with_meta(
+        &self,
+        course_id: &str,
+        src_path: &Path,
+        title_override: Option<&str>,
+        role: CourseMaterialRole,
+        replaces: Option<&str>,
+        valid_from: Option<&str>,
+        valid_until: Option<&str>,
+    ) -> Result<CourseMaterial, CourseError> {
         let mut course = self.load(course_id)?;
         let content = read_bounded_text_file(src_path, MAX_TEXT_FILE_BYTES)?;
         let digest = sha256_hex(content.as_bytes());
@@ -638,6 +699,9 @@ impl<'a> CourseStore<'a> {
             .filter(|s| !s.is_empty())
             .unwrap_or(stem)
             .to_owned();
+        let clean_replaces = replaces
+            .and_then(|s| nonempty_line(s, 32))
+            .filter(|r| !r.eq_ignore_ascii_case(&mat_id));
         let mat = CourseMaterial {
             id: mat_id,
             title,
@@ -645,6 +709,9 @@ impl<'a> CourseStore<'a> {
             stored_rel_path: rel,
             sha256: digest,
             added_epoch_secs: now_epoch_secs(),
+            replaces: clean_replaces,
+            valid_from: valid_from.and_then(|s| nonempty_line(s, 32)),
+            valid_until: valid_until.and_then(|s| nonempty_line(s, 32)),
         };
         course.materials.push(mat.clone());
         self.save(&course)?;
@@ -791,6 +858,46 @@ pub fn read_course_bind_summary(layout: &JobLayout) -> Option<CourseBindSummary>
     })
 }
 
+fn superseded_material_ids(materials: &[CourseMaterial]) -> HashSet<String> {
+    materials
+        .iter()
+        .filter_map(|m| {
+            m.replaces
+                .as_ref()
+                .filter(|r| !r.eq_ignore_ascii_case(&m.id))
+                .map(|r| r.to_ascii_uppercase())
+        })
+        .collect()
+}
+
+fn write_course_bind_json(layout: &JobLayout, course: &CourseContext) -> Result<(), CourseError> {
+    let bind_doc = JsonValue::Object(vec![
+        ("schema_version".into(), JsonValue::u64(1)),
+        ("course_id".into(), JsonValue::string(&course.id)),
+        ("course_title".into(), JsonValue::string(&course.title)),
+        (
+            "academic_year".into(),
+            course
+                .academic_year
+                .as_deref()
+                .map_or(JsonValue::Null, JsonValue::string),
+        ),
+        (
+            "attached_docs".into(),
+            JsonValue::u64(course.materials.len() as u64),
+        ),
+        (
+            "history_entries".into(),
+            JsonValue::u64(course.history.len() as u64),
+        ),
+    ]);
+    write_atomic(
+        &layout.work_dir().join("course-bind.json"),
+        bind_doc.to_pretty_string().as_bytes(),
+    )?;
+    Ok(())
+}
+
 /// Attaches ONE explicitly selected class context library to `layout`:
 /// - Ingests citable class materials (`Syllabus`, `Textbook`, `LectureNotes`, `FormulaSheet`) as
 ///   Stage 2 `ProvidedReading` sources in `sources.jsonl` (deduplicating identical stored digests).
@@ -820,8 +927,12 @@ pub fn attach_course_to_job(
 
     let mut citable_sources_added = 0usize;
     let mut prior_work_titles = Vec::new();
+    let superseded_ids = superseded_material_ids(&course.materials);
 
     for mat in &course.materials {
+        if superseded_ids.contains(&mat.id.to_ascii_uppercase()) {
+            continue;
+        }
         let src_file = course_dir.join(&mat.stored_rel_path);
         if !src_file.is_file() {
             continue;
@@ -873,31 +984,7 @@ pub fn attach_course_to_job(
     let brief = render_course_context_brief(&course, &prior_work_titles);
     let context_brief_path = layout.research_dir().join("course-context.md");
     write_atomic(&context_brief_path, brief.as_bytes())?;
-
-    let bind_doc = JsonValue::Object(vec![
-        ("schema_version".into(), JsonValue::u64(1)),
-        ("course_id".into(), JsonValue::string(&course.id)),
-        ("course_title".into(), JsonValue::string(&course.title)),
-        (
-            "academic_year".into(),
-            course
-                .academic_year
-                .as_deref()
-                .map_or(JsonValue::Null, JsonValue::string),
-        ),
-        (
-            "attached_docs".into(),
-            JsonValue::u64(course.materials.len() as u64),
-        ),
-        (
-            "history_entries".into(),
-            JsonValue::u64(course.history.len() as u64),
-        ),
-    ]);
-    write_atomic(
-        &layout.work_dir().join("course-bind.json"),
-        bind_doc.to_pretty_string().as_bytes(),
-    )?;
+    write_course_bind_json(layout, &course)?;
 
     Ok(AttachedCourseReport {
         course_id: course.id,
@@ -919,10 +1006,13 @@ pub fn course_readings_for_research(data_dir: &DataDir, course_id: &str) -> Vec<
     let Ok(dir) = store.course_dir(course_id) else {
         return Vec::new();
     };
+    let superseded_ids = superseded_material_ids(&course.materials);
     course
         .materials
         .into_iter()
-        .filter(|m| m.role.is_citable_reference())
+        .filter(|m| {
+            m.role.is_citable_reference() && !superseded_ids.contains(&m.id.to_ascii_uppercase())
+        })
         .filter_map(|m| {
             let p = dir.join(&m.stored_rel_path);
             p.is_file().then(|| ProvidedReading {

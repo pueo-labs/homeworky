@@ -107,7 +107,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Why homeworky & origin story | [docs/why.md](docs/why.md), [docs/origin.md](docs/origin.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
-| Roadmap (Waves 0 through 91 + future waves) | [ROADMAP.md](ROADMAP.md) |
+| Roadmap (Waves 0 through 95 + future waves) | [ROADMAP.md](ROADMAP.md) |
 | Retrieval, factuality, psychometrics, and tutoring methodology | [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) |
 | Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |

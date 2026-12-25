@@ -17,7 +17,7 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky profile tell <id> "<a short note about interests or perspective>"`
 2. Optionally set up or reuse a permanent per-class context library (`<data-dir>/courses/<course-id>/`) for syllabi, textbooks, lecture notes, formula sheets, academic year, and cross-assignment continuity:
    - `homeworky course list` / `homeworky course create <course-id> --title "<Course>" [--year 2026-2027] [--term "<term>"]`
-   - `homeworky course add-doc <course-id> --file <doc.md> --role <syllabus|textbook|lecture-notes|formula-sheet|reference>`
+   - `homeworky course add-doc <course-id> --file <doc.md> --role <syllabus|textbook|lecture-notes|formula-sheet|reference> [--replaces <M<n>>] [--valid-from YYYY-MM-DD] [--valid-until YYYY-MM-DD]`
 3. Inspect available local and opt-in routes (read-only, local-first):
    - `homeworky routes`
 4. Intake the assignment to build `framing-brief.md`, `requirements.json`, and `questions.json` (real gaps only; keep prior examples separate with `--example`; bind a class library with `--course`; optionally transcribe attached PNG/JPEG/WEBP scans locally with `--vision-model`):
@@ -33,9 +33,9 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky resume <job-id> --model <model> [--mode auto|agent|classic]`
 7. Verify and run optional post-delivery actions (never delay or gate the deliverable):
    - `homeworky check <job-id>` (BM25+/RRF/MMR + ALCE + sentence-scoped atomic `FActScore`/`VeriScore` citation support + coherence + conflict resolution + citation exports + fenced-code safety counts) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>` / `--value <num> --unit <u1> --expected <val> --expected-unit <u2> --allow-si-convert` / `--value <num> --convert-from <u1> --convert-to <u2>` / `--csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>]` / `--code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]`
-   - `homeworky research --job <job-id> --saved-web <path> [url] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>]` (optional dated web evidence)
+   - `homeworky research --job <job-id> [--preview] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--nemalo-root <dir> --nemalo-query "<q>"]` (optional preview, dated web evidence, or read-only local Nemalo library lookup)
    - `homeworky course remember <course-id> --job <job-id>`
-   - `homeworky retune <job-id> --feedback "<one-line adjustment>" [--mode auto|agent|classic] [--max-turns <n>]`
+   - `homeworky retune <job-id> --feedback "<one-line adjustment>" [--source-changed <S<n>>...] [--mode auto|agent|classic] [--max-turns <n>]`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor with in-session BKT mastery and `LearnLM` pedagogy checks; memory stays session-only unless approved in `tutor-notes/`)
    - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`

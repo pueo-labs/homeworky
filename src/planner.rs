@@ -750,8 +750,87 @@ pub struct QuotaPlan {
     pub effective_metered_cap_cents: Option<u64>,
     /// Probed or configured served context window on the primary local route (tokens).
     pub served_context_window: Option<u64>,
+    /// Optional wall-clock duration estimate in seconds derived from observed local `ledger.jsonl` runs.
+    pub estimated_wall_secs: Option<u64>,
+    /// Human-readable basis for `estimated_wall_secs` (for example observed `tok/s`).
+    pub throughput_note: Option<String>,
     /// Stop or completion condition.
     pub stop_condition: StopCondition,
+}
+
+/// Observed local-model speed summary computed purely from prior `work/*/ledger.jsonl` entries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalThroughputStats {
+    /// Model identifier matched in prior ledger entries.
+    pub model: String,
+    /// Number of successful timed calls observed.
+    pub calls_observed: usize,
+    /// Mean wall-clock seconds per call (`>= 1`).
+    pub avg_secs_per_call: u64,
+    /// Mean output tokens per second across observed calls.
+    pub tokens_per_sec: f64,
+}
+
+/// Scans `work/*/ledger.jsonl` for successful timed calls on `model` and computes observed
+/// local throughput (`tok/s` and mean seconds per call) with zero extra model calls.
+#[must_use]
+pub fn observe_local_throughput(data_dir: &DataDir, model: &str) -> Option<LocalThroughputStats> {
+    let target = model.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let work_root = data_dir.work_root();
+    let entries = fs::read_dir(work_root).ok()?;
+    let mut total_ms = 0_u64;
+    let mut total_completion_tok = 0_u64;
+    let mut calls = 0usize;
+
+    for dir_entry in entries.flatten() {
+        if !dir_entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let ledger_path = dir_entry.path().join("ledger.jsonl");
+        let Ok(raw) =
+            crate::paths::read_bounded_text_file(&ledger_path, crate::paths::MAX_TEXT_FILE_BYTES)
+        else {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = json::parse(trimmed) else {
+                continue;
+            };
+            if val.get_str("outcome") != Some("ok") {
+                continue;
+            }
+            if val.get_str("model") != Some(target) {
+                continue;
+            }
+            let Some(ms) = val.get_u64("elapsed_ms").filter(|&m| m > 0) else {
+                continue;
+            };
+            let ct = val.get_u64("completion_tokens").unwrap_or(0);
+            total_ms = total_ms.saturating_add(ms);
+            total_completion_tok = total_completion_tok.saturating_add(ct);
+            calls += 1;
+        }
+    }
+    if calls == 0 || total_ms == 0 {
+        return None;
+    }
+    let avg_ms = total_ms / (calls as u64);
+    let avg_secs_per_call = avg_ms.div_ceil(1000).max(1);
+    #[allow(clippy::cast_precision_loss)]
+    let tokens_per_sec = (total_completion_tok as f64) / ((total_ms as f64) / 1000.0);
+    Some(LocalThroughputStats {
+        model: target.to_owned(),
+        calls_observed: calls,
+        avg_secs_per_call,
+        tokens_per_sec,
+    })
 }
 
 impl QuotaPlan {
@@ -764,6 +843,13 @@ impl QuotaPlan {
         let ctx_val = self
             .served_context_window
             .map_or(JsonValue::Null, JsonValue::u64);
+        let wall_val = self
+            .estimated_wall_secs
+            .map_or(JsonValue::Null, JsonValue::u64);
+        let tp_val = self
+            .throughput_note
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
         JsonValue::Object(vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("job_id".into(), JsonValue::string(&self.job_id)),
@@ -803,6 +889,8 @@ impl QuotaPlan {
             ),
             ("effective_metered_cap_cents".into(), cap_val),
             ("served_context_window".into(), ctx_val),
+            ("estimated_wall_secs".into(), wall_val),
+            ("throughput_note".into(), tp_val),
             ("stop_condition".into(), self.stop_condition.to_json()),
         ])
     }
@@ -879,6 +967,19 @@ impl QuotaPlan {
             "Totals: reserved_calls={}, projected_cost_cents={}",
             self.total_reserved_calls, self.total_projected_cost_cents
         );
+        if let Some(secs) = self.estimated_wall_secs {
+            let mins = secs / 60;
+            let rem = secs % 60;
+            let basis = self.throughput_note.as_deref().unwrap_or("observed ledger");
+            if mins > 0 {
+                let _ = writeln!(
+                    out,
+                    "Estimated wall-clock time: ~{mins}m {rem:02}s ({basis})"
+                );
+            } else {
+                let _ = writeln!(out, "Estimated wall-clock time: ~{secs}s ({basis})");
+            }
+        }
         let _ = writeln!(
             out,
             "Stop condition: {}",
@@ -1119,6 +1220,8 @@ pub fn compute_plan_with_overrides(input: &PlanInput, overrides: &PlanOverrides)
             None
         },
         served_context_window: overrides.served_context_window,
+        estimated_wall_secs: None,
+        throughput_note: None,
         stop_condition,
     }
 }
@@ -1313,6 +1416,8 @@ fn empty_plan(
         total_projected_cost_cents: 0,
         effective_metered_cap_cents,
         served_context_window: None,
+        estimated_wall_secs: None,
+        throughput_note: None,
         stop_condition,
     }
 }

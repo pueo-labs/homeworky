@@ -1272,6 +1272,20 @@ fn run_plan_cmd<W: Write, E: Write>(
     let write_file = parsed.write_file;
     let as_json = parsed.as_json;
 
+    let mut plan = plan;
+    if let Some(primary_model) = plan.stage_budgets.iter().find_map(|sb| sb.model.as_deref())
+        && let Some(tp) = crate::planner::observe_local_throughput(data_dir, primary_model)
+    {
+        plan.estimated_wall_secs = Some(
+            plan.total_reserved_calls
+                .saturating_mul(tp.avg_secs_per_call),
+        );
+        plan.throughput_note = Some(format!(
+            "observed {:.1} tok/s across {} call(s) on {}",
+            tp.tokens_per_sec, tp.calls_observed, tp.model
+        ));
+    }
+
     if write_file && let Err(err) = plan.write_to_file(&layout.plan_path()) {
         let _ = writeln!(stderr, "error: {err}");
         return 1;
@@ -1296,6 +1310,7 @@ struct ParsedResearchArgs {
     model: Option<String>,
     nemalo_root: Option<PathBuf>,
     nemalo_queries: Vec<String>,
+    preview_only: bool,
 }
 
 fn parse_saved_web_arg(
@@ -1338,10 +1353,15 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
     let mut model: Option<String> = None;
     let mut nemalo_root: Option<PathBuf> = None;
     let mut nemalo_queries = Vec::new();
+    let mut preview_only = false;
     let mut idx = 0;
 
     while idx < args.len() {
         match args[idx].as_str() {
+            "--preview" => {
+                preview_only = true;
+                idx += 1;
+            }
             "--transcript" => {
                 let (tr, step) = parse_transcript_arg(args, idx)?;
                 transcripts.push(tr);
@@ -1416,6 +1436,7 @@ fn parse_research_args(args: &[String]) -> Result<ParsedResearchArgs, (u8, Strin
         model,
         nemalo_root,
         nemalo_queries,
+        preview_only,
     })
 }
 
@@ -1494,6 +1515,77 @@ fn validate_cli_readings(readings: &[ProvidedReading]) -> Result<(), String> {
     Ok(())
 }
 
+fn print_research_preview<W: Write>(
+    data_dir: &DataDir,
+    job_id: &str,
+    parsed: &ParsedResearchArgs,
+    stdout: &mut W,
+) {
+    let _ = writeln!(
+        stdout,
+        "Research shortlist preview for job '{job_id}' (zero files written, zero model calls):"
+    );
+    let mut est_tokens = 0_u64;
+    for r in &parsed.readings {
+        let bytes = std::fs::metadata(&r.path).map_or(0, |m| m.len());
+        let toks = bytes / 4;
+        est_tokens = est_tokens.saturating_add(toks);
+        let _ = writeln!(
+            stdout,
+            "  - [reading] {} ({bytes} bytes, ~{toks} tok)",
+            r.title
+        );
+    }
+    for sw in &parsed.saved_web {
+        let bytes = std::fs::metadata(&sw.path).map_or(0, |m| m.len());
+        let toks = bytes / 4;
+        est_tokens = est_tokens.saturating_add(toks);
+        let _ = writeln!(
+            stdout,
+            "  - [saved-web] {} ({}, {bytes} bytes, ~{toks} tok)",
+            sw.title, sw.original_url
+        );
+    }
+    for tr in &parsed.transcripts {
+        let toks = (tr.text.len() as u64) / 4;
+        est_tokens = est_tokens.saturating_add(toks);
+        let _ = writeln!(
+            stdout,
+            "  - [transcript] {} ({}, ~{toks} tok)",
+            tr.title, tr.lesson_url
+        );
+    }
+    for q in &parsed.nemalo_queries {
+        let _ = writeln!(stdout, "  - [nemalo-query] \"{q}\" (bounded <= 4096 bytes)");
+    }
+    let _ = writeln!(
+        stdout,
+        "Preview totals: {} reading(s), {} saved-web, {} transcript(s), {} nemalo query(s); ~{est_tokens} estimated input tokens.",
+        parsed.readings.len(),
+        parsed.saved_web.len(),
+        parsed.transcripts.len(),
+        parsed.nemalo_queries.len()
+    );
+    if let Some(ref m) = parsed.model
+        && let Some(tp) = crate::planner::observe_local_throughput(data_dir, m)
+    {
+        let _ = writeln!(
+            stdout,
+            "Observed local model speed: {:.1} tok/s (~{}s/call on {})",
+            tp.tokens_per_sec, tp.avg_secs_per_call, tp.model
+        );
+    }
+}
+
+fn resolve_nemalo_cli(root: Option<PathBuf>) -> Result<Option<NemaloCli>, &'static str> {
+    match root {
+        Some(dir) => find_in_path("nemalo")
+            .map(|bin| Some(NemaloCli::new(bin, dir)))
+            .ok_or("'nemalo' binary not found on PATH"),
+        None => Ok(None),
+    }
+}
+
 fn run_research_cmd<W: Write, E: Write>(
     data_dir: &DataDir,
     args: &[String],
@@ -1517,6 +1609,10 @@ fn run_research_cmd<W: Write, E: Write>(
     if let Err(err) = validate_cli_readings(&parsed.readings) {
         let _ = writeln!(stderr, "error: {err}");
         return 1;
+    }
+    if parsed.preview_only {
+        print_research_preview(data_dir, layout.job_id(), &parsed, stdout);
+        return 0;
     }
     let reqs = match Requirements::read_from_file(&layout.requirements_path()) {
         Ok(r) => r,
@@ -1548,22 +1644,19 @@ fn run_research_cmd<W: Write, E: Write>(
         }
     };
 
-    let nemalo_cli = if let Some(root) = parsed.nemalo_root {
-        let Some(bin) = find_in_path("nemalo") else {
-            let _ = writeln!(stderr, "error: 'nemalo' binary not found on PATH");
+    let nemalo_cli = match resolve_nemalo_cli(parsed.nemalo_root) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
             return 1;
-        };
-        Some(NemaloCli::new(bin, root))
-    } else {
-        None
+        }
     };
 
-    let mut routes: Vec<(&dyn RouteAdapter, String)> = Vec::new();
-    if let Some((ref a, ref m)) = adapter_opt {
-        routes.push((a.as_ref(), m.clone()));
-    }
-
-    let nemalo_enabled = nemalo_cli.is_some();
+    let routes: Vec<(&dyn RouteAdapter, String)> = adapter_opt
+        .as_ref()
+        .map(|(a, m)| (a.as_ref(), m.clone()))
+        .into_iter()
+        .collect();
     let nemalo_ref = nemalo_cli
         .as_ref()
         .map(|n| n as &dyn crate::sources::NemaloBackend);
@@ -1575,20 +1668,15 @@ fn run_research_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-
-    match run_research_stage(
-        &layout,
-        &reqs,
-        &bind,
-        &ResearchRequest {
-            readings: parsed.readings,
-            transcripts: parsed.transcripts,
-            nemalo_queries: parsed.nemalo_queries,
-            nemalo_enabled,
-            nemalo: nemalo_ref,
-            routes,
-        },
-    ) {
+    let req = ResearchRequest {
+        readings: parsed.readings,
+        transcripts: parsed.transcripts,
+        nemalo_queries: parsed.nemalo_queries,
+        nemalo_enabled: nemalo_ref.is_some(),
+        nemalo: nemalo_ref,
+        routes,
+    };
+    match run_research_stage(&layout, &reqs, &bind, &req) {
         Ok(summary) => {
             let _ = writeln!(
                 stdout,
@@ -1911,6 +1999,7 @@ fn run_pipeline_cmd<W: Write, E: Write>(
 struct ParsedRetuneArgs {
     job_id: String,
     feedback: String,
+    source_changed: Vec<String>,
     local_url: Option<String>,
     route_id: String,
     model: Option<String>,
@@ -1924,6 +2013,7 @@ struct ParsedRetuneArgs {
 fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     let mut job_id: Option<String> = None;
     let mut feedback: Option<String> = None;
+    let mut source_changed: Vec<String> = Vec::new();
     let mut local_url: Option<String> = None;
     let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
@@ -1935,13 +2025,21 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            flag @ ("--feedback" | "--local-url" | "--route" | "--model" | "--tone" | "--mode"
-            | "--max-turns" | "--num-ctx" | "--think") => {
+            flag @ ("--feedback" | "--source-changed" | "--local-url" | "--route" | "--model"
+            | "--tone" | "--mode" | "--max-turns" | "--num-ctx" | "--think") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
                 match flag {
                     "--feedback" => feedback = Some(val.clone()),
+                    "--source-changed" => {
+                        for part in val.split(',') {
+                            let clean = part.trim().trim_matches(['[', ']']);
+                            if !clean.is_empty() {
+                                source_changed.push(clean.to_owned());
+                            }
+                        }
+                    }
                     "--local-url" => local_url = Some(val.clone()),
                     "--route" => route_id.clone_from(val),
                     "--model" => model = Some(val.clone()),
@@ -1992,6 +2090,7 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     Ok(ParsedRetuneArgs {
         job_id,
         feedback,
+        source_changed,
         local_url,
         route_id,
         model,
@@ -2001,6 +2100,36 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
         num_ctx,
         think,
     })
+}
+
+fn augment_retune_feedback_for_changed_sources<E: Write>(
+    layout: &crate::paths::JobLayout,
+    base_feedback: &str,
+    source_changed: &[String],
+    stderr: &mut E,
+) -> String {
+    if source_changed.is_empty() {
+        return base_feedback.to_owned();
+    }
+    let draft_md =
+        std::fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
+    let changed_refs: Vec<&str> = source_changed.iter().map(String::as_str).collect();
+    let impacted = crate::passages::trace_source_impact_paragraphs(&draft_md, &changed_refs);
+    if impacted.is_empty() {
+        return base_feedback.to_owned();
+    }
+    let pid_list: Vec<&str> = impacted.iter().map(|(id, _)| id.as_str()).collect();
+    let _ = writeln!(
+        stderr,
+        "Retraction-impact: changed source(s) [{}] affect paragraph(s): {}",
+        changed_refs.join(", "),
+        pid_list.join(", ")
+    );
+    format!(
+        "Source(s) [{}] changed; focus surgical edits strictly on impacted paragraph(s) [{}]. {base_feedback}",
+        changed_refs.join(", "),
+        pid_list.join(", ")
+    )
 }
 
 fn run_retune_cmd<W: Write, E: Write>(
@@ -2071,9 +2200,16 @@ fn run_retune_cmd<W: Write, E: Write>(
         fun_tone: parsed.tone,
     };
 
-    match crate::deliver::run_retune_with_mode(
+    let effective_feedback = augment_retune_feedback_for_changed_sources(
         &layout,
         &parsed.feedback,
+        &parsed.source_changed,
+        stderr,
+    );
+
+    match crate::deliver::run_retune_with_mode(
+        &layout,
+        &effective_feedback,
         writer,
         writer,
         &voice,
@@ -2734,7 +2870,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky profile list | show <id> | set <id> --name <name> --level <level> [--language <lang>] [--locale <loc>] [--culture <culture>] [--course <course>] | advance <id> [--yes]",
         ),
         "course" => Some(
-            "usage: homeworky course list | create <id> --title <title> [--instructor <name>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>] | show <id> [--json] | add-doc <id> --file <path> [--role syllabus|textbook|notes|formula-sheet|prior-work] [--title <title>] | attach <id> --job <job-id> | remember <id> --job <job-id>",
+            "usage: homeworky course list | create <id> --title <title> [--instructor <name>] [--term <term>] [--level <level>] [--style-guide <sg>] [--notes <text>] | show <id> [--json] | add-doc <id> --file <path> [--role syllabus|textbook|notes|formula-sheet|prior-work] [--title <title>] [--replaces <M<n>>] [--valid-from <date>] [--valid-until <date>] | attach <id> --job <job-id> | remember <id> --job <job-id>",
         ),
         "routes" => Some(
             "usage: homeworky routes [--local-url <url>] [--json] | enable <id> [--accept-policy] | disable <id>",
@@ -2754,13 +2890,13 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --reading <path>... | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
         "research" => Some(
-            "usage: homeworky research --job <id> [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
+            "usage: homeworky research --job <id> [--preview] [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
             "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
         ),
         "retune" => Some(
-            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky retune <job-id> --feedback <text> [--source-changed <S<n>>...] [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
         ),
         "quiz" => Some(
             "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]",
@@ -3689,6 +3825,13 @@ fn run_check_job<W: Write, E: Write>(
         .map(|m| crate::synthesis::audit_conflict_resolution(&m, &draft));
     let has_citation_exports = citation_export_label(&layout).is_some();
     let code_safety_findings = count_draft_code_safety_findings(&draft);
+    let nemalo_evidence_refs = sources
+        .iter()
+        .filter(|s| {
+            s.url_or_citation.contains("nemaloevidence2:")
+                || s.url_or_citation.contains("nemaloevidence1:")
+        })
+        .count();
 
     if as_json {
         let doc = JsonValue::Object(vec![
@@ -3715,6 +3858,10 @@ fn run_check_job<W: Write, E: Write>(
                 JsonValue::u64(code_safety_findings as u64),
             ),
             (
+                "nemalo_evidence_refs".into(),
+                JsonValue::u64(nemalo_evidence_refs as u64),
+            ),
+            (
                 "stage_digest".into(),
                 digest.as_deref().map_or(JsonValue::Null, JsonValue::string),
             ),
@@ -3732,6 +3879,7 @@ fn run_check_job<W: Write, E: Write>(
             conflict_report: conflict_report.as_ref(),
             has_citation_exports,
             code_safety_findings,
+            nemalo_evidence_refs,
             digest: digest.as_deref(),
             decisions_count: decisions.len(),
         };
@@ -3747,6 +3895,7 @@ struct CheckJobTextView<'a> {
     conflict_report: Option<&'a crate::synthesis::ConflictResolutionReport>,
     has_citation_exports: bool,
     code_safety_findings: usize,
+    nemalo_evidence_refs: usize,
     digest: Option<&'a str>,
     decisions_count: usize,
 }
@@ -3777,6 +3926,13 @@ fn print_check_job_text<W: Write>(stdout: &mut W, ctx: &CheckJobTextView<'_>) {
     }
     if ctx.has_citation_exports {
         let _ = writeln!(stdout, "citation_exports: present");
+    }
+    if ctx.nemalo_evidence_refs > 0 {
+        let _ = writeln!(
+            stdout,
+            "nemalo_evidence_refs: {} portable token(s)",
+            ctx.nemalo_evidence_refs
+        );
     }
     if ctx.code_safety_findings > 0 {
         let _ = writeln!(stdout, "code_safety_findings: {}", ctx.code_safety_findings);
@@ -4173,10 +4329,14 @@ fn run_course_add_doc<W: Write, E: Write>(
     let mut file_path: Option<PathBuf> = None;
     let mut role = CourseMaterialRole::Textbook;
     let mut title: Option<String> = None;
+    let mut replaces: Option<String> = None;
+    let mut valid_from: Option<String> = None;
+    let mut valid_until: Option<String> = None;
     let mut idx = 1;
     while idx < args.len() {
         match args[idx].as_str() {
-            flag @ ("--file" | "--role" | "--title") => {
+            flag @ ("--file" | "--role" | "--title" | "--replaces" | "--valid-from"
+            | "--valid-until") => {
                 let Some(val) = args.get(idx + 1) else {
                     let _ = writeln!(stderr, "error: missing value for {flag}");
                     return 2;
@@ -4190,6 +4350,9 @@ fn run_course_add_doc<W: Write, E: Write>(
                         };
                         role = parsed;
                     }
+                    "--replaces" => replaces = Some(val.clone()),
+                    "--valid-from" => valid_from = Some(val.clone()),
+                    "--valid-until" => valid_until = Some(val.clone()),
                     _ => title = Some(val.clone()),
                 }
                 idx += 2;
@@ -4216,7 +4379,15 @@ fn run_course_add_doc<W: Write, E: Write>(
         );
         return 1;
     }
-    match store.add_material_file(id, &path, title.as_deref(), role) {
+    match store.add_material_file_with_meta(
+        id,
+        &path,
+        title.as_deref(),
+        role,
+        replaces.as_deref(),
+        valid_from.as_deref(),
+        valid_until.as_deref(),
+    ) {
         Ok(mat) => {
             let _ = writeln!(
                 stdout,

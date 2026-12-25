@@ -3012,6 +3012,180 @@ fn extract_verified_derived_rhs_numbers(claim_text: &str) -> HashSet<String> {
     derived
 }
 
+/// Warning emitted when two supposedly independent sources appear to echo the same canonical
+/// origin (same normalized URL, DOI, arXiv ID, or high 5-word shingle overlap).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EchoCorroborationWarning {
+    /// First source ID (for example `"S2"`).
+    pub source_a: String,
+    /// Second source ID (for example `"S3"`).
+    pub source_b: String,
+    /// Plain-language explanation of the shared origin or text overlap.
+    pub reason: String,
+}
+
+struct PreparedEchoSource<'a> {
+    rec: &'a SourceRecord,
+    canon_url: Option<String>,
+    paper_id: Option<String>,
+    shingles: HashSet<String>,
+}
+
+/// Checks independent non-brief sources for echo corroboration (shared canonical URL, DOI,
+/// arXiv ID, or high 5-word shingle Jaccard similarity >= 0.50) so duplicated or syndicated
+/// articles are not miscounted as independent evidence.
+#[must_use]
+pub fn detect_echo_corroboration(
+    work_dir: &Path,
+    sources: &[SourceRecord],
+) -> Vec<EchoCorroborationWarning> {
+    let candidates: Vec<&SourceRecord> = sources
+        .iter()
+        .filter(|s| s.kind.is_independent_evidence() && s.route != "assignment-brief")
+        .collect();
+    if candidates.len() < 2 {
+        return Vec::new();
+    }
+
+    let prepared: Vec<PreparedEchoSource<'_>> = candidates
+        .iter()
+        .map(|rec| {
+            let full = load_source_full_text(work_dir, rec);
+            let canon_url = canonicalize_source_url(&rec.url_or_citation);
+            let paper_id =
+                extract_doi_or_arxiv(&rec.url_or_citation).or_else(|| extract_doi_or_arxiv(&full));
+            let shingles = word_five_shingles(&full);
+            PreparedEchoSource {
+                rec,
+                canon_url,
+                paper_id,
+                shingles,
+            }
+        })
+        .collect();
+
+    let mut warnings = Vec::new();
+    for i in 0..prepared.len() {
+        for j in (i + 1)..prepared.len() {
+            let a = &prepared[i];
+            let b = &prepared[j];
+            if let (Some(ua), Some(ub)) = (&a.canon_url, &b.canon_url)
+                && ua == ub
+            {
+                warnings.push(EchoCorroborationWarning {
+                    source_a: a.rec.id.clone(),
+                    source_b: b.rec.id.clone(),
+                    reason: format!("both reference the same canonical URL ({ua})"),
+                });
+                continue;
+            }
+            if let (Some(pa), Some(pb)) = (&a.paper_id, &b.paper_id)
+                && pa == pb
+            {
+                warnings.push(EchoCorroborationWarning {
+                    source_a: a.rec.id.clone(),
+                    source_b: b.rec.id.clone(),
+                    reason: format!("both cite the same canonical paper identifier ({pa})"),
+                });
+                continue;
+            }
+            if a.shingles.len() >= 12 && b.shingles.len() >= 12 {
+                let inter = a.shingles.intersection(&b.shingles).count();
+                let union = a.shingles.len() + b.shingles.len() - inter;
+                if union > 0 && inter.saturating_mul(100) / union >= 50 {
+                    let pct = inter.saturating_mul(100) / union;
+                    warnings.push(EchoCorroborationWarning {
+                        source_a: a.rec.id.clone(),
+                        source_b: b.rec.id.clone(),
+                        reason: format!(
+                            "{pct}% overlapping 5-word text shingles (likely syndicated or copied origin)"
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    warnings
+}
+
+/// Deterministically traces which `[P<n>]` paragraphs in `draft` cite any source ID in
+/// `changed_source_ids` (retraction-impact blast radius for surgical `retune` updates).
+#[must_use]
+pub fn trace_source_impact_paragraphs(
+    draft: &str,
+    changed_source_ids: &[&str],
+) -> Vec<(String, String)> {
+    if changed_source_ids.is_empty() || draft.trim().is_empty() {
+        return Vec::new();
+    }
+    let wanted: HashSet<&str> = changed_source_ids.iter().copied().collect();
+    let indexed = crate::edits::IndexedDocument::parse(draft);
+    let mut impacted = Vec::new();
+    for (pid, text) in indexed.paragraphs() {
+        let cited = extract_cited_source_ids(text);
+        if cited.iter().any(|id| wanted.contains(id.as_str())) {
+            impacted.push((pid.to_owned(), bounded_unicode_excerpt(text, 120)));
+        }
+    }
+    impacted
+}
+
+fn canonicalize_source_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    let lowered = no_query.to_ascii_lowercase();
+    let no_www = lowered.strip_prefix("www.").unwrap_or(&lowered);
+    let clean = no_www.trim_end_matches('/');
+    if clean.contains('.') {
+        Some(clean.to_owned())
+    } else {
+        None
+    }
+}
+
+fn extract_doi_or_arxiv(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("10.") {
+        let cand: String = lower[pos..]
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ']' | ',' | ';' | '"' | '\''))
+            .collect();
+        let clean = cand.trim_end_matches('.');
+        if clean.contains('/') && clean.len() >= 9 {
+            return Some(format!("doi:{clean}"));
+        }
+    }
+    if let Some(pos) = lower.find("arxiv:") {
+        let cand: String = lower[pos + 6..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let clean = cand.trim_end_matches('.');
+        if clean.contains('.') && clean.len() >= 9 {
+            return Some(format!("arxiv:{clean}"));
+        }
+    }
+    None
+}
+
+fn word_five_shingles(text: &str) -> HashSet<String> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .filter(|w| w.len() >= 2)
+        .take(800)
+        .collect();
+    let mut set = HashSet::new();
+    for win in words.windows(5) {
+        set.insert(win.join(" "));
+    }
+    set
+}
+
 fn contains_explicit_negation_finding(lower: &str) -> bool {
     [
         "not observed",
