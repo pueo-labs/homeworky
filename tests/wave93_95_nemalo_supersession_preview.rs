@@ -16,9 +16,7 @@ use homeworky::courses::{
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
-use homeworky::sources::{
-    NemaloBackend, NemaloCli, is_safe_nemalo_evidence_ref, read_source_records,
-};
+use homeworky::sources::{is_safe_nemalo_evidence_ref, read_source_records};
 
 fn tmp_dir(label: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!(
@@ -94,6 +92,7 @@ fn wave93_nemalo_evidence_token_validation_and_modern_contract() {
 
     #[cfg(unix)]
     {
+        use homeworky::sources::{NemaloBackend, NemaloCli};
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp_dir("nemalo-mock");
         let mock_bin = dir.join("nemalo-mock.sh");
