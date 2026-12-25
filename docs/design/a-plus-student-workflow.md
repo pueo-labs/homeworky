@@ -29,11 +29,22 @@ No manual subject picker is required. `classify_assignment_archetype` detects th
 - **Source-Based Essay / DBQ / Policy Brief**: rubric-mapped outline, counterargument coverage, ALCE passage-level claim verification, header/date formatting.
 - **Literature Review / Critique (PhD)**: thematic synthesis of conflicting primary studies (not chronological summary), methodological critique, threats to validity, and explicit research gap formulation.
 
-## Inspecting a Job's Workflow Plan
+## Native Pi-Style Rust Agent Harness (`--mode agent`, `src/harness.rs`)
+
+When running with `--mode agent` (or `retune --mode agent` / `eval --mode agent`), the 7-step A+ Student workflow executes inside a minimalist, zero-dependency Rust tool loop inspired by `pi-mono` and Step-Wise Rubrics as Rewards (`SRaR`):
+
+- **Six strictly workspace-scoped tools:** `read_brief`, `read_source`, `write_section`, `edit_paragraph`, `run_checks`, and `finish_draft` (zero shell access, zero arbitrary filesystem paths, zero network calls).
+- **KV-cache prefix stability:** The system prompt and `static_tools` JSON array stay byte-identical across every turn; loop-breakers and mid-flight steering notes append strictly at the tail of `messages` (proven live on local CPU Ollama to speed up Turn 2 by `7.2x-7.6x`, from `57.1s` down to `7.6s-7.9s`).
+- **Instant `<1ms` micro-checks & `SRaR` Rubric Scoreboard:** Every `write_section` and `edit_paragraph` immediately runs ALCE passage verification (returning exact `[P<n>]` paragraph IDs, valid workspace `[S<n>]` IDs, and source excerpts), unit-aware and percentage-error inline math checks (`13.56 g / 5.00 cm^3 = 2.71 g/cm^3`, `|2.71 - 2.70| / 2.70 * 100 = 0.37%`), and a `0-100` `RubricScoreboard` tracking every extracted task, rubric criterion, required heading, and attached reading.
+- **Best-of-Last-K automatic rollback (`draft/best-snapshot.md`):** Snapshots the highest-scoring verified draft after every edit and automatically restores it (`HarnessEvent::RolledBackToBest`) if a late turn introduces hard check failures or regresses rubric coverage.
+- **Composable hooks, mid-flight steering, semantic compaction, & branching trees:** `HarnessHook` exposes lifecycle events (`HarnessEvent`) and dynamic tail steering; `homeworky steer <job-id> "<note>"` (and the Desktop GUI drafting banner) appends secret-scrubbed instructions to `work/<job-id>/steering.jsonl` consumed once per branch; context compaction at 82% of `served_window` condenses older tool outputs into a structured `PROGRESS` card; and `retune --mode agent` creates parent-linked `retune-NN` branches in `work/<job-id>/harness-session.jsonl`.
+
+## Inspecting a Job's Workflow Plan & Session Tree
 
 ```console
 homeworky workflow <job-id> --write-notes
+homeworky workflow <job-id> --session
 homeworky workflow <job-id> --json
 ```
 
-`--write-notes` runs Step 2 (`build_concept_notes_from_sources`) and writes `work/<job-id>/research/concept-notes.md` directly from the job's allowed local sources.
+`--write-notes` runs Step 2 (`build_concept_notes_from_sources`) and writes `work/<job-id>/research/concept-notes.md` directly from the job's allowed local sources. `--session` renders the multi-branch ASCII session tree (`main`, `retune-01`, ...) with per-branch turns, tool calls, elapsed milliseconds, and token totals.

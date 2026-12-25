@@ -36,3 +36,19 @@ Cross-family blind A/B eval (`everyday:latest` judged by `gemma4:e4b`, `$0.00`):
 - Both drafts passed Header OK, Quick Lessons Lint, and `0` stock phrasing hits.
 - Debiased verdict was `baseline_win` (`299` words vs `225` words, `100%` AB/BA consistency). The judge noted the longer baseline developed deeper nuance on the counterargument.
 - **Action taken immediately from this observation:** Tightened the `word_count_min` soft floor in `src/harness.rs` from `10%` to `5%` (preventing a 250-320 word essay from stopping early at 225 words) and added an explicit depth/counterargument instruction for argumentative and analytical essay archetypes in `build_harness_system_prompt`.
+
+## Scenario D: Undergraduate STEM (`ug-stem`, `09-undergrad-stem-oscillator-and-algorithms-en.md`, `--mode agent`)
+
+Live `$0` end-to-end run on `everyday:latest` (`Physics 301 & Computer Science 240`, 4 tasks, 3 rubric criteria, `--max-turns 8`):
+
+- Delivered a **900-word** 4-section STEM solution (`Steady-State Amplitude Derivation for Damped Driven Oscillator` with complex impedance/phasor derivation and dimensional analysis, `Resonance Peak Shift and Existence Condition`, `Merge Sort Complexity Proof by Strong Induction`, and `Stable Merge Sort Implementation in Python`) in `379s`.
+- **SRaR Rubric Scoreboard:** `100/100 (7/7 checklist items covered)`, `checks_passed=true`, `compactions=0`.
+- **Final `homeworky check ug-stem`:** `citation_support: 3/3 cited claims grounded` (`0` unsupported, `0` unknown), `coherence: 100% across 4 section(s) (0 finding(s))`, `citation_exports: present`.
+
+## Scenario E: PhD Literature Review & Critique (`phd-lit`, `10-phd-nanomaterials-lit-review-critique-en.md`, `--mode agent`)
+
+Live `$0` end-to-end run on `everyday:latest` (`CHEM 810 Materials Science & Chemical Engineering Doctoral Seminar`, 4 tasks, 4 rubric criteria, `--max-turns 8`):
+
+- Delivered a **583-word** 5-section thematic PhD literature review and methodological critique (`Adsorption Capacity Under Humid Flue Gas Conditions`, `Water-Vapor Competitive Binding Mechanisms`, `Cyclic Thermal Stability and Regeneration Energy`, `Methodological Threats to Validity in Comparative Studies`, `Research Gap and Experimental Hypothesis`) in `253s` (`21-26s` per turn even at `5,142` prompt tokens with zero KV-cache prefix bust and `compactions=0`).
+- **Final `homeworky check phd-lit`:** `citation_support: 7/9 cited claims grounded` (`0` unknown IDs, `85%` coherence, `citation_exports: present`); the deterministic ALCE polarity detector caught and surfaced 2 subtle negative-vs-affirmative contradictions with exact byte locators (`#p3@bytes:585..1312`) in `handoff.md` and exited non-zero so the researcher reviews those 2 claims directly.
+

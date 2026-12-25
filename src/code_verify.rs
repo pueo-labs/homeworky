@@ -698,7 +698,22 @@ pub fn verify_code_file(
 
 fn detect_runtime(lang: CodeLanguage) -> Option<PathBuf> {
     match lang {
-        CodeLanguage::Python => find_in_path("python3").or_else(|| find_in_path("python")),
+        CodeLanguage::Python => {
+            if cfg!(windows) {
+                // On Windows, `python3.exe` often resolves to the broken Microsoft Store
+                // `WindowsApps` stub; prefer real `python` first and skip `WindowsApps` aliases.
+                let is_store_stub = |p: &Path| {
+                    p.to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains("windowsapps")
+                };
+                find_in_path("python")
+                    .filter(|p| !is_store_stub(p))
+                    .or_else(|| find_in_path("python3").filter(|p| !is_store_stub(p)))
+            } else {
+                find_in_path("python3").or_else(|| find_in_path("python"))
+            }
+        }
         CodeLanguage::Node => find_in_path("node"),
         CodeLanguage::Rust => find_in_path("rustc"),
     }
