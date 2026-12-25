@@ -89,6 +89,8 @@ pub struct GuiJob {
     pub citation_issue_lines: Vec<String>,
     /// Claim Check Sheet counts line (`total / unsupported / uncited`).
     pub claim_check_line: String,
+    /// Top formatted Claim Check Sheet rows (`[status] claim (source)`).
+    pub claim_check_items: Vec<String>,
     /// Pi-style A+ agent harness session summary line (`harness-session.jsonl`).
     pub harness_session_line: String,
     /// Per-stage wall-clock timing summary line (`ledger.jsonl`).
@@ -302,7 +304,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
     let qa_receipt_summary = read_receipt_summary(&layout, has_refusal);
     let (citation_support_line, citation_support_ok, citation_issue_lines) =
         load_citation_support_tuple(&layout);
-    let (claim_check_line, harness_session_line, timing_summary_line) =
+    let (claim_check_line, claim_check_items, harness_session_line, timing_summary_line) =
         read_wave81_audit_lines(&layout);
     let (coherence_line, conflict_resolution_line, citation_exports_line) =
         read_qa_parity_lines(&layout);
@@ -347,6 +349,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         citation_support_ok,
         citation_issue_lines,
         claim_check_line,
+        claim_check_items,
         harness_session_line,
         timing_summary_line,
         coherence_line,
@@ -381,7 +384,7 @@ fn read_qa_parity_lines(layout: &JobLayout) -> (String, String, String) {
     )
 }
 
-fn read_wave81_audit_lines(layout: &JobLayout) -> (String, String, String) {
+fn read_wave81_audit_lines(layout: &JobLayout) -> (String, Vec<String>, String, String) {
     let sheet = read_claim_check_sheet(layout);
     let claim_check_line = if sheet.is_empty() {
         String::new()
@@ -404,6 +407,26 @@ fn read_wave81_audit_lines(layout: &JobLayout) -> (String, String, String) {
             sheet.len()
         )
     };
+    let claim_check_items: Vec<String> = sheet
+        .iter()
+        .take(8)
+        .map(|row| {
+            let tag = match row.status {
+                ClaimSupportStatus::Supported => "matched",
+                ClaimSupportStatus::UnsupportedClaim => "unsupported",
+                ClaimSupportStatus::UnknownSourceId => "unknown-source",
+                ClaimSupportStatus::ModelNoteOnly => "model-note",
+                ClaimSupportStatus::UncitedFactualClaim => "uncited",
+            };
+            let claim = homeworky::passages::bounded_unicode_excerpt(&row.sentence, 100);
+            let loc = row
+                .matched_locator
+                .as_deref()
+                .or(row.source_title.as_deref())
+                .unwrap_or("unattributed");
+            format!("[{tag}] {claim} ({loc})")
+        })
+        .collect();
     let entries = read_harness_session(layout);
     let harness_session_line = if entries.is_empty() {
         String::new()
@@ -433,7 +456,12 @@ fn read_wave81_audit_lines(layout: &JobLayout) -> (String, String, String) {
             format!("{total_calls} call(s) across {} stage(s)", timings.len())
         }
     };
-    (claim_check_line, harness_session_line, timing_summary_line)
+    (
+        claim_check_line,
+        claim_check_items,
+        harness_session_line,
+        timing_summary_line,
+    )
 }
 
 fn format_citation_exports_line(layout: &JobLayout) -> String {
@@ -965,6 +993,26 @@ pub fn save_study_buddy_to_config(
 ) -> Result<(), String> {
     let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
     config.study_buddy = Some(buddy.as_str().to_owned());
+    config.save(data_dir).map_err(|e| e.to_string())
+}
+
+/// Loads the saved Study Buddy reduced-motion preference from `<data-dir>/config.json`.
+#[must_use]
+pub fn load_buddy_reduced_motion_from_config(data_dir: &DataDir) -> bool {
+    Config::load_or_default(data_dir).is_ok_and(|c| c.buddy_reduced_motion)
+}
+
+/// Persists the Study Buddy reduced-motion preference into `<data-dir>/config.json`.
+///
+/// # Errors
+///
+/// Returns an error string if saving `config.json` fails.
+pub fn save_buddy_reduced_motion_to_config(
+    data_dir: &DataDir,
+    reduced_motion: bool,
+) -> Result<(), String> {
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    config.buddy_reduced_motion = reduced_motion;
     config.save(data_dir).map_err(|e| e.to_string())
 }
 

@@ -20,11 +20,9 @@ use crate::coherence::{audit_document_coherence, read_coherence_summary};
 use crate::courses::{CourseContext, CourseMaterialRole, CourseStore, attach_course_to_job};
 use crate::deliver::{
     ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
-    run_pipeline_with_policy_and_progress, run_retune,
+    run_pipeline_with_policy_and_progress,
 };
-use crate::eval::{
-    default_eval_fixtures, full_20_eval_fixtures, k_to_phd_eval_fixtures, run_eval_suite,
-};
+use crate::eval::{default_eval_fixtures, full_20_eval_fixtures, k_to_phd_eval_fixtures};
 use crate::fun::FunTone;
 use crate::intake::{IntakeRequest, IntakeSource, UnreadSourceKind, answer_question, run_intake};
 use crate::json::JsonValue;
@@ -123,6 +121,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("check") => run_check_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("workflow") => run_workflow_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("steer") => run_steer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("run") => run_pipeline_cmd(&data_dir, &rest[1..], false, stdout, stderr),
@@ -1892,6 +1891,10 @@ struct ParsedRetuneArgs {
     route_id: String,
     model: Option<String>,
     tone: FunTone,
+    mode: crate::deliver::ExecutionMode,
+    max_turns: Option<usize>,
+    num_ctx: Option<u64>,
+    think: Option<bool>,
 }
 
 fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
@@ -1901,10 +1904,15 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     let mut route_id = "local-openai".to_owned();
     let mut model: Option<String> = None;
     let mut tone = FunTone::Chill;
+    let mut mode = crate::deliver::ExecutionMode::Auto;
+    let mut max_turns: Option<usize> = None;
+    let mut num_ctx: Option<u64> = None;
+    let mut think: Option<bool> = None;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
-            flag @ ("--feedback" | "--local-url" | "--route" | "--model" | "--tone") => {
+            flag @ ("--feedback" | "--local-url" | "--route" | "--model" | "--tone" | "--mode"
+            | "--max-turns" | "--num-ctx" | "--think") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -1914,6 +1922,32 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
                     "--route" => route_id.clone_from(val),
                     "--model" => model = Some(val.clone()),
                     "--tone" => tone = FunTone::parse(val)?,
+                    "--mode" => mode = crate::deliver::ExecutionMode::parse(val)?,
+                    "--max-turns" => {
+                        let parsed = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --max-turns '{val}'"))?;
+                        max_turns =
+                            Some(parsed.clamp(1, crate::harness::MAX_HARNESS_TURNS_CEILING));
+                    }
+                    "--num-ctx" => {
+                        let parsed = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --num-ctx '{val}'"))?;
+                        num_ctx = Some(parsed.clamp(1_024, 1_048_576));
+                    }
+                    "--think" => {
+                        think = match val.trim().to_ascii_lowercase().as_str() {
+                            "auto" => None,
+                            "on" | "true" | "1" => Some(true),
+                            "off" | "false" | "0" => Some(false),
+                            other => {
+                                return Err(format!(
+                                    "invalid --think '{other}' (expected auto, on, or off)"
+                                ));
+                            }
+                        };
+                    }
                     _ => {}
                 }
                 idx += 2;
@@ -1927,7 +1961,7 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     }
     let (Some(job_id), Some(feedback)) = (job_id, feedback) else {
         return Err(
-            "usage: homeworky retune <job-id> --feedback <text> [--route <id>] [--model <model>] [--local-url <url>] [--tone <tone>]"
+            "usage: homeworky retune <job-id> --feedback <text> [--route <id>] [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <tone>]"
                 .into(),
         );
     };
@@ -1938,6 +1972,10 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
         route_id,
         model,
         tone,
+        mode,
+        max_turns,
+        num_ctx,
+        think,
     })
 }
 
@@ -1968,22 +2006,40 @@ fn run_retune_cmd<W: Write, E: Write>(
             return 1;
         }
     };
-    let adapter_opt = if let Some(ref m) = parsed.model {
-        match resolve_route_adapter(
-            &parsed.route_id,
-            &config,
-            parsed.local_url.as_deref(),
-            Duration::from_secs(300),
-        ) {
-            Ok(a) => Some((a, m.as_str())),
-            Err(err) => {
-                let _ = writeln!(stderr, "error: {err}");
-                return 1;
-            }
-        }
-    } else {
-        None
+    let local_opts = crate::routes::LocalAdapterOptions {
+        num_ctx: parsed.num_ctx,
+        think: parsed.think,
     };
+    let adapter_opt: Option<(Box<dyn crate::routes::RouteAdapter>, &str)> =
+        if let Some(ref m) = parsed.model {
+            if parsed.route_id == "local-openai"
+                && (local_opts.num_ctx.is_some() || local_opts.think.is_some())
+            {
+                let url = resolve_local_url(parsed.local_url.as_deref(), &config);
+                match LocalOpenAiAdapter::from_url(&url, Duration::from_secs(300)) {
+                    Ok(a) => Some((Box::new(a.with_options(local_opts)), m.as_str())),
+                    Err(err) => {
+                        let _ = writeln!(stderr, "error: {err}");
+                        return 1;
+                    }
+                }
+            } else {
+                match resolve_route_adapter(
+                    &parsed.route_id,
+                    &config,
+                    parsed.local_url.as_deref(),
+                    Duration::from_secs(300),
+                ) {
+                    Ok(a) => Some((a, m.as_str())),
+                    Err(err) => {
+                        let _ = writeln!(stderr, "error: {err}");
+                        return 1;
+                    }
+                }
+            }
+        } else {
+            None
+        };
     let writer = adapter_opt.as_ref().map(|(a, m)| (a.as_ref(), *m));
     let voice = VoiceOptions {
         retonr_binary: None,
@@ -1991,7 +2047,15 @@ fn run_retune_cmd<W: Write, E: Write>(
         fun_tone: parsed.tone,
     };
 
-    match run_retune(&layout, &parsed.feedback, writer, writer, &voice) {
+    match crate::deliver::run_retune_with_mode(
+        &layout,
+        &parsed.feedback,
+        writer,
+        writer,
+        &voice,
+        parsed.mode,
+        parsed.max_turns,
+    ) {
         Ok(res) => {
             // Multi-year growth: remember concise preference signals locally on the bound profile.
             if let Ok(bind) = crate::profile::ProfileBind::read_from_job(&layout) {
@@ -2406,6 +2470,10 @@ struct EvalCliArgs {
     suite: String,
     filter: Option<String>,
     ablate: Option<String>,
+    mode: crate::deliver::ExecutionMode,
+    max_turns: Option<usize>,
+    num_ctx: Option<u64>,
+    think: Option<bool>,
     write_policy: bool,
     list_only: bool,
     as_json: bool,
@@ -2420,6 +2488,10 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
         suite: "quick".to_owned(),
         filter: None,
         ablate: None,
+        mode: crate::deliver::ExecutionMode::Auto,
+        max_turns: None,
+        num_ctx: None,
+        think: None,
         write_policy: false,
         list_only: false,
         as_json: false,
@@ -2441,7 +2513,8 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
                 idx += 1;
             }
             flag @ ("--local-url" | "--writer-model" | "--judge-model" | "--out" | "--suite"
-            | "--filter" | "--ablate") => {
+            | "--filter" | "--ablate" | "--mode" | "--max-turns" | "--num-ctx"
+            | "--think") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -2452,6 +2525,32 @@ fn parse_eval_cli_args(args: &[String]) -> Result<EvalCliArgs, String> {
                     "--out" => parsed.report_out = Some(PathBuf::from(val)),
                     "--filter" => parsed.filter = Some(val.clone()),
                     "--ablate" => parsed.ablate = Some(val.clone()),
+                    "--mode" => parsed.mode = crate::deliver::ExecutionMode::parse(val)?,
+                    "--max-turns" => {
+                        let t = val
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid --max-turns '{val}'"))?;
+                        parsed.max_turns =
+                            Some(t.clamp(1, crate::harness::MAX_HARNESS_TURNS_CEILING));
+                    }
+                    "--num-ctx" => {
+                        let n = val
+                            .parse::<u64>()
+                            .map_err(|_| format!("invalid --num-ctx '{val}'"))?;
+                        parsed.num_ctx = Some(n.clamp(1_024, 1_048_576));
+                    }
+                    "--think" => {
+                        parsed.think = match val.trim().to_ascii_lowercase().as_str() {
+                            "auto" => None,
+                            "on" | "true" | "1" => Some(true),
+                            "off" | "false" | "0" => Some(false),
+                            other => {
+                                return Err(format!(
+                                    "invalid --think '{other}' (expected auto, on, or off)"
+                                ));
+                            }
+                        };
+                    }
                     _ => parsed.suite.clone_from(val),
                 }
                 idx += 2;
@@ -2501,7 +2600,7 @@ fn run_eval_cmd<W: Write, E: Write>(
     let Some(writer_model) = opts.writer_model else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
         );
         return 2;
     };
@@ -2519,7 +2618,10 @@ fn run_eval_cmd<W: Write, E: Write>(
     };
     let resolved_url = resolve_local_url(opts.local_url.as_deref(), &config);
     let adapter = match LocalOpenAiAdapter::from_url(&resolved_url, Duration::from_secs(180)) {
-        Ok(a) => a,
+        Ok(a) => a.with_options(crate::routes::LocalAdapterOptions {
+            num_ctx: opts.num_ctx,
+            think: opts.think,
+        }),
         Err(err) => {
             let _ = writeln!(stderr, "error: {err}");
             return 1;
@@ -2572,11 +2674,13 @@ fn run_eval_cmd<W: Write, E: Write>(
         };
     }
 
-    match run_eval_suite(
+    match crate::eval::run_eval_suite_with_mode(
         &eval_dir,
         &fixtures,
         (&adapter, &writer_model),
         (&adapter, &judge_model),
+        opts.mode,
+        opts.max_turns,
     ) {
         Ok(report) => {
             let rendered = if opts.as_json {
@@ -2621,6 +2725,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "workflow" => {
             Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")
         }
+        "steer" => Some("usage: homeworky steer <job-id> <instruction>"),
         "intake" => Some(
             "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
@@ -2631,7 +2736,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
         ),
         "retune" => Some(
-            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky retune <job-id> --feedback <text> [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
         ),
         "quiz" => Some(
             "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]",
@@ -2643,7 +2748,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
         "eval" => Some(
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
         ),
         "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
         "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),
@@ -3781,41 +3886,75 @@ fn run_workflow_cmd<W: Write, E: Write>(
             let _ = writeln!(stdout, "Wrote concept notes: {p}");
         }
         if show_session {
-            if session_entries.is_empty() {
-                let _ = writeln!(
-                    stdout,
-                    "\nA+ Harness Session: no harness-session.jsonl recorded yet (run with --mode agent)."
-                );
-            } else {
-                let _ = writeln!(
-                    stdout,
-                    "\nA+ Harness Session Tree ({} entries):",
-                    session_entries.len()
-                );
-                for e in &session_entries {
-                    let parent = e.parent_id.as_deref().unwrap_or("root");
-                    let tool = e
-                        .tool_name
-                        .as_deref()
-                        .map_or_else(String::new, |t| format!(" [{t}]"));
-                    let ms = e
-                        .elapsed_ms
-                        .map_or_else(String::new, |m| format!(" ({m}ms)"));
-                    let _ = writeln!(
-                        stdout,
-                        "  {} <- {} [{} t{}] {}{}{}: {}",
-                        e.id,
-                        parent,
-                        e.branch,
-                        e.turn,
-                        e.kind,
-                        tool,
-                        ms,
-                        sanitize_terminal_text(&e.summary)
-                    );
-                }
-            }
+            let _ = write!(
+                stdout,
+                "\n{}",
+                sanitize_terminal_text(&crate::harness::render_session_tree(&session_entries))
+            );
         }
+    }
+    0
+}
+
+fn run_steer_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let mut positional: Vec<String> = Vec::new();
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            "-h" | "--help" => {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    subcommand_help("steer").unwrap_or("usage: homeworky steer <job-id> <note>")
+                );
+                return 0;
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+    if positional.len() < 2 {
+        let _ = writeln!(
+            stderr,
+            "error: usage: homeworky steer <job-id> \"<steering instruction>\""
+        );
+        return 2;
+    }
+    let job_id = &positional[0];
+    let note = positional[1..].join(" ");
+    let layout = match require_existing_job(data_dir, job_id) {
+        Ok(l) => l,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    if let Err(err) = crate::harness::append_steering_note(&layout, &note) {
+        let _ = writeln!(stderr, "error: could not save steering note: {err}");
+        return 1;
+    }
+    let path = crate::harness::harness_steering_path(&layout);
+    if as_json {
+        let out = JsonValue::Object(vec![
+            ("job_id".into(), JsonValue::string(job_id)),
+            (
+                "steering_path".into(),
+                JsonValue::string(path.to_string_lossy()),
+            ),
+            ("queued".into(), JsonValue::Bool(true)),
+        ]);
+        let _ = writeln!(stdout, "{}", out.to_pretty_string());
+    } else {
+        let _ = writeln!(
+            stdout,
+            "Queued mid-flight steering note for '{job_id}' ({}).",
+            path.display()
+        );
     }
     0
 }

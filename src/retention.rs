@@ -57,6 +57,8 @@ pub struct Config {
     pub embedding_model: Option<String>,
     /// Optional animated helper character (`off`, `pip`, `byte`, `nibble`, `kitsune`).
     pub study_buddy: Option<String>,
+    /// When `true`, Study Buddy stays static (no animation timer repaints) while keeping state info.
+    pub buddy_reduced_motion: bool,
 }
 
 impl Default for Config {
@@ -73,6 +75,7 @@ impl Default for Config {
             fun_tone: None,
             embedding_model: None,
             study_buddy: None,
+            buddy_reduced_motion: false,
         }
     }
 }
@@ -127,6 +130,10 @@ impl Config {
             ("fun_tone".into(), fun_tone),
             ("embedding_model".into(), embedding_model),
             ("study_buddy".into(), study_buddy),
+            (
+                "buddy_reduced_motion".into(),
+                JsonValue::Bool(self.buddy_reduced_motion),
+            ),
             (
                 "never_auto_delete".into(),
                 JsonValue::Array(
@@ -210,6 +217,15 @@ impl Config {
             None | Some(JsonValue::Null | JsonValue::String(_)) => None,
             Some(_) => return Err(RetentionError::InvalidMetadata("invalid study_buddy")),
         };
+        let buddy_reduced_motion = match val.get("buddy_reduced_motion") {
+            Some(JsonValue::Bool(b)) => *b,
+            None | Some(JsonValue::Null) => false,
+            Some(_) => {
+                return Err(RetentionError::InvalidMetadata(
+                    "invalid buddy_reduced_motion",
+                ));
+            }
+        };
         Ok(Self {
             schema_version: version,
             retention_days,
@@ -222,6 +238,7 @@ impl Config {
             fun_tone,
             embedding_model,
             study_buddy,
+            buddy_reduced_motion,
         })
     }
 

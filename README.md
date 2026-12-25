@@ -22,7 +22,7 @@ One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux
 | :---: | :---: |
 | [![Rendered Markdown lab report deliverable in Dark theme](docs/screenshots/gui-dark-deliverable.png)](docs/screenshots/gui-dark-deliverable.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](docs/screenshots/gui-light-drop-cook.png)](docs/screenshots/gui-light-drop-cook.png) |
 
-See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, and Local Routes).
+See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
 
 ## Quick Install
 
@@ -66,7 +66,7 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 
 ## Highlights
 
-- **Native Pi-style Rust A+ Student agent harness & adaptive fast path**: Choose `--mode auto` (runs short `<= 180`-word tasks in 2-3 calls instead of 13 and uses the full pipeline for long/sourced work), `--mode agent` (minimalist zero-dependency 6-tool workspace-scoped agent loop with parent-linked `harness-session.jsonl` trace, served-context compaction, and deterministic `finish_draft` self-checks), or `--mode classic`, across CLI, Desktop GUI, and MCP. Long-form drafts (`> 1,200` words) use enum-constrained exact-ID `EditSet` paragraph editing (`src/edits.rs`) so papers survive past 2,000+ words without whole-draft truncation, and every `handoff.md` includes a deduplicated **Claims to check** table (`## Claims to check`) mapping claims to exact source passages and byte locators.
+- **Native Pi-style Rust A+ Student agent harness & adaptive fast path**: Choose `--mode auto` (runs short `<= 180`-word tasks in 2-3 calls instead of 13 and uses the full pipeline for long/sourced work), `--mode agent` (minimalist zero-dependency 6-tool workspace-scoped agent loop with static KV-cache-safe tool prefixes, `<1ms` instant citation + auto-math micro-checks on `write_section`/`edit_paragraph`, mid-flight `homeworky steer`, parent-linked multi-branch `harness-session.jsonl` trees via `homeworky workflow <job-id> --session`, branched `retune --mode agent`, `eval --mode agent`, served-context compaction, and deterministic `finish_draft` self-checks), or `--mode classic`, across CLI, Desktop GUI, and MCP. Long-form drafts (`> 1,200` words) use enum-constrained exact-ID `EditSet` paragraph editing (`src/edits.rs`) so papers survive past 2,000+ words without whole-draft truncation, and every `handoff.md` and Desktop GUI Handoff & QA view surfaces a deduplicated **Claims to check** table (`## Claims to check`) mapping claims to exact source passages and byte locators.
 - **Local-first and private**: Works 100% offline with Ollama (including native `/api/chat` `--num-ctx` / `--think off` and `/api/ps` context-window probing), LM Studio, Apple Silicon MLX (`mlx-lm`), `llama.cpp` (`/props` `n_ctx` probing), vLLM, or `mistral.rs` ([docs/local-models.md](docs/local-models.md)). Zero telemetry, zero phone-home, zero token scraping. Hosted/metered routes stay off until you opt in with explicit per-run and per-week USD caps tracked per call in `ledger.jsonl` ([docs/security.md](docs/security.md)).
 - **Human profiles, conversational perspective & multi-year growth**: Set your free-text Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`), plain location (`"Houston, TX, USA"` instead of raw locale codes), chat naturally about yourself and your perspective, and organize classes by academic year (`<data-dir>/courses/`) or run 1-off assignments. Over semesters and years, homeworky locally remembers your classes and preferred refinements so drafts improve with you ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
 - **Filled worksheets, local vision scans, layout-preserving PDFs, or formatted papers**: Handles Fill-in-place worksheets (including native pure-Rust `.docx`/`.odt` template filling and `.docx` export), strictly local loopback vision transcription for handwritten scans (`--vision-model` or Desktop Studio input), opt-in local `Docling` / `Marker` Markdown+LaTeX PDF layout extraction sidecars (`homeworky-docs`), as well as composed essays, lab reports, proofs, coding tasks, and policy briefs.
@@ -96,7 +96,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | --- | --- |
 | Running local $0 models (Ollama, LM Studio, Apple Silicon MLX, llama.cpp) | [docs/local-models.md](docs/local-models.md) |
 | Complete CLI, GUI, TUI, MCP, Skill, and Plugin reference | [docs/cli-and-surfaces.md](docs/cli-and-surfaces.md) |
-| Desktop screenshots gallery (all 6 views) | [docs/screenshots.md](docs/screenshots.md) |
+| Desktop screenshots gallery (workspace, QA, & pixel-art Study Buddies) | [docs/screenshots.md](docs/screenshots.md) |
 | Architecture, 9 stages, quota planner, and authority boundaries | [docs/architecture.md](docs/architecture.md) |
 | A+ Student 7-step agentic workflow | [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md) |
 | 20-assignment K-to-PhD multilingual examples & local benchmarks | [examples/README.md](examples/README.md) |
@@ -107,9 +107,9 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Why homeworky & origin story | [docs/why.md](docs/why.md), [docs/origin.md](docs/origin.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
-| Roadmap (Waves 0 through 82 + future waves) | [ROADMAP.md](ROADMAP.md) |
+| Roadmap (Waves 0 through 86 + future waves) | [ROADMAP.md](ROADMAP.md) |
 | Retrieval, factuality, psychometrics, and tutoring methodology | [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) |
-| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md) |
+| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |
 | Release changelog & contributor rules | [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md) |
 

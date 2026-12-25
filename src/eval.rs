@@ -17,7 +17,7 @@ use std::io;
 use std::path::Path;
 
 use crate::deliver::{
-    PipelinePolicyConfig, PipelineRunOptions, StagePolicy, VoiceOptions, run_full_pipeline,
+    PipelinePolicyConfig, PipelineRunOptions, StagePolicy, VoiceOptions,
     run_pipeline_with_policy_and_progress,
 };
 use crate::fun::FunTone;
@@ -629,6 +629,31 @@ pub fn run_eval_suite(
     writer: (&dyn RouteAdapter, &str),
     judge: (&dyn RouteAdapter, &str),
 ) -> Result<EvalReport, EvalError> {
+    run_eval_suite_with_mode(
+        work_root,
+        fixtures,
+        writer,
+        judge,
+        crate::deliver::ExecutionMode::Auto,
+        None,
+    )
+}
+
+/// Runs the Wave 8 blind evaluation suite using an explicit [`crate::deliver::ExecutionMode`]
+/// (`Auto`, `Agent`, or `Classic`) so the Pi-style A+ harness can be benchmarked head-to-head
+/// against the single-call baseline under position-debiased AB/BA judging.
+///
+/// # Errors
+///
+/// Returns [`EvalError`] if intake, pipeline execution, or model invocation fails.
+pub fn run_eval_suite_with_mode(
+    work_root: &Path,
+    fixtures: &[EvalFixture],
+    writer: (&dyn RouteAdapter, &str),
+    judge: (&dyn RouteAdapter, &str),
+    mode: crate::deliver::ExecutionMode,
+    max_turns: Option<usize>,
+) -> Result<EvalReport, EvalError> {
     let data = DataDir::new(work_root);
     data.ensure_base_dirs()
         .map_err(|e| EvalError(e.to_string()))?;
@@ -636,7 +661,9 @@ pub fn run_eval_suite(
 
     let mut pairs = Vec::with_capacity(fixtures.len());
     for fix in fixtures {
-        pairs.push(generate_eval_pair(&data, &store, fix, writer)?);
+        pairs.push(generate_eval_pair(
+            &data, &store, fix, writer, mode, max_turns,
+        )?);
     }
 
     let mut results = Vec::with_capacity(pairs.len());
@@ -679,6 +706,8 @@ fn generate_eval_pair<'a>(
     store: &ProfileStore,
     fix: &'a EvalFixture,
     writer: (&dyn RouteAdapter, &str),
+    mode: crate::deliver::ExecutionMode,
+    max_turns: Option<usize>,
 ) -> Result<PendingPair<'a>, EvalError> {
     let profile = Profile {
         id: fix.id.to_owned(),
@@ -729,7 +758,12 @@ fn generate_eval_pair<'a>(
     )
     .map_err(|e| EvalError(format!("intake failed on {}: {e}", fix.id)))?;
 
-    let run_res = run_full_pipeline(
+    let policy_cfg = crate::deliver::PipelinePolicyConfig {
+        mode,
+        max_turns,
+        ..crate::deliver::PipelinePolicyConfig::default()
+    };
+    let run_res = crate::deliver::run_pipeline_with_policy_and_progress(
         data,
         &intake.layout,
         &PipelineRunOptions {
@@ -744,6 +778,8 @@ fn generate_eval_pair<'a>(
             },
             resume: false,
         },
+        &policy_cfg,
+        |_| {},
     )
     .map_err(|e| EvalError(format!("pipeline failed on {}: {e}", fix.id)))?;
 

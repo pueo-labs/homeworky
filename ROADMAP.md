@@ -240,6 +240,15 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Wave 81 UI/UX parity: added Desktop GUI execution mode picker (`Auto`, `A+ Agent`, `Classic`), embedding-model filtering + served context hint, `homeworky workflow <job-id> --session`, and Claim Check Sheet / A+ Harness / Stage Timing reporting across CLI, Desktop GUI, Native TUI, and MCP (`resume` `mode`/`max_turns`).
 - Wave 82 docs, skills, and `0.9.0` release preparation across all manifests and installers.
 
+### Wave 83: Expressive native pixel-art Study Buddies (complete, closes Issue #49)
+- Added four original Apache-2.0 `288 x 32` transparent PNG sprite atlases (`pip.png`, `byte.png`, `nibble.png`, `kitsune.png`, documented in `crates/homeworky-gui/assets/buddies/PROVENANCE.md`) with 9 discrete poses (`Idle`, `Blink`, `WorkingA`, `WorkingB`, `Thoughtful`, `SavedNod`, `Attention`, `Wave`, `IdleBreathe` planted-feet breathing dip).
+- Built `crates/homeworky-gui/src/buddies.rs` (exact integer nearest-neighbor scaling, safe corrupt-asset fallback, deterministic presentation-only `BuddyController`), upgraded `ui/buddy.slint` with a discoverable side-by-side Study Buddy Picker modal, live `Try pose:` preview strip, persisted `buddy_reduced_motion` toggle stopping the timer completely (`0` idle repaints), and headless Slint + deliverable-invariance tests (`crates/homeworky-gui/tests/buddy_pixel_art.rs`).
+
+### Waves 84-86: Pi-style 100x KV-cache harness, branched retuning, auto-math micro-checks, & `v0.10.0` release (complete)
+- Wave 84: added branched Pi-style agent retuning (`homeworky retune --mode agent` creating parent-linked `retune-01` session branches) and `homeworky eval --mode agent` (`tests/wave84_branched_retune_and_agent_eval.rs`).
+- Wave 85: eliminated KV-cache prefix busts via static tool arrays (measured live on local CPU Ollama: Turn 2 dropped from `57.1s` to `7.6s-7.9s`, a `7.2x-7.6x` speedup), added `<1ms` instant ALCE + unit-aware inline auto-math micro-checks on `write_section`/`edit_paragraph`, added derived-arithmetic ALCE grounding (`src/passages.rs`), added `HarnessEvent` lifecycle events, mid-flight `homeworky steer` (`steering.jsonl` with zero branch replay), multi-branch ASCII session tree (`homeworky workflow <job-id> --session`), level-calibrated agent voice, and Desktop GUI Claim Check Sheet rows (`tests/wave85_kv_cache_microcheck_steering.rs`, [docs/eval/wave85-kv-cache-and-agent-eval.md](docs/eval/wave85-kv-cache-and-agent-eval.md)).
+- Wave 86: security edge-case audit (`checked_mul` pixel buffers, `MAX_STEERING_BYTES`, control-char stripping, chained-expression math guard), docs/skills/screenshots sync, and `0.10.0` release across all manifests.
+
 ## Future and optional waves
 
 - **Signed and notarized OS bundles + assistive-technology QA**: code-signed Windows `.msi`/NSIS `.exe`, notarized macOS `.app`/`.dmg`, Linux `.AppImage`/`.deb`, and live NVDA, VoiceOver, Orca, and CJK IME validation.

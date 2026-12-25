@@ -13,7 +13,7 @@ use homeworky::paths::{DataDir, JobLayout};
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::qa::{QaReport, RubricAssessment, RubricRating};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record};
-use homeworky_gui::render_screenshots_to_dir;
+use homeworky_gui::render_screenshots_with_buddies_to_dir;
 
 fn main() -> ExitCode {
     let out_dir = env::args()
@@ -123,7 +123,7 @@ fn seed_and_render(data: &DataDir, out_dir: &Path) -> Result<(), Box<dyn std::er
         },
     )?;
 
-    for path in render_screenshots_to_dir(data, out_dir)? {
+    for path in render_screenshots_with_buddies_to_dir(data, out_dir)? {
         println!("Rendered {}", path.display());
     }
     Ok(())

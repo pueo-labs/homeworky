@@ -4,6 +4,18 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
+### Added
+- **Expressive native pixel-art Study Buddies (`crates/homeworky-gui/src/buddies.rs`, `ui/buddy.slint`, Issue `#49`, Wave 83)**: four original Apache-2.0 `288 x 32` transparent PNG sprite atlases (`Pip` owl strategist, `Byte` CRT bot, `Nibble` focus cat, `Kitsune` citation fox; `PROVENANCE.md` included) with 9 discrete poses (`Idle`, `Blink`, `WorkingA`, `WorkingB`, `Thoughtful`, `SavedNod`, `Attention`, `Wave`, `IdleBreathe` planted-feet breathing dip), exact integer nearest-neighbor scaling in Rust (`image-rendering: pixelated;`), discoverable side-by-side Study Buddy Picker modal with live `Try pose:` preview strip, persisted `buddy_reduced_motion` toggle that stops the animation timer completely for zero idle repaints, safe corrupt-asset fallback, and deterministic headless Slint + deliverable-invariance tests (`crates/homeworky-gui/tests/buddy_pixel_art.rs`).
+- **Pi-style 100x Rust A+ Agent Harness upgrades (`src/harness.rs`, `src/cli.rs`, `src/passages.rs`, Waves 84-85)**:
+  - **Zero KV-cache prefix busting**: static tool schemas kept byte-identical across every turn (`kv_prefix_stable` telemetry, compaction threshold raised to 82%), proven live on CPU Ollama to cut Turn 2 latency from `57.1s` to `7.6s-7.9s` (**7.2x-7.6x speedup**).
+  - **Instant `<1ms` micro-check & auto-math verification**: `write_section` and `edit_paragraph` immediately run ALCE passage-support checks (returning exact `[P<n>]` IDs, valid workspace `[S<n>]` IDs, and source excerpts) plus inline binary arithmetic verification (`A [unit] op B [unit] = C`, supporting `+`, `-`, `*`, `/`, unicode division/multiply, and rounding tolerance while skipping fenced code blocks and compound expressions).
+  - **Derived-arithmetic ALCE grounding (`src/passages.rs`)**: verified inline calculations (`13.56 g / 5.00 cm^3 = 2.71 g/cm^3`) grounded in cited source operands are accepted without false unsupported-number flags.
+  - **Branched agent retuning, agent eval, mid-flight steering, and ASCII session tree**: `homeworky retune --mode agent` creates parent-linked `retune-01` session branches (`tests/wave84_branched_retune_and_agent_eval.rs`), `homeworky eval --mode agent` evaluates the Pi-style agent loop against single-call baselines, `homeworky steer <job-id> "<note>"` queues secret-scrubbed mid-flight steering (`work/<job-id>/steering.jsonl`) consumed once per branch without replaying on later retune branches, `homeworky workflow <job-id> --session` renders a multi-branch ASCII session tree, and `run_student_agent_harness_with_events` emits typed `HarnessEvent` lifecycle events.
+  - **Level-calibrated agent voice & GUI Claim Check Sheet rows**: age/level voice calibration in `build_harness_system_prompt` and top Claim Check Sheet rows surfaced directly inside Desktop GUI Handoff & QA.
+- **Wave 85 live `$0` validation report (`docs/eval/wave85-kv-cache-and-agent-eval.md`)**: empirical Turn-by-Turn KV-cache speedup benchmarks, live bug-fix evidence, and honest cross-family blind A/B eval (`everyday:latest` vs `gemma4:e4b`).
+
 ## [0.9.0] - 2026-12-25
 
 ### Added

@@ -29,16 +29,17 @@ Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing
    - `homeworky status [<job-id>] [--json]`
 6. Run or resume Stages 2 through 9 (writes finished deliverable to `output/<job-id>/` first, then `study-guide.md` with Quick lessons and `handoff.md` with its Claim Check Sheet):
    - `homeworky run <job-id> --model <model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--full-pipeline] [--local-url http://127.0.0.1:11434] [--judge-model <other-family-model>] [--version-models <m1,m2>]`
+   - `homeworky steer <job-id> "<mid-flight steering instruction>"` (optional Pi-style steering note consumed at the next agent turn boundary)
    - `homeworky resume <job-id> --model <model> [--mode auto|agent|classic]`
 7. Verify and run optional post-delivery actions (never delay or gate the deliverable):
    - `homeworky check <job-id>` (BM25+/RRF/MMR + ALCE + sentence-scoped atomic `FActScore`/`VeriScore` citation support + coherence + conflict resolution + citation exports + fenced-code safety counts) or `homeworky check --math "<expr>"` / `--equation "<lhs=rhs>" --var x --value <val>` / `--value <num> --unit <u1> --expected <val> --expected-unit <u2> --allow-si-convert` / `--value <num> --convert-from <u1> --convert-to <u2>` / `--csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>]` / `--code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec]`
    - `homeworky research --job <job-id> --saved-web <path> [url] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>]` (optional dated web evidence)
    - `homeworky course remember <course-id> --job <job-id>`
-   - `homeworky retune <job-id> --feedback "<one-line adjustment>"`
+   - `homeworky retune <job-id> --feedback "<one-line adjustment>" [--mode auto|agent|classic] [--max-turns <n>]`
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor with in-session BKT mastery and `LearnLM` pedagogy checks; memory stays session-only unless approved in `tutor-notes/`)
    - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`
-   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--suite quick|k-to-phd|full-20] [--filter <text>] [--ablate research|refine|loop|polish --write-policy] [--list]`
+   - `homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--suite quick|k-to-phd|full-20] [--filter <text>] [--ablate research|refine|loop|polish --write-policy] [--list]`
    - `homeworky pin <job-id>` / `homeworky unpin <job-id>` / `homeworky prune`
 
 ## Guardrails

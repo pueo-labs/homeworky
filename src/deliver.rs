@@ -2888,6 +2888,38 @@ pub fn run_retune(
     judge: Option<(&dyn RouteAdapter, &str)>,
     voice_options: &VoiceOptions,
 ) -> Result<RetuneResult, DraftError> {
+    run_retune_with_mode(
+        layout,
+        feedback,
+        writer,
+        judge,
+        voice_options,
+        ExecutionMode::Classic,
+        None,
+    )
+}
+
+/// Runs `homeworky retune` with an explicit [`ExecutionMode`] (`Classic`, `Auto`, or `Agent`).
+///
+/// When `mode == ExecutionMode::Agent` and the feedback affects draft content, branches
+/// `work/<job-id>/harness-session.jsonl` onto `"retune-NN"` and applies surgical
+/// `edit_paragraph` / `write_section` + `run_checks` edits via the Pi-style A+ harness
+/// before running Stage 7 QA and Stage 9 delivery.
+///
+/// # Errors
+///
+/// Returns [`DraftError`] on empty feedback, missing job, prior terminal refusal, route error,
+/// or I/O error.
+#[allow(clippy::too_many_lines)]
+pub fn run_retune_with_mode(
+    layout: &JobLayout,
+    feedback: &str,
+    writer: Option<(&dyn RouteAdapter, &str)>,
+    judge: Option<(&dyn RouteAdapter, &str)>,
+    voice_options: &VoiceOptions,
+    mode: ExecutionMode,
+    max_turns: Option<usize>,
+) -> Result<RetuneResult, DraftError> {
     let clean_feedback = crate::profile::sanitize_header_field(feedback);
     if clean_feedback.is_empty() {
         return Err(DraftError::InvalidInput(
@@ -2954,25 +2986,61 @@ pub fn run_retune(
                 "retune affecting draft content requires a configured writer route",
             ))?;
             let (j_adapter, j_model) = judge.unwrap_or((w_adapter, w_model));
-            rerun_stages.push("refine");
-            let refine = run_refine_stage(layout, &reqs, &profile, w_adapter, w_model)?;
-            rerun_stages.push("loop");
-            let loop_res =
-                run_loop_stage(layout, &reqs, &profile, w_adapter, w_model, &refine.gaps, 1)?;
-            rerun_stages.push("qa");
-            let qa = run_qa_stage(layout, &reqs, &profile, j_adapter, j_model, true)?;
-            rerun_stages.push("polish");
-            let _ = run_polish_stage(layout, &profile, w_adapter, w_model)?;
-            rerun_stages.push("voice");
-            let _ = run_voice_and_deliver_with_gaps(
-                layout,
-                &reqs,
-                &profile,
-                Some(&qa),
-                loop_res.loops_executed,
-                &loop_res.remaining_gaps,
-                voice_options,
-            )?;
+            let use_agent = mode == ExecutionMode::Agent
+                || (mode == ExecutionMode::Auto
+                    && crate::harness::harness_session_path(layout).is_file());
+            if use_agent {
+                let branch = archive_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("retune")
+                    .to_owned();
+                let mut hcfg = crate::harness::HarnessConfig::for_model(w_model.to_owned());
+                hcfg.branch = branch;
+                hcfg.max_turns = max_turns.or(Some(6));
+                hcfg.retune_feedback = Some(clean_feedback.clone());
+                rerun_stages.push("harness");
+                let _ = crate::harness::run_student_agent_harness(
+                    layout,
+                    &reqs,
+                    &profile,
+                    w_adapter,
+                    &hcfg,
+                    |_| {},
+                )?;
+                rerun_stages.push("qa");
+                let qa = run_qa_stage(layout, &reqs, &profile, j_adapter, j_model, false)?;
+                rerun_stages.push("voice");
+                let _ = run_voice_and_deliver_with_gaps(
+                    layout,
+                    &reqs,
+                    &profile,
+                    Some(&qa),
+                    0,
+                    &[],
+                    voice_options,
+                )?;
+            } else {
+                rerun_stages.push("refine");
+                let refine = run_refine_stage(layout, &reqs, &profile, w_adapter, w_model)?;
+                rerun_stages.push("loop");
+                let loop_res =
+                    run_loop_stage(layout, &reqs, &profile, w_adapter, w_model, &refine.gaps, 1)?;
+                rerun_stages.push("qa");
+                let qa = run_qa_stage(layout, &reqs, &profile, j_adapter, j_model, true)?;
+                rerun_stages.push("polish");
+                let _ = run_polish_stage(layout, &profile, w_adapter, w_model)?;
+                rerun_stages.push("voice");
+                let _ = run_voice_and_deliver_with_gaps(
+                    layout,
+                    &reqs,
+                    &profile,
+                    Some(&qa),
+                    loop_res.loops_executed,
+                    &loop_res.remaining_gaps,
+                    voice_options,
+                )?;
+            }
         }
     }
 

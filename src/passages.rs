@@ -2099,7 +2099,10 @@ fn evaluate_claim_against_sources(
     source_map: &HashMap<&str, (&SourceRecord, Vec<IndexedPassage>)>,
 ) -> Result<(String, String), String> {
     let claim_tokens = extract_query_tokens(claim_text);
-    let claim_numbers = extract_numeric_tokens(claim_text);
+    let mut claim_numbers = extract_numeric_tokens(claim_text);
+    for derived_rhs in extract_verified_derived_rhs_numbers(claim_text) {
+        claim_numbers.remove(&derived_rhs);
+    }
     let claim_quantities = extract_si_quantities(claim_text);
     let claim_lower = claim_text.to_ascii_lowercase();
     let claim_is_universal_positive = contains_universal_positive_cue(&claim_lower)
@@ -2933,6 +2936,80 @@ fn extract_numeric_tokens(text: &str) -> HashSet<String> {
         }
     }
     nums
+}
+
+/// Returns normalized numeric tokens on the RHS of explicit, deterministically verified
+/// inline arithmetic equations (`A op B = C` or `A op B ≈ C`) within `claim_text`.
+/// The operands `A` and `B` remain in `claim_numbers` so ALCE still requires the input
+/// measurements to be grounded in the cited source, while the verified derived result `C`
+/// is not falsely flagged as an unsupported figure.
+fn extract_verified_derived_rhs_numbers(claim_text: &str) -> HashSet<String> {
+    let mut derived = HashSet::new();
+    let normalized = claim_text
+        .replace('\u{00f7}', "/")
+        .replace('\u{00d7}', "*")
+        .replace('\u{2248}', "=")
+        .replace('`', " ");
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let trim_fn = |c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | ':' | '[' | ']');
+    let is_unit = |tok: &str| {
+        let c = tok.trim_matches(trim_fn);
+        !c.is_empty()
+            && c.len() <= 12
+            && !matches!(c, "+" | "-" | "*" | "/" | "=" | "^")
+            && c.chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '\u{00b0}' || ch == '\u{03bc}')
+    };
+    for i in 0..tokens.len() {
+        if i > 0 && matches!(tokens[i - 1], "+" | "-" | "*" | "/" | "^" | "=" | "(" | "[") {
+            continue;
+        }
+        let lhs_a = tokens[i].trim_matches(trim_fn);
+        let mut cursor = i + 1;
+        if cursor < tokens.len() && is_unit(tokens[cursor]) {
+            cursor += 1;
+        }
+        if cursor + 3 >= tokens.len() {
+            continue;
+        }
+        let op = tokens[cursor];
+        if !matches!(op, "+" | "-" | "*" | "/") {
+            continue;
+        }
+        cursor += 1;
+        let lhs_b = tokens[cursor].trim_matches(trim_fn);
+        cursor += 1;
+        if cursor < tokens.len() && is_unit(tokens[cursor]) {
+            cursor += 1;
+        }
+        if cursor + 1 >= tokens.len() || tokens[cursor] != "=" {
+            continue;
+        }
+        let rhs_idx = cursor + 1;
+        if rhs_idx + 1 < tokens.len() && matches!(tokens[rhs_idx + 1], "+" | "-" | "*" | "/" | "^")
+        {
+            continue;
+        }
+        let rhs = tokens[rhs_idx].trim_matches(trim_fn);
+        let expr = format!("{lhs_a} {op} {lhs_b}");
+        let (Some(exact), Some(claimed)) = (
+            crate::checks::eval_exact_arithmetic(&expr),
+            crate::checks::ExactRat::parse(rhs),
+        ) else {
+            continue;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let exact_f = (exact.num as f64) / (exact.den as f64);
+        #[allow(clippy::cast_precision_loss)]
+        let claimed_f = (claimed.num as f64) / (claimed.den as f64);
+        let dec_places = rhs.split_once('.').map_or(0usize, |(_, frac)| frac.len());
+        let tol = 0.55_f64 * 10_f64.powi(-i32::try_from(dec_places).unwrap_or(0));
+        if (exact_f - claimed_f).abs() <= tol.max(1e-6) {
+            derived.insert(normalize_num_token(rhs));
+        }
+    }
+    derived
 }
 
 fn contains_explicit_negation_finding(lower: &str) -> bool {

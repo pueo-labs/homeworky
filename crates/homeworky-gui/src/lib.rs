@@ -3,6 +3,7 @@
 
 #![allow(clippy::missing_errors_doc)]
 
+pub mod buddies;
 pub mod markdown;
 pub mod workspace;
 
@@ -34,16 +35,22 @@ use homeworky_docs::ocr::detect_local_tesseract;
 use homeworky_routes::{enrich_study_guide_if_valid, resolve_full_route_adapter_for_job};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
+use crate::buddies::{BuddyController, BuddyPose, BuddySpriteCache};
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources_with_vision,
     classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
-    ingest_staged_readings, load_courses, load_jobs, load_profiles, load_study_buddy_from_config,
-    load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
-    probe_routes_snapshot, resolve_theme_mode, route_policy_notice, save_question_answer,
-    save_route_settings_to_config, save_study_buddy_to_config, save_ui_prefs_to_config,
-    set_route_opt_in, slice_study_guide, suggest_job_id, toggle_job_pin,
+    ingest_staged_readings, load_buddy_reduced_motion_from_config, load_courses, load_jobs,
+    load_profiles, load_study_buddy_from_config, load_ui_prefs_from_config, open_folder_in_os,
+    pick_homework_files_native, probe_routes_snapshot, resolve_theme_mode, route_policy_notice,
+    save_buddy_reduced_motion_to_config, save_question_answer, save_route_settings_to_config,
+    save_study_buddy_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
+    suggest_job_id, toggle_job_pin,
 };
+
+thread_local! {
+    static UI_BUDDY_SPRITES: BuddySpriteCache = BuddySpriteCache::load_embedded();
+}
 
 #[allow(missing_docs)]
 mod slint_ui {
@@ -98,6 +105,8 @@ pub struct GuiState {
     pub tone: FunTone,
     /// Optional animated Study Buddy character (`Off` by default).
     pub study_buddy: StudyBuddy,
+    /// Presentation-only Study Buddy animation & pose controller (never mutates job/tutor state).
+    pub buddy_controller: BuddyController,
     /// Number of clicks/pokes on the Study Buddy card to cycle quips.
     pub buddy_clicks: usize,
     /// Consecutive correct answers in current Quiz Me session.
@@ -130,6 +139,8 @@ impl GuiState {
         let route_snapshot = probe_routes_snapshot(&data_dir);
         let (theme_mode, tone_idx) = load_ui_prefs_from_config(&data_dir);
         let study_buddy = load_study_buddy_from_config(&data_dir);
+        let reduced_motion = load_buddy_reduced_motion_from_config(&data_dir);
+        let buddy_controller = BuddyController::new(study_buddy, reduced_motion);
         let tone = match tone_idx {
             0 => FunTone::Plain,
             2 => FunTone::Hype,
@@ -158,6 +169,7 @@ impl GuiState {
             quiz_index: 0,
             tone,
             study_buddy,
+            buddy_controller,
             buddy_clicks: 0,
             combo: 0,
             scored_questions: HashSet::new(),
@@ -256,7 +268,7 @@ impl GuiState {
     }
 
     /// Refreshes all bound `MainWindow` properties from the current state.
-    pub fn sync_to_window(&self, win: &MainWindow) {
+    pub fn sync_to_window(&mut self, win: &MainWindow) {
         win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
         win.set_theme_mode(self.theme_mode);
         win.set_resolved_theme(resolve_theme_mode(self.theme_mode));
@@ -298,16 +310,49 @@ impl GuiState {
         }
     }
 
-    /// Syncs the optional Study Buddy avatar, title, and contextual quip to `MainWindow`.
-    pub fn sync_study_buddy_to_window(&self, win: &MainWindow) {
+    /// Syncs the optional Study Buddy pixel-art sprite, accessible status, picker previews,
+    /// and contextual quip to `MainWindow`. Presentation-only; never mutates job/tutor state.
+    pub fn sync_study_buddy_to_window(&mut self, win: &MainWindow) {
         let mood = self.buddy_mood(win.get_is_cooking());
+        self.buddy_controller.set_buddy(self.study_buddy);
+        self.buddy_controller.set_mood(mood);
+        let pose = self.buddy_controller.active_pose();
+
         win.set_study_buddy_id(self.study_buddy.index());
         win.set_study_buddy_name(SharedString::from(self.study_buddy.display_name()));
+        win.set_study_buddy_status(SharedString::from(self.buddy_controller.status_badge()));
+        win.set_study_buddy_reduced_motion(self.buddy_controller.reduced_motion());
+        win.set_study_buddy_a11y_label(SharedString::from(
+            self.buddy_controller.accessible_label(),
+        ));
         win.set_study_buddy_quip(SharedString::from(self.study_buddy.quip(
             mood,
             self.tone,
             self.buddy_clicks,
         )));
+
+        UI_BUDDY_SPRITES.with(|cache| {
+            if let Some(img) = cache.image_for(self.study_buddy, pose) {
+                win.set_study_buddy_sprite(img);
+                win.set_study_buddy_has_sprite(true);
+            } else {
+                win.set_study_buddy_has_sprite(false);
+            }
+            if !win.get_buddy_has_previews()
+                && let (Some(p), Some(b), Some(n), Some(k)) = (
+                    cache.image_for(StudyBuddy::Pip, BuddyPose::Idle),
+                    cache.image_for(StudyBuddy::Byte, BuddyPose::Idle),
+                    cache.image_for(StudyBuddy::Nibble, BuddyPose::Idle),
+                    cache.image_for(StudyBuddy::Kitsune, BuddyPose::Idle),
+                )
+            {
+                win.set_buddy_preview_pip(p);
+                win.set_buddy_preview_byte(b);
+                win.set_buddy_preview_nibble(n);
+                win.set_buddy_preview_kitsune(k);
+                win.set_buddy_has_previews(true);
+            }
+        });
     }
 
     fn sync_courses_to_window(&self, win: &MainWindow) {
@@ -467,6 +512,12 @@ impl GuiState {
             .collect();
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(cissues)));
         win.set_qa_claim_sheet_line(SharedString::from(&job.claim_check_line));
+        let claim_rows: Vec<SharedString> = job
+            .claim_check_items
+            .iter()
+            .map(SharedString::from)
+            .collect();
+        win.set_qa_claim_sheet_items(ModelRc::new(VecModel::from(claim_rows)));
         win.set_qa_harness_line(SharedString::from(&job.harness_session_line));
         win.set_qa_timing_line(SharedString::from(&job.timing_summary_line));
         win.set_qa_coherence_line(SharedString::from(&job.coherence_line));
@@ -535,6 +586,7 @@ impl GuiState {
         win.set_qa_citation_ok(true);
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_qa_claim_sheet_line(SharedString::default());
+        win.set_qa_claim_sheet_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_qa_harness_line(SharedString::default());
         win.set_qa_timing_line(SharedString::default());
         win.set_qa_coherence_line(SharedString::default());
@@ -2071,6 +2123,7 @@ fn wire_profile_notes_and_growth_callbacks(win: &MainWindow, state: &Arc<Mutex<G
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     {
         let st = Arc::clone(state);
@@ -2079,7 +2132,11 @@ fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             let mut guard = lock_state(&st);
             let buddy = StudyBuddy::from_index(idx);
             guard.study_buddy = buddy;
+            guard.buddy_controller.set_buddy(buddy);
             guard.buddy_clicks = 0;
+            if buddy != StudyBuddy::Off {
+                guard.buddy_controller.trigger_wave();
+            }
             let status = match save_study_buddy_to_config(&guard.data_dir, buddy) {
                 Ok(()) if buddy == StudyBuddy::Off => "Study Buddy hidden.".into(),
                 Ok(()) => format!(
@@ -2098,11 +2155,70 @@ fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     }
 
     {
+        let weak = win.as_weak();
+        win.on_preview_buddy_pose(move |pidx| {
+            let clamped = pidx.clamp(0, 5);
+            let pose = BuddyPose::from_preview_index(clamped);
+            if let Some(w) = weak.upgrade() {
+                w.set_buddy_preview_pose_idx(clamped);
+                UI_BUDDY_SPRITES.with(|cache| {
+                    if let (Some(p), Some(b), Some(n), Some(k)) = (
+                        cache.image_for(StudyBuddy::Pip, pose),
+                        cache.image_for(StudyBuddy::Byte, pose),
+                        cache.image_for(StudyBuddy::Nibble, pose),
+                        cache.image_for(StudyBuddy::Kitsune, pose),
+                    ) {
+                        w.set_buddy_preview_pip(p);
+                        w.set_buddy_preview_byte(b);
+                        w.set_buddy_preview_nibble(n);
+                        w.set_buddy_preview_kitsune(k);
+                        w.set_buddy_has_previews(true);
+                    }
+                });
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_set_buddy_reduced_motion(move |reduced| {
+            let mut guard = lock_state(&st);
+            guard.buddy_controller.set_reduced_motion(reduced);
+            let status = match save_buddy_reduced_motion_to_config(&guard.data_dir, reduced) {
+                Ok(()) if reduced => "Study Buddy reduced motion enabled (static poses).".into(),
+                Ok(()) => "Study Buddy animations enabled.".into(),
+                Err(err) => format!("Could not save reduced motion setting: {err}"),
+            };
+            if let Some(w) = weak.upgrade() {
+                guard.sync_study_buddy_to_window(&w);
+                w.set_status_message(SharedString::from(status));
+            }
+        });
+    }
+
+    {
+        let st = Arc::clone(state);
+        let weak = win.as_weak();
+        win.on_tick_study_buddy(move || {
+            let mut guard = lock_state(&st);
+            if !guard.buddy_controller.should_run_timer() {
+                return;
+            }
+            guard.buddy_controller.advance_tick();
+            if let Some(w) = weak.upgrade() {
+                guard.sync_study_buddy_to_window(&w);
+            }
+        });
+    }
+
+    {
         let st = Arc::clone(state);
         let weak = win.as_weak();
         win.on_poke_study_buddy(move || {
             let mut guard = lock_state(&st);
             guard.buddy_clicks = guard.buddy_clicks.saturating_add(1);
+            guard.buddy_controller.trigger_wave();
             if let Some(w) = weak.upgrade() {
                 guard.sync_study_buddy_to_window(&w);
             }
@@ -2115,12 +2231,13 @@ fn wire_study_buddy_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
         win.on_dismiss_study_buddy(move || {
             let mut guard = lock_state(&st);
             guard.study_buddy = StudyBuddy::Off;
+            guard.buddy_controller.set_buddy(StudyBuddy::Off);
             let _ = save_study_buddy_to_config(&guard.data_dir, StudyBuddy::Off);
             if let Some(w) = weak.upgrade() {
                 guard.sync_study_buddy_to_window(&w);
                 guard.sync_tutor_to_window(&w);
                 w.set_status_message(SharedString::from(
-                    "Study Buddy hidden. Re-enable anytime under Routes.",
+                    "Study Buddy hidden. Re-enable anytime from the sidebar.",
                 ));
             }
         });
@@ -2795,6 +2912,24 @@ pub fn render_screenshots_to_dir(
     data_dir: &DataDir,
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    render_screenshots_impl(data_dir, out_dir, false)
+}
+
+/// Renders the 6 canonical screenshots plus the 4 Issue #49 native Study Buddy showcase
+/// screenshots (Light/Dark 4-character Picker, Pip Working, and Pip Attention + Reduced Motion).
+pub fn render_screenshots_with_buddies_to_dir(
+    data_dir: &DataDir,
+    out_dir: &Path,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    render_screenshots_impl(data_dir, out_dir, true)
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_screenshots_impl(
+    data_dir: &DataDir,
+    out_dir: &Path,
+    include_buddy_showcase: bool,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{PhysicalSize, Rgb8Pixel};
 
@@ -2894,6 +3029,57 @@ pub fn render_screenshots_to_dir(
         guard.sync_study_buddy_to_window(&win);
     }
     capture("gui-light-routes.png")?;
+
+    if include_buddy_showcase {
+        // 7. Light Theme - Discoverable Study Buddy Picker showing all 4 pixel-art characters
+        win.set_theme_mode(1);
+        win.set_resolved_theme(0);
+        win.set_workspace_mode(0);
+        win.set_job_tab(0);
+        win.set_is_cooking(false);
+        {
+            let mut guard = lock_state(&state);
+            guard.study_buddy = StudyBuddy::Pip;
+            guard.buddy_controller.set_reduced_motion(false);
+            guard.sync_study_buddy_to_window(&win);
+        }
+        win.set_show_buddy_picker_modal(true);
+        capture("gui-buddy-picker-light.png")?;
+
+        // 8. Dark Theme - Discoverable Study Buddy Picker
+        win.set_theme_mode(2);
+        win.set_resolved_theme(1);
+        capture("gui-buddy-picker-dark.png")?;
+        win.set_show_buddy_picker_modal(false);
+
+        // 9. Light Theme - Pip in Working pose beside active drafting view
+        populate_demo_drop_and_cook(&win);
+        {
+            let mut guard = lock_state(&state);
+            guard.study_buddy = StudyBuddy::Pip;
+            guard.buddy_controller.set_reduced_motion(false);
+            guard.sync_study_buddy_to_window(&win);
+        }
+        capture("gui-buddy-working-light.png")?;
+
+        // 10. Dark Theme - Pip in Attention + Reduced Motion static state
+        win.set_is_cooking(false);
+        win.set_theme_mode(2);
+        win.set_resolved_theme(1);
+        win.set_workspace_mode(0);
+        win.set_job_tab(1);
+        {
+            let mut guard = lock_state(&state);
+            let sel = guard.selected_job;
+            if let Some(job) = guard.jobs.get_mut(sel) {
+                job.has_refusal = true;
+            }
+            guard.study_buddy = StudyBuddy::Pip;
+            guard.buddy_controller.set_reduced_motion(true);
+            guard.sync_study_buddy_to_window(&win);
+        }
+        capture("gui-buddy-attention-dark.png")?;
+    }
 
     Ok(written)
 }

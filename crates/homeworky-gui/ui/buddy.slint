@@ -1,225 +1,111 @@
 import { StudioTheme } from "theme.slint";
 
-// Optional animated Study Buddy helper card rendered purely in native Slint geometry.
-// Strictly optional (`buddy-id == 0` hides it completely), never overlaps the document canvas.
+// Optional native pixel-art Study Buddy sidebar card (Issue #49).
+// - Strictly optional (`buddy-id == 0` hides it completely), never overlaps the document canvas.
+// - Animation timer stops completely when `buddy-id == 0` or `reduced-motion == true` (zero idle repaints).
+// - Presentation-only: Rust's `BuddyController` maps genuine workspace state to integer-scaled
+//   pixel-sharp PNG frames with a safe monogram/text fallback if an image fails to load.
 export component StudyBuddyCard inherits Rectangle {
-    // 0 = Off, 1 = Pip (owl), 2 = Byte (CRT cube bot), 3 = Nibble (cat), 4 = Kitsune (fox)
+    // 0 = Off, 1 = Pip (owl), 2 = Byte (CRT bot), 3 = Nibble (cat), 4 = Kitsune (fox)
     in property <int> buddy-id: 0;
     in property <string> buddy-name: "";
+    in property <string> buddy-status: "Ready";
     in property <string> buddy-quip: "";
+    in property <string> buddy-a11y-label: "Study buddy";
+    in property <image> buddy-sprite;
+    in property <bool> has-sprite: false;
     in property <bool> is-cooking: false;
+    in property <bool> reduced-motion: false;
+
+    callback animation-tick();
     callback poked();
+    callback open-picker();
     callback dismissed();
 
-    property <int> tick: 0;
-    property <bool> blink: mod(tick, 14) == 0;
-    property <length> bob-y: is-cooking ? (mod(tick, 2) == 0 ? 0px : -2px)
-                           : (mod(tick, 6) < 3 ? 0px : -1px);
-
+    // Timer strictly halts when Off or Reduced Motion is enabled (zero background CPU).
     Timer {
-        interval: 220ms;
-        running: root.buddy-id != 0;
+        interval: 250ms;
+        running: root.buddy-id != 0 && !root.reduced-motion;
         triggered => {
-            root.tick = mod(root.tick + 1, 28);
+            root.animation-tick();
         }
     }
 
-    border-radius: 9px;
+    border-radius: 10px;
     background: StudioTheme.bg-surface;
     border-width: 1px;
     border-color: is-cooking ? StudioTheme.accent : StudioTheme.border;
-    accessible-role: button;
-    accessible-label: "Study buddy " + buddy-name;
+    accessible-role: groupbox;
+    accessible-label: root.buddy-a11y-label;
 
-    HorizontalLayout {
-        padding: 9px;
-        spacing: 9px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 7px;
 
-        // Animated geometric avatar stage (38x38)
-        Rectangle {
-            width: 38px;
-            height: 38px;
-            border-radius: 8px;
-            background: StudioTheme.bg-subtle;
-            border-width: 1px;
-            border-color: is-cooking ? StudioTheme.accent : StudioTheme.border;
-
-            TouchArea {
-                clicked => { root.poked(); }
-            }
-
-            // 1: PIP (Minimalist owl in tiny round scholar specs)
-            if buddy-id == 1 : Rectangle {
-                x: 5px;
-                y: 5px + root.bob-y;
-                width: 28px;
-                height: 28px;
-                border-radius: 11px;
-                background: StudioTheme.fg-primary;
-
-                // Ear tufts
-                Rectangle { x: 2px; y: -2px; width: 6px; height: 6px; border-radius: 2px; background: StudioTheme.fg-primary; }
-                Rectangle { x: 20px; y: -2px; width: 6px; height: 6px; border-radius: 2px; background: StudioTheme.fg-primary; }
-
-                // Round glasses rims
-                Rectangle {
-                    x: 4px; y: 8px; width: 9px; height: 9px; border-radius: 4.5px;
-                    background: StudioTheme.bg-surface;
-                    border-width: 1px; border-color: StudioTheme.accent;
-                    Rectangle {
-                        x: 2.5px; y: root.blink ? 4px : 2.5px;
-                        width: 4px; height: root.blink ? 1px : 4px;
-                        border-radius: 2px;
-                        background: StudioTheme.fg-primary;
-                    }
-                }
-                Rectangle {
-                    x: 15px; y: 8px; width: 9px; height: 9px; border-radius: 4.5px;
-                    background: StudioTheme.bg-surface;
-                    border-width: 1px; border-color: StudioTheme.accent;
-                    Rectangle {
-                        x: 2.5px; y: root.blink ? 4px : 2.5px;
-                        width: 4px; height: root.blink ? 1px : 4px;
-                        border-radius: 2px;
-                        background: StudioTheme.fg-primary;
-                    }
-                }
-                // Bridge + beak
-                Rectangle { x: 13px; y: 12px; width: 2px; height: 1px; background: StudioTheme.accent; }
-                Rectangle { x: 12px; y: 18px; width: 4px; height: 3px; border-radius: 1.5px; background: StudioTheme.accent; }
-            }
-
-            // 2: BYTE (Sleek retro-modern CRT cube bot with scanning accent visor)
-            if buddy-id == 2 : Rectangle {
-                x: 5px;
-                y: 6px + root.bob-y;
-                width: 28px;
-                height: 25px;
-                border-radius: 5px;
-                background: StudioTheme.fg-primary;
-
-                // Antenna
-                Rectangle { x: 13px; y: -4px; width: 2px; height: 4px; background: StudioTheme.accent; }
-                Rectangle {
-                    x: 12px; y: -6px; width: 4px; height: 3px; border-radius: 1.5px;
-                    background: root.is-cooking ? StudioTheme.status-ok : StudioTheme.accent;
-                }
-                // Visor screen
-                Rectangle {
-                    x: 3px; y: 4px; width: 22px; height: 13px; border-radius: 3px;
-                    background: StudioTheme.bg-root;
-                    border-width: 1px; border-color: StudioTheme.accent;
-
-                    // Scanning eye dot while cooking; twin glowing eyes when idle
-                    if root.is-cooking : Rectangle {
-                        x: 3px + (mod(root.tick, 5) * 3px);
-                        y: 4px;
-                        width: 5px;
-                        height: 5px;
-                        border-radius: 2.5px;
-                        background: StudioTheme.accent;
-                    }
-                    if !root.is-cooking : Rectangle {
-                        x: 5px; y: root.blink ? 6px : 4px;
-                        width: 4px; height: root.blink ? 1.5px : 4px;
-                        border-radius: 2px;
-                        background: StudioTheme.accent;
-                    }
-                    if !root.is-cooking : Rectangle {
-                        x: 13px; y: root.blink ? 6px : 4px;
-                        width: 4px; height: root.blink ? 1.5px : 4px;
-                        border-radius: 2px;
-                        background: StudioTheme.accent;
-                    }
-                }
-                // Status bar LED
-                Rectangle { x: 8px; y: 20px; width: 12px; height: 2px; border-radius: 1px; background: StudioTheme.bg-surface; }
-            }
-
-            // 3: NIBBLE (Chill tuxedo cat)
-            if buddy-id == 3 : Rectangle {
-                x: 5px;
-                y: 7px + root.bob-y;
-                width: 28px;
-                height: 24px;
-                border-radius: 9px;
-                background: StudioTheme.fg-primary;
-
-                // Pointed cat ears
-                Rectangle { x: 2px; y: -4px; width: 7px; height: 8px; border-radius: 2px; background: StudioTheme.fg-primary; }
-                Rectangle { x: 19px; y: -4px; width: 7px; height: 8px; border-radius: 2px; background: StudioTheme.fg-primary; }
-                Rectangle { x: 4px; y: -2px; width: 3px; height: 4px; border-radius: 1px; background: StudioTheme.accent-soft; }
-                Rectangle { x: 21px; y: -2px; width: 3px; height: 4px; border-radius: 1px; background: StudioTheme.accent-soft; }
-
-                // Calm eyes
-                Rectangle {
-                    x: 6px; y: root.blink ? 10px : 8px;
-                    width: 4.5px; height: root.blink ? 1.5px : 4.5px;
-                    border-radius: 2.25px;
-                    background: StudioTheme.accent;
-                }
-                Rectangle {
-                    x: 17.5px; y: root.blink ? 10px : 8px;
-                    width: 4.5px; height: root.blink ? 1.5px : 4.5px;
-                    border-radius: 2.25px;
-                    background: StudioTheme.accent;
-                }
-                // Tuxedo muzzle + nose
-                Rectangle { x: 9px; y: 14px; width: 10px; height: 8px; border-radius: 4px; background: StudioTheme.bg-surface; }
-                Rectangle { x: 12.5px; y: 15px; width: 3px; height: 2px; border-radius: 1px; background: StudioTheme.fg-primary; }
-            }
-
-            // 4: KITSUNE (Minimal geometric origami fox with floating citation spark)
-            if buddy-id == 4 : Rectangle {
-                x: 5px;
-                y: 7px + root.bob-y;
-                width: 28px;
-                height: 24px;
-                border-radius: 7px;
-                background: StudioTheme.accent;
-
-                // Tall geometric fox ears
-                Rectangle { x: 1px; y: -5px; width: 7px; height: 10px; border-radius: 2px; background: StudioTheme.accent; }
-                Rectangle { x: 20px; y: -5px; width: 7px; height: 10px; border-radius: 2px; background: StudioTheme.accent; }
-                Rectangle { x: 3px; y: -3px; width: 3px; height: 5px; border-radius: 1px; background: StudioTheme.accent-fg; }
-                Rectangle { x: 22px; y: -3px; width: 3px; height: 5px; border-radius: 1px; background: StudioTheme.accent-fg; }
-
-                // Crisp lower snout highlight
-                Rectangle { x: 6px; y: 14px; width: 16px; height: 9px; border-radius: 4px; background: StudioTheme.accent-fg; }
-                Rectangle { x: 12px; y: 18px; width: 4px; height: 2.5px; border-radius: 1px; background: StudioTheme.fg-primary; }
-
-                // Sharp eyes
-                Rectangle {
-                    x: 6px; y: root.blink ? 10px : 8px;
-                    width: 5px; height: root.blink ? 1.5px : 3.5px;
-                    border-radius: 1.5px;
-                    background: StudioTheme.accent-fg;
-                }
-                Rectangle {
-                    x: 17px; y: root.blink ? 10px : 8px;
-                    width: 5px; height: root.blink ? 1.5px : 3.5px;
-                    border-radius: 1.5px;
-                    background: StudioTheme.accent-fg;
-                }
-            }
-        }
-
-        // Speech bubble content (compact, crisp, click to cycle quip)
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 2px;
+        // Top row: Character name, authoritative text status badge, Change + Dismiss controls
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: space-between;
 
             HorizontalLayout {
-                alignment: space-between;
+                spacing: 6px;
+                alignment: start;
                 Text {
-                    text: root.buddy-name + (root.is-cooking ? " - working" : "");
+                    text: root.buddy-name;
                     color: StudioTheme.fg-primary;
-                    font-size: 11px;
+                    font-size: 12px;
                     font-weight: 700;
+                    vertical-alignment: center;
                 }
                 Rectangle {
-                    width: 16px;
-                    height: 16px;
+                    height: 18px;
+                    border-radius: 5px;
+                    background: root.is-cooking ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                    border-width: 1px;
+                    border-color: root.is-cooking ? StudioTheme.accent : StudioTheme.border;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        Text {
+                            text: root.reduced-motion
+                                ? (root.buddy-status + " - static")
+                                : root.buddy-status;
+                            color: root.is-cooking ? StudioTheme.accent : StudioTheme.fg-secondary;
+                            font-size: 9.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: end;
+
+                Rectangle {
+                    height: 18px;
+                    border-radius: 4px;
+                    background: pick-t.has-hover ? StudioTheme.bg-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Change study buddy or motion settings";
+                    pick-t := TouchArea { clicked => { root.open-picker(); } }
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        Text {
+                            text: "Switch";
+                            color: StudioTheme.fg-muted;
+                            font-size: 9.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
                     border-radius: 4px;
                     background: close-t.has-hover ? StudioTheme.bg-hover : transparent;
                     accessible-role: button;
@@ -234,16 +120,318 @@ export component StudyBuddyCard inherits Rectangle {
                     }
                 }
             }
+        }
+
+        // Main integrated pixel-art stage (76x76 logical px) + contextual tip beside it
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
 
             Rectangle {
-                background: transparent;
-                TouchArea { clicked => { root.poked(); } }
-                Text {
-                    width: parent.width;
-                    text: root.buddy-quip;
+                width: 76px;
+                height: 76px;
+                border-radius: 9px;
+                background: StudioTheme.bg-subtle;
+                border-width: 1px;
+                border-color: root.is-cooking ? StudioTheme.accent : StudioTheme.border;
+                accessible-role: button;
+                accessible-label: root.buddy-a11y-label + ". Click for another tip.";
+
+                TouchArea {
+                    clicked => { root.poked(); }
+                }
+
+                if root.has-sprite : Image {
+                    x: 2px;
+                    y: 2px;
+                    width: 72px;
+                    height: 72px;
+                    source: root.buddy-sprite;
+                    image-fit: contain;
+                    image-rendering: pixelated;
+                }
+
+                // Safe fallback if sprite image ever fails to decode
+                if !root.has-sprite : Text {
+                    text: root.buddy-name != "" ? root.buddy-name : "Buddy";
                     color: StudioTheme.fg-secondary;
-                    font-size: 10.5px;
-                    wrap: word-wrap;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+
+                Rectangle {
+                    background: transparent;
+                    TouchArea { clicked => { root.poked(); } }
+                    Text {
+                        width: parent.width;
+                        text: root.buddy-quip;
+                        color: StudioTheme.fg-secondary;
+                        font-size: 10.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Discoverable, accessible Study Buddy picker modal showing all four pixel-art characters
+// side-by-side plus Off and Reduced Motion controls (no hunting inside billing/routes settings).
+export component StudyBuddyPickerModal inherits Rectangle {
+    in property <int> buddy-id: 0;
+    in property <int> preview-pose-idx: 0;
+    in property <bool> reduced-motion: false;
+    in property <image> preview-pip;
+    in property <image> preview-byte;
+    in property <image> preview-nibble;
+    in property <image> preview-kitsune;
+    in property <bool> has-previews: false;
+
+    callback select-buddy(int);
+    callback preview-pose(int);
+    callback toggle-reduced-motion();
+    callback closed();
+
+    width: 100%;
+    height: 100%;
+    background: StudioTheme.scrim;
+
+    TouchArea {
+        clicked => { root.closed(); }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 620px;
+                border-radius: 12px;
+                background: StudioTheme.bg-surface;
+                border-width: 1px;
+                border-color: StudioTheme.border-strong;
+
+                TouchArea {} // absorbs clicks inside modal
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Study Buddy";
+                                color: StudioTheme.fg-primary;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Optional quiet companion in the sidebar (off by default; presentation only, never changes drafts or grades).";
+                                color: StudioTheme.fg-muted;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 7px;
+                            background: close-btn.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-subtle;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+                            accessible-role: button;
+                            accessible-label: "Close Study Buddy picker";
+                            close-btn := TouchArea { clicked => { root.closed(); } }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: "Done";
+                                    color: StudioTheme.fg-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Four distinct pixel-art character cards side by side
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        for card in [
+                            { id: 1, name: "Pip", role: "Owl strategist", prop: "Study book & outlines", img: root.preview-pip },
+                            { id: 2, name: "Byte", role: "CRT bot", prop: "Paper & pipeline status", img: root.preview-byte },
+                            { id: 3, name: "Nibble", role: "Focus cat", prop: "Notebook & quiet pacing", img: root.preview-nibble },
+                            { id: 4, name: "Kitsune", role: "Citation fox", prop: "Magnifier & evidence", img: root.preview-kitsune },
+                        ] : Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 10px;
+                            background: root.buddy-id == card.id ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                            border-width: root.buddy-id == card.id ? 2px : 1px;
+                            border-color: root.buddy-id == card.id ? StudioTheme.accent : StudioTheme.border;
+                            accessible-role: button;
+                            accessible-label: "Choose " + card.name + ", " + card.role;
+
+                            TouchArea {
+                                clicked => { root.select-buddy(card.id); }
+                            }
+
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 76px;
+                                        height: 76px;
+                                        border-radius: 8px;
+                                        background: StudioTheme.bg-surface;
+                                        border-width: 1px;
+                                        border-color: StudioTheme.border;
+
+                                        if root.has-previews : Image {
+                                            x: 2px;
+                                            y: 2px;
+                                            width: 72px;
+                                            height: 72px;
+                                            source: card.img;
+                                            image-fit: contain;
+                                            image-rendering: pixelated;
+                                        }
+                                        if !root.has-previews : Text {
+                                            text: card.name;
+                                            color: StudioTheme.fg-secondary;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: card.name + (root.buddy-id == card.id ? " (Active)" : "");
+                                    color: root.buddy-id == card.id ? StudioTheme.accent : StudioTheme.fg-primary;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: card.role;
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: card.prop;
+                                    color: StudioTheme.fg-muted;
+                                    font-size: 10px;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // Try Pose preview strip (Ideate-inspired live pose inspection across all 4 buddies)
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+
+                        Text {
+                            text: "Try pose:";
+                            color: StudioTheme.fg-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        for plabel[pidx] in ["Idle", "Working", "Question", "Saved", "Notice", "Wave"] : Rectangle {
+                            height: 24px;
+                            border-radius: 6px;
+                            background: root.preview-pose-idx == pidx ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                            border-width: 1px;
+                            border-color: root.preview-pose-idx == pidx ? StudioTheme.accent : StudioTheme.border;
+                            accessible-role: button;
+                            accessible-label: "Preview " + plabel + " pose";
+                            TouchArea { clicked => { root.preview-pose(pidx); } }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: plabel;
+                                    color: root.preview-pose-idx == pidx ? StudioTheme.accent : StudioTheme.fg-secondary;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom bar: Off + Reduced Motion toggle
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: root.buddy-id == 0 ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                            border-width: 1px;
+                            border-color: root.buddy-id == 0 ? StudioTheme.accent : StudioTheme.border;
+                            accessible-role: button;
+                            accessible-label: "Turn Study Buddy off";
+                            TouchArea { clicked => { root.select-buddy(0); } }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: root.buddy-id == 0 ? "Off (Active)" : "Turn Off";
+                                    color: root.buddy-id == 0 ? StudioTheme.accent : StudioTheme.fg-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: root.reduced-motion ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                            border-width: 1px;
+                            border-color: root.reduced-motion ? StudioTheme.accent : StudioTheme.border;
+                            accessible-role: checkbox;
+                            accessible-checked: root.reduced-motion;
+                            accessible-label: "Reduced motion static Study Buddy";
+                            TouchArea { clicked => { root.toggle-reduced-motion(); } }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: root.reduced-motion ? "Reduced Motion: On (Static)" : "Reduced Motion: Off";
+                                    color: root.reduced-motion ? StudioTheme.accent : StudioTheme.fg-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
