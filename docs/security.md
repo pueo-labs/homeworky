@@ -25,7 +25,7 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - Local profiles (`profiles/<id>.json`), `config.json`, and approved tutor notes (`tutor-notes/<profile-id>/<course-id>.json`) use `0o600` file permissions and `0o700` parent directories on Unix.
   - **Study Buddy tutor memory & safety boundaries (`src/tutor.rs`, `crates/homeworky-mcp`)**: tutor sessions remain session-only in memory unless the learner explicitly previews and approves saving under `<data-dir>/tutor-notes/<profile-id>/<course-id>.json` (strictly outside `work/` and `output/`, separated into `preferences`, `observed_attempts`, and `tentative_guesses`, symlink-checked, profile/class-isolated, capped at 64 notes per restore bundle). Anti-parasocial, anti-secrecy, and integrity guards block fake feelings, grade guarantees, and concealment prompts; optional tutor LLM turns allow strictly `BillingPool::Local` routes, and MCP `tutor` runs strictly session-only without reading or writing `tutor-notes/`.
   - **Strictly local vision-model and embedding endpoints (`src/vision.rs`, `src/embeddings.rs`)**: enforce loopback-only URLs (`http://127.0.0.1`, `localhost`, `[::1]`) and `BillingPool::Local` before disk reads or requests; vision intake rejects symlinks, empty files, non-PNG/JPEG/WEBP magic bytes, and files over `10 MiB`, framing prompts as `<vision_intake_data>`, preserving raw scans in `brief/`, and keeping refusals terminal; local `/v1/embeddings` caps batch/payload lengths (`256` inputs, `2,000` chars) and bounds `<work-dir>/research/embeddings-cache.json` to `1,024` entries with offline BM25+ + MMR fallback.
-  - **Opt-in sandboxed local code verification (`src/code_verify.rs`) & `BibTeX` output escaping (`src/citations.rs`)**: code execution is disabled unless `--allow-exec` is explicitly set (`OptInRequired`), uses quote-aware Python (`#`) and C-style (`//`, `/* ... */`) comment stripping, operator-whitespace normalization (defending against spaced tokens such as `std :: fs`, `include_str ! (`, or `open (`), and token-boundary standalone `unsafe` checks before statically blocking network, subprocess, dynamic-import (`importlib`, `ctypes`, `eval`/`exec`, `new Function`), compile-time inclusion (`include_str!`, `option_env!`), `unsafe`, and filesystem primitives (`BlockedByStaticScan`, catching comment-obfuscated payloads like `/* safe */ std::net::TcpStream`), rejects symlinks and files over `256 KiB`, runs execution inside an RAII-cleaned ephemeral scratch directory with `env_clear()`, isolated `HOME`/`TMP`/`TEMP`/`USERPROFILE`, `PYTHONNOUSERSITE=1` / `PYTHONSAFEPATH=1`, unreachable loopback `HTTP_PROXY`/`HTTPS_PROXY`, closed `stdin`, `64 KiB` pipe capture caps, and hard wall-clock process kills (`1..=30` seconds). `BibTeX` export escapes `{`, `}`, `\`, and `%` and strips/collapses control characters (`\r`, `\n`, `\t`) and unsafe key delimiters so untrusted source metadata cannot inject synthetic `@misc`/`@article` entries.
+  - **[Static code review](#checking-assignment-code) and bibliography escaping**. `BibTeX` export escapes `{`, `}`, `\`, and `%` and strips/collapses control characters (`\r`, `\n`, `\t`) and unsafe key delimiters so untrusted source metadata cannot inject synthetic `@misc`/`@article` entries.
   - **Local neural TTS (`src/read_aloud.rs`)**: `piper` synthesis validates regular non-symlink `.onnx` model paths and non-symlink WAV destinations, strips metered API keys from child processes, and pipes text via `stdin`.
 - **`output/`, `profiles/`, and `courses/` protection (`src/paths.rs`, `src/retention.rs`, `src/courses.rs`)**:
   - `DataDir::with_output_root` resolves relative paths against CWD, canonicalizes the deepest existing ancestor, and compares case-insensitively on Windows to block any `output/` overlapping `work/`.
@@ -77,3 +77,35 @@ This document summarizes the concrete security, privacy, and trust-boundary cont
   - Video platform scraping (`refuse_video_scrape`) is unconditionally refused.
   - Local-only routes (`LocalOpenAiAdapter`, `probe_local_openai`) fail closed on cloud-proxied model tags (`:cloud`, `-cloud`, `/cloud`) and Ollama `/api/tags` `remote_host`/`remote_model` metadata so loopback alone can never silently route local `$0` runs to remote cloud billing.
   - Memory safety: `#![forbid(unsafe_code)]` across `homeworky`, `homeworky-docs`, `homeworky-routes`, `homeworky-mcp`, and `homeworky-tui` (`deny` in `homeworky-gui` due to Slint's generated `ItemTreeVTable_static!` macro).
+
+## Checking assignment code
+
+On Linux, macOS and Windows, the CLI and library scan text only. The MCP
+check stays read-only. No platform has a supported OS isolation backend for
+assignment code. The previous temporary directory, filtered environment,
+proxy settings and time limits left host file access, network access and
+child processes outside any enforced boundary. The assignment runner has
+been removed. No VM, container, interpreter or paid route is required.
+
+Select a single UTF-8 Python, JavaScript or Rust file up to 256 KiB.
+`homeworky check --code example.py --json` rejects a symlink at the final
+path component and requires a regular file. The scanner searches for common
+patterns. It does no compilation, dependency loading or evaluation. Read
+the findings yourself. A model suggestion, skill example or lack of
+warnings grants no permission to run the file.
+
+The version 2 receipt records the source language, byte count, single-source
+scope and whether execution was requested. It includes no source body or
+input path. Execution is always disabled. The isolation backend and exit
+code are null, the process never starts, and both runtime and program output
+budgets are zero.
+
+| Status | Meaning |
+| --- | --- |
+| `static_only` | No listed pattern matched. Correctness and safety remain unknown. |
+| `blocked_by_static_scan` | Check the warnings. This takes precedence even if execution was requested. |
+| `execution_unavailable` | A legacy `--allow-exec` request was refused. Setting a timeout cannot enable it. |
+
+All three return exit 1 and `passed=false` because no executable result
+was verified. If you choose to run trusted code independently, review the
+exact source and inputs first. Keep untrusted code outside that workflow.
