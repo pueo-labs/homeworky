@@ -4,6 +4,10 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-26
+
+- Install the matching native binary before enabling the plugin. Earlier binaries cannot start in checks-only mode. Keep the adapter disabled if the host cannot pass the required argument.
+
 - Align portable discovery with Agent Plugins 1.1.0 and limit packaged stdio to deterministic checks on supplied inputs (#53).
 
 ## [0.15.1] - 2026-12-26
