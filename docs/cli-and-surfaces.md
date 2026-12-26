@@ -61,7 +61,7 @@ All commands and companion binaries resolve the local OpenAI-compatible loopback
 
 Start with a verified, matching build of `homeworky` and `homeworky-mcp` on a trusted PATH. Check both versions before enabling the package. If either is absent or mismatched, stop. Do not install or fetch a substitute. The portable files target the [1.1.0 specification](https://github.com/agentplugins/agent-plugins-spec/blob/3d00b03add3144cf21697ece5b233cb2af41d886/spec/1.1.0.md). The host discovers components by location. Native adapters require separate host testing.
 
-The packaged stdio server passes `--checks-only`. It offers only the deterministic `check` tool for supplied math, unit conversion and table inputs. It rejects job IDs, job access, HTTP and data-directory overrides. No account, model, student record or shell invocation is needed. If a host cannot honor these arguments, leave the adapter disabled. The full job workflow below requires a separately authorized server or CLI session.
+Install `homeworky-mcp` 0.15.2 or newer before enabling this plugin. The packaged stdio server passes `--checks-only`. It offers only the deterministic `check` tool for supplied math, unit conversion and table inputs. It rejects job IDs, job access, HTTP and data-directory overrides. No account, model, student record or shell invocation is needed. If a host cannot honor these arguments, leave the adapter disabled. The full job workflow below requires a separately authorized server or CLI session.
 
 ## 3. MCP `2026-07-28` Server (`homeworky-mcp`)
 
