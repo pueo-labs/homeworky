@@ -1,6 +1,6 @@
 # CLI and Surfaces Reference
 
-`homeworky` is a single Rust engine (`src/`). Every interface -- CLI, portable Agent Skill, Agent Plugins 1.0 package, MCP `2026-07-28` server, native terminal UI, and pure native desktop app -- calls the same job folder, `requirements.json`, `questions.json`, `plan.json`, and `output/<job-id>/` contracts.
+`homeworky` is a single Rust engine (`src/`). Every interface -- CLI, portable Agent Skill, Agent Plugins 1.1 package, MCP `2026-07-28` server, native terminal UI, and pure native desktop app -- calls the same job folder, `requirements.json`, `questions.json`, `plan.json`, and `output/<job-id>/` contracts.
 
 ## 1. CLI (`homeworky`)
 
@@ -49,15 +49,19 @@ All commands and companion binaries resolve the local OpenAI-compatible loopback
 3. `local_endpoint` in `<data-dir>/config.json`
 4. `http://127.0.0.1:11434`
 
-## 2. Portable Agent Skill and Agent Plugins 1.0
+## 2. Portable Agent Skill and Agent Plugins 1.1
 
 - **Portable Agent Skill**: [`skills/homeworky/SKILL.md`](../skills/homeworky/SKILL.md) (validated in CI with `skills-ref validate`). Holds portable Agent Skills frontmatter and thin CLI routing only, with zero pipeline logic or credentials.
-- **Agent Plugins 1.0 Package**: [`homeworky-plugin/`](../homeworky-plugin/plugin.json) bundles:
-  - `plugin.json` (Agent Plugins 1.0 manifest)
+- **Agent Plugins 1.1 Package**: [`homeworky-plugin/`](../homeworky-plugin/plugin.json) bundles:
+  - `plugin.json` (Agent Plugins 1.1 manifest)
   - `skills/homeworky/SKILL.md` (byte-for-byte identical copy, also validated in CI)
   - `mcp.json` (stdio MCP `2026-07-28` server descriptor)
   - `.claude-plugin/plugin.json` (Claude Code manifest shim)
   - `mcp.cursor.json` (Cursor MCP shim using `homeworky-mcp` on `PATH`)
+
+Start with a verified, matching build of `homeworky` and `homeworky-mcp` on a trusted PATH. Check both versions before enabling the package. If either is absent or mismatched, stop. Do not install or fetch a substitute. The portable files target the [1.1.0 specification](https://github.com/agentplugins/agent-plugins-spec/blob/3d00b03add3144cf21697ece5b233cb2af41d886/spec/1.1.0.md). The host discovers components by location. Native adapters require separate host testing.
+
+The packaged stdio server passes `--checks-only`. It offers only the deterministic `check` tool for supplied math, unit conversion and table inputs. It rejects job IDs, job access, HTTP and data-directory overrides. No account, model, student record or shell invocation is needed. If a host cannot honor these arguments, leave the adapter disabled. The full job workflow below requires a separately authorized server or CLI session.
 
 ## 3. MCP `2026-07-28` Server (`homeworky-mcp`)
 

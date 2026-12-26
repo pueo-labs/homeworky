@@ -2,7 +2,7 @@
   "mcpServers": {
     "homeworky": {
       "command": "homeworky-mcp",
-      "args": [],
+      "args": ["--checks-only"],
       "env": {},
       "transport": "stdio",
       "protocolVersion": "2026-07-28"

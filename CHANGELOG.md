@@ -4,6 +4,8 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+- Align portable discovery with Agent Plugins 1.1.0 and limit packaged stdio to deterministic checks on supplied inputs (#53).
+
 ## [0.15.1] - 2026-12-26
 
 - Assignment code checks now inspect text only on every OS. Legacy execution requests are refused. The CLI and library report version 2 [capability receipts](docs/security.md#checking-assignment-code). Consumers should handle `static_only` and `execution_unavailable` and rebuild against the updated Rust report.

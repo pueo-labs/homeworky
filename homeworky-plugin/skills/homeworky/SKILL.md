@@ -9,6 +9,8 @@ compatibility: requires homeworky binary on PATH
 
 Thin wrapper over the local `homeworky` binary. Keep all pipeline logic, routing, quota checks, receipts, and file layout inside `homeworky`; never duplicate pipeline stages or store credentials in this skill.
 
+The packaged MCP profile is limited to deterministic math, SI and table checks on supplied inputs. Use synthetic examples. Never invoke the CLI to work around a refused operation. Confirm the assignment scope, local data directory, allowed routes and any spending limit before a separate full workflow.
+
 ## Workflow
 
 1. Check or create a local profile (`name`, free-text `level`, `language`, plain `location` such as "Houston, TX, USA", optional `locale` and `culture` inferred from that place, optional `course`, `style_guide`, `writing_preferences`, and `about_me`):

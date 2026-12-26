@@ -441,6 +441,7 @@ pub struct HomeworkyMcpServer {
     data_dir: Arc<DataDir>,
     job_locks: Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>,
     tool_router: ToolRouter<Self>,
+    checks_only: bool,
 }
 
 impl HomeworkyMcpServer {
@@ -451,7 +452,31 @@ impl HomeworkyMcpServer {
             data_dir: Arc::new(data_dir),
             job_locks: Arc::new(Mutex::new(HashMap::new())),
             tool_router: Self::tool_router(),
+            checks_only: false,
         }
+    }
+
+    fn checks_only() -> Self {
+        // Do not resolve the user's configuration or open any assignment directory.
+        let mut server = Self::new(DataDir::new(std::path::PathBuf::new()));
+        server.checks_only = true;
+        server.tool_router.map.retain(|name, _| name == "check");
+        if let Some(route) = server.tool_router.map.get_mut("check") {
+            route.attr.description =
+                Some("Check supplied math, SI or table inputs only. No job access.".into());
+            let schema = Arc::make_mut(&mut route.attr.input_schema);
+            if let Some(props) = schema
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                props.remove("job_id");
+                props.insert(
+                    "mode".into(),
+                    serde_json::json!({"type":"string","enum":["math","si_convert","table"]}),
+                );
+            }
+        }
+        server
     }
 
     fn lock_for_job(&self, job_id: &str) -> Result<Arc<tokio::sync::Mutex<()>>, McpError> {
@@ -491,19 +516,11 @@ impl HomeworkyMcpServer {
     /// Builds an Axum [`Router`] mounting Streamable HTTP at `/mcp` with strict loopback
     /// `Host` validation and enforced `Origin` validation (MCP Streamable HTTP security gate).
     pub fn into_streamable_http_router(self) -> Router {
-        let data_dir = (*self.data_dir).clone();
-        let job_locks = Arc::clone(&self.job_locks);
         let config = StreamableHttpServerConfig::default()
             .with_allowed_hosts(["localhost", "127.0.0.1", "::1"])
             .enforce_origin_validation();
         let service = StreamableHttpService::new(
-            move || {
-                Ok(Self {
-                    data_dir: Arc::new(data_dir.clone()),
-                    job_locks: Arc::clone(&job_locks),
-                    tool_router: Self::tool_router(),
-                })
-            },
+            move || Ok(self.clone()),
             Arc::new(LocalSessionManager::default()),
             config,
         );
@@ -1123,6 +1140,15 @@ impl HomeworkyMcpServer {
     ) -> Result<Json<CheckOutput>, McpError> {
         let data_dir = (*self.data_dir).clone();
         let mode = params.mode.trim().to_ascii_lowercase();
+        if self.checks_only
+            && (params.job_id.is_some()
+                || !matches!(mode.as_str(), "math" | "si_convert" | "table"))
+        {
+            return Err(McpError::invalid_params(
+                "checks-only profile does not accept jobs",
+                None,
+            ));
+        }
         let out = tokio::task::spawn_blocking(move || match mode.as_str() {
             "job" => run_mcp_check_job(&data_dir, &params),
             "math" => run_mcp_check_math(&params),
@@ -1458,7 +1484,11 @@ impl ServerHandler for HomeworkyMcpServer {
             env!("CARGO_PKG_VERSION"),
         ))
         .with_instructions(
-            "Stateless MCP 2026-07-28 server over local homeworky job folders. Bounded grant: job verbs only (no profile admin, credentials, or arbitrary filesystem access).",
+            if self.checks_only {
+                "Checks only. No job access or model calls."
+            } else {
+                "Stateless MCP 2026-07-28 server over local homeworky job folders. Bounded grant: job verbs only (no profile admin, credentials, or arbitrary filesystem access)."
+            },
         )
     }
 
@@ -1550,6 +1580,18 @@ pub fn build_form_elicitation_schema(gaps: &[ElicitationGap]) -> Option<serde_js
 pub async fn serve_stdio(data_dir: DataDir) -> Result<(), Box<dyn std::error::Error>> {
     let server = HomeworkyMcpServer::new(data_dir);
     let running = server.serve(rmcp::transport::stdio()).await?;
+    let _ = running.waiting().await?;
+    Ok(())
+}
+
+/// Serve only deterministic checks on caller-supplied inputs over stdio.
+///
+/// # Errors
+/// Returns an error if the stdio service fails.
+pub async fn serve_checks_only() -> Result<(), Box<dyn std::error::Error>> {
+    let running = HomeworkyMcpServer::checks_only()
+        .serve(rmcp::transport::stdio())
+        .await?;
     let _ = running.waiting().await?;
     Ok(())
 }
