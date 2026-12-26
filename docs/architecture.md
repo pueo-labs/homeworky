@@ -9,7 +9,7 @@ One local binary, `homeworky`, runs one job at a time against a job working fold
 ```mermaid
 flowchart LR
     CLI["CLI"] --> Core["Job runner"]
-    Plugin["Agent Plugins 1.0 / skill"] --> CLI
+    Plugin["Agent Plugins 1.1 / skill"] --> CLI
     MCP["MCP server"] --> Core
     App["Local app: CLI, TUI, then GUI"] --> Core
     Prof["Local profile"] --> Core
@@ -25,7 +25,7 @@ flowchart LR
     Stages --> Retonr["retonr CLI"]
 ```
 
-homeworky is an engine; plugins, skills, and MCP servers are packaging. The CLI is the reference app surface. The Agent Plugins 1.0 package, the MCP server, and a later TUI or native GUI are thin wrappers over that engine, the same split retonr uses (INV-I01 and INV-I02 in retonr's `docs/invariants.md`). A self-hostable local web app is a maybe-later wave. Build order is recorded in the [roadmap](../ROADMAP.md); remaining surface questions are in [open questions](open-questions.md).
+homeworky is an engine; plugins, skills, and MCP servers are packaging. The CLI is the reference app surface. The Agent Plugins 1.1 package, the MCP server, and a later TUI or native GUI are thin wrappers over that engine, the same split retonr uses (INV-I01 and INV-I02 in retonr's `docs/invariants.md`). A self-hostable local web app is a maybe-later wave. Build order is recorded in the [roadmap](../ROADMAP.md); remaining surface questions are in [open questions](open-questions.md).
 
 ## Job folder and output
 
@@ -282,7 +282,7 @@ retonr is a light-touch copy editor. It will not rewrite a whole draft into a di
 
 homeworky is an engine. Plugins, skills, and MCP servers are packaging. Every surface calls the same pipeline through the job folder and a stable JSON contract. None of them gets a second copy of the stages.
 
-1. **Agent skill and Agent Plugins 1.0.** One `homeworky-plugin/` directory with root `plugin.json`, `skills/homeworky/SKILL.md`, and `mcp.json`, as specified by Agent Plugins 1.0.0, plus a Claude Code `.claude-plugin/plugin.json` shim and a Cursor `mcp.cursor.json` shim. The skill stays portable (spec frontmatter only), short, and thin: it holds no pipeline logic and no credentials. `skills-ref validate` runs in CI on both `skills/homeworky` and `homeworky-plugin/skills/homeworky`. Details and sources: [agent-plugin research](research/2026-12-06-agent-plugins.md).
+1. **Agent skill and Agent Plugins 1.1.** One `homeworky-plugin/` directory with root `plugin.json`, `skills/homeworky/SKILL.md`, and `mcp.json`, as specified by Agent Plugins 1.1.0, plus a Claude Code `.claude-plugin/plugin.json` shim and a Cursor `mcp.cursor.json` shim. The skill stays portable (spec frontmatter only), short, and thin: it holds no pipeline logic and no credentials. `skills-ref validate` runs in CI on both `skills/homeworky` and `homeworky-plugin/skills/homeworky`. Details and sources: [agent-plugin research](research/2026-12-06-agent-plugins.md).
 2. **MCP server**, pinned to revision `2026-07-28` (`crates/homeworky-mcp` on `rmcp 3.15.0`, isolated in a companion workspace crate so core `homeworky` stays dependency-free). Supports stdio and loopback-only Streamable HTTP (`/mcp` with `Host` and `Origin` validation), mandatory `server/discover`, SEP-2640 `skills/list` + `skills/get` + `resources/read`, and neither `sampling` nor `roots`. Tools are stateless job verbs over the job folder: `plan`, `start`, `status`, `answer`, `resume`, `receipt`, and `quiz`, each with an `outputSchema`. The job folder is the source of truth.
 3. **Elicitation and answers.** Interactive hosts use non-secret form-mode elicitation (with JSON Schema `enum` choices when applicable), never for credentials. Every gap is also written to `questions.json`; `homeworky answer` and MCP `answer` operate on the exact same file.
 4. **A full local app.** The CLI (`homeworky`), native TUI (`crates/homeworky-tui` on `ratatui`), and pure native cross-platform desktop GUI (`crates/homeworky-gui` on `Slint 1.19.1` with `AccessKit` accessibility and `AboutSlint` royalty-free 2.0 attribution) all share the core engine, with zero webview or Electron. See [GUI spike](research/gui-spike.md) and [CLI and surfaces reference](cli-and-surfaces.md). A self-hostable local web app remains a maybe-later wave; a hosted service is out of scope.

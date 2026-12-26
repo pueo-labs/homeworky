@@ -1,11 +1,12 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "homeworky": {
+      "type": "stdio",
       "command": "homeworky-mcp",
-      "args": [],
-      "env": {},
-      "transport": "stdio",
-      "protocolVersion": "2026-07-28"
+      "args": [
+        "--checks-only"
+      ]
     }
   }
 }

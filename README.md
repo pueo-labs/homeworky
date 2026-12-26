@@ -16,7 +16,7 @@ The output is an exceptional draft. What you do with it is your choice and your 
 
 ## Interface
 
-One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux/macOS desktop app (`homeworky-gui` on Slint with **System**, **Light**, and **Dark** themes, zero Electron or webview), MCP `2026-07-28`, portable Agent Skills, and Agent Plugins 1.0.
+One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux/macOS desktop app (`homeworky-gui` on Slint with **System**, **Light**, and **Dark** themes, zero Electron or webview), MCP `2026-07-28`, portable Agent Skills, and Agent Plugins 1.1.
 
 | Deliverable & Markdown Tables (Dark) | Drag-and-Drop & Level Override (Light) |
 | :---: | :---: |
