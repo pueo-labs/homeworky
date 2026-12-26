@@ -4,6 +4,12 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-26
+
+- Assignment code checks now inspect text only on every OS. Legacy execution requests are refused. The CLI and library report version 2 [capability receipts](docs/security.md#checking-assignment-code). Consumers should handle `static_only` and `execution_unavailable` and rebuild against the updated Rust report.
+- Updated both skills to remove execution advice. MCP remains read-only.
+- Repackage the 0.15.0 changes with the native downloads missing from the immutable 0.15.0 release.
+
 ## [0.15.0] - 2026-12-25
 
 ### Added and Fixed

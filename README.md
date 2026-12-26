@@ -24,6 +24,12 @@ One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux
 
 See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
 
+## Reviewing code
+
+Use `homeworky check --code example.py --json` to inspect source without running it.
+Review the warnings yourself. A clean static scan cannot verify a result or establish safety.
+[See supported inputs and receipt fields](docs/security.md#checking-assignment-code).
+
 ## Quick Install
 
 Install the latest release binaries (`homeworky`, `homeworky-gui`, `homeworky-tui`, `homeworky-mcp`) with SHA-256 checksum and GitHub build provenance verification (when `gh` is authenticated):

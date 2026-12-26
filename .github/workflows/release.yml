@@ -159,8 +159,17 @@ jobs:
             printf '```\n\n'
             printf 'See [CHANGELOG.md](https://github.com/pueo-labs/homeworky/blob/main/CHANGELOG.md) for full details.\n'
           } > "$NOTES_FILE"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "homeworky $TAG" --notes-file "$NOTES_FILE"
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "::error::Release $TAG is already published. Use a new version tag for replacement assets."
+              exit 1
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "homeworky $TAG" --notes-file "$NOTES_FILE"
           fi
           gh release upload "$TAG" release-assets/* --clobber
+          # Confirm the complete manifest before immutable publication.
+          (cd release-assets && printf '%s\n' * | LC_ALL=C sort) > "$RUNNER_TEMP/expected-assets"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort > "$RUNNER_TEMP/uploaded-assets"
+          diff -u "$RUNNER_TEMP/expected-assets" "$RUNNER_TEMP/uploaded-assets"
           gh release edit "$TAG" --draft=false --notes-file "$NOTES_FILE"

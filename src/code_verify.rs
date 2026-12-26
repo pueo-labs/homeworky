@@ -1,53 +1,35 @@
-//! Opt-in sandboxed local code verification harness (`Issue #31`, zero external dependencies).
+//! Static diagnostics for one local code file or in-memory snippet.
 //!
-//! Security and privacy invariants:
-//! - Opt-in only: code is NEVER executed unless `allow_execution` is explicitly `true`
-//!   (`--allow-exec`). Without opt-in, returns [`CodeVerifyStatus::OptInRequired`].
-//! - Static safety pre-scan: non-comment lines containing network, subprocess-spawn, or
-//!   destructive filesystem patterns are blocked BEFORE any interpreter or compiler is invoked
-//!   ([`CodeVerifyStatus::BlockedByStaticScan`]).
-//! - Environment scrubbing & isolated scratch dir: execution uses `env_clear()` with only minimal
-//!   OS runtime variables, points `HOME`/`TMP`/`TEMP`/`TMPDIR`/`USERPROFILE` to an RAII-cleaned
-//!   ephemeral temp folder, sets `PYTHONNOUSERSITE=1` / `PYTHONSAFEPATH=1` / unreachable loopback
-//!   proxy variables, and kills runaway processes on wall-clock timeout.
+//! No compiler, interpreter or submitted program is started. Matching source
+//! patterns can explain warnings but cannot establish that code is safe.
 
-use std::env;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use crate::json::JsonValue;
-use crate::routes::{find_in_path, strip_api_key_env};
 
 /// Maximum input source file size accepted for verification (256 KiB).
 pub const MAX_CODE_FILE_BYTES: u64 = 256 * 1024;
 
-/// Default wall-clock execution timeout in seconds.
+/// Legacy request default. Static checks have no execution budget.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 5;
 
-/// Hard maximum wall-clock execution timeout in seconds.
+/// Historical timeout ceiling retained for compatibility with older clients.
 pub const MAX_TIMEOUT_SECS: u64 = 30;
 
-/// Maximum captured stdout/stderr bytes per stream before truncation (64 KiB).
+/// Historical output cap retained for compatibility. No program output is captured.
 pub const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 
-/// Maximum excerpt characters stored in [`CodeVerifyReport`].
-const MAX_EXCERPT_CHARS: usize = 2_000;
-
-static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Supported local verification runtimes discovered on the user's `PATH`.
+/// Supported source languages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeLanguage {
     /// Python script (`python3` or `python`).
     Python,
     /// Node.js JavaScript module/script (`node`).
     Node,
-    /// Single-file Rust program compiled locally with `rustc`.
+    /// Rust source.
     Rust,
 }
 
@@ -88,14 +70,6 @@ impl CodeLanguage {
             Self::Rust => "rust",
         }
     }
-
-    const fn file_name(self) -> &'static str {
-        match self {
-            Self::Python => "snippet.py",
-            Self::Node => "snippet.js",
-            Self::Rust => "snippet.rs",
-        }
-    }
 }
 
 /// Terminal outcome of verifying one local code snippet or file.
@@ -109,7 +83,11 @@ pub enum CodeVerifyStatus {
     TimedOut,
     /// Blocked before execution because static scanning found unsafe APIs.
     BlockedByStaticScan,
-    /// Execution was not opted in (`allow_execution == false`).
+    /// Static check completed without a flagged pattern.
+    StaticOnly,
+    /// A caller requested execution on a platform without a supported isolation backend.
+    ExecutionUnavailable,
+    /// Historical receipt from earlier versions.
     OptInRequired,
     /// Required local runtime (`python3`/`python`, `node`, or `rustc`) was not found on `PATH`.
     InterpreterUnavailable,
@@ -124,6 +102,8 @@ impl CodeVerifyStatus {
             Self::Failed => "failed",
             Self::TimedOut => "timed_out",
             Self::BlockedByStaticScan => "blocked_by_static_scan",
+            Self::StaticOnly => "static_only",
+            Self::ExecutionUnavailable => "execution_unavailable",
             Self::OptInRequired => "opt_in_required",
             Self::InterpreterUnavailable => "interpreter_unavailable",
         }
@@ -374,7 +354,7 @@ const RUST_FORBIDDEN_TOKENS: &[&str] = &[
 ];
 
 /// Scans comment-stripped source lines for disallowed network, subprocess, dynamic code
-/// loading, and destructive filesystem tokens before opt-in execution.
+/// loading, and destructive filesystem tokens during static review.
 #[must_use]
 pub fn scan_code_safety(lang: CodeLanguage, source: &str) -> Vec<String> {
     let lang_tokens = match lang {
@@ -448,22 +428,26 @@ fn contains_standalone_keyword(lower: &str, keyword: &str) -> bool {
     false
 }
 
-/// Parameters controlling one opt-in local code verification request.
+/// Parameters controlling one static code review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeVerifyRequest {
     /// Target runtime language.
     pub language: CodeLanguage,
     /// UTF-8 snippet source text.
     pub source: String,
-    /// Must be `true` (`--allow-exec`) to spawn an interpreter or compiled binary.
+    /// Legacy execution request. Always refused, even for clean input.
     pub allow_execution: bool,
-    /// Wall-clock timeout budget in seconds (clamped to `1..=MAX_TIMEOUT_SECS`).
+    /// Legacy timeout. No process is started, regardless of its value.
     pub timeout_secs: u64,
 }
 
 /// Structured audit report emitted by [`verify_code_source`] or [`verify_code_file`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeVerifyReport {
+    /// Whether the caller requested execution.
+    pub execution_requested: bool,
+    /// UTF-8 size of the single source unit reviewed.
+    pub source_bytes: usize,
     /// Language evaluated.
     pub language: CodeLanguage,
     /// Terminal verification outcome.
@@ -488,7 +472,22 @@ impl CodeVerifyReport {
             .exit_code
             .map_or(JsonValue::Null, |c| JsonValue::i64(i64::from(c)));
         JsonValue::Object(vec![
-            ("schema_version".into(), JsonValue::u64(1)),
+            ("schema_version".into(), JsonValue::u64(2)),
+            ("mode".into(), JsonValue::string("static_only")),
+            ("scope".into(), JsonValue::string("single_source")),
+            (
+                "source_bytes".into(),
+                JsonValue::u64(self.source_bytes as u64),
+            ),
+            (
+                "execution_requested".into(),
+                JsonValue::Bool(self.execution_requested),
+            ),
+            ("execution_allowed".into(), JsonValue::Bool(false)),
+            ("process_started".into(), JsonValue::Bool(false)),
+            ("isolation_backend".into(), JsonValue::Null),
+            ("runtime_budget_ms".into(), JsonValue::u64(0)),
+            ("program_output_limit_bytes".into(), JsonValue::u64(0)),
             ("language".into(), JsonValue::string(self.language.as_str())),
             ("status".into(), JsonValue::string(self.status.as_str())),
             ("passed".into(), JsonValue::Bool(self.status.passed())),
@@ -526,107 +525,36 @@ impl CodeVerifyReport {
     }
 }
 
-struct ScratchDirGuard {
-    path: PathBuf,
-}
-
-impl ScratchDirGuard {
-    fn create() -> Result<Self, String> {
-        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!("homeworky-codecheck-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir)
-            .map_err(|err| format!("failed to create scratch directory: {err}"))?;
-        Ok(Self { path: dir })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScratchDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-/// Verifies a code snippet deterministically using static safety scanning first and optional,
-/// scrubbed-env, timeout-bounded local execution only when `req.allow_execution` is `true`.
+/// Scan a source unit without evaluating it. A clean scan never grants permission.
 #[must_use]
 pub fn verify_code_source(req: &CodeVerifyRequest) -> CodeVerifyReport {
     let warnings = scan_code_safety(req.language, &req.source);
-    if !warnings.is_empty() {
-        return CodeVerifyReport {
-            language: req.language,
-            status: CodeVerifyStatus::BlockedByStaticScan,
-            exit_code: None,
-            elapsed_ms: 0,
-            stdout_excerpt: String::new(),
-            stderr_excerpt: warnings.join("; "),
-            static_warnings: warnings,
-        };
-    }
-
-    if !req.allow_execution {
-        return CodeVerifyReport {
-            language: req.language,
-            status: CodeVerifyStatus::OptInRequired,
-            exit_code: None,
-            elapsed_ms: 0,
-            stdout_excerpt: String::new(),
-            stderr_excerpt: "execution disabled (pass --allow-exec to run locally)".into(),
-            static_warnings: Vec::new(),
-        };
-    }
-
-    let Some(runtime_bin) = detect_runtime(req.language) else {
-        return CodeVerifyReport {
-            language: req.language,
-            status: CodeVerifyStatus::InterpreterUnavailable,
-            exit_code: None,
-            elapsed_ms: 0,
-            stdout_excerpt: String::new(),
-            stderr_excerpt: format!("local {} runtime not found on PATH", req.language.as_str()),
-            static_warnings: Vec::new(),
-        };
+    let (status, reason) = if !warnings.is_empty() {
+        (
+            CodeVerifyStatus::BlockedByStaticScan,
+            format!("Static check only. No code ran. {}", warnings.join(", ")),
+        )
+    } else if req.allow_execution {
+        (CodeVerifyStatus::ExecutionUnavailable,
+         "Execution refused. No supported OS isolation backend. Review the source independently.".into())
+    } else {
+        (
+            CodeVerifyStatus::StaticOnly,
+            "Static check only. No patterns flagged. Safety and correctness remain unverified."
+                .into(),
+        )
     };
-
-    let scratch = match ScratchDirGuard::create() {
-        Ok(g) => g,
-        Err(msg) => {
-            return CodeVerifyReport {
-                language: req.language,
-                status: CodeVerifyStatus::Failed,
-                exit_code: None,
-                elapsed_ms: 0,
-                stdout_excerpt: String::new(),
-                stderr_excerpt: msg,
-                static_warnings: Vec::new(),
-            };
-        }
-    };
-
-    let src_path = scratch.path().join(req.language.file_name());
-    if let Err(err) = fs::write(&src_path, req.source.as_bytes()) {
-        return CodeVerifyReport {
-            language: req.language,
-            status: CodeVerifyStatus::Failed,
-            exit_code: None,
-            elapsed_ms: 0,
-            stdout_excerpt: String::new(),
-            stderr_excerpt: format!("failed to write snippet file: {err}"),
-            static_warnings: Vec::new(),
-        };
+    CodeVerifyReport {
+        language: req.language,
+        source_bytes: req.source.len(),
+        execution_requested: req.allow_execution,
+        status,
+        exit_code: None,
+        elapsed_ms: 0,
+        stdout_excerpt: String::new(),
+        stderr_excerpt: reason,
+        static_warnings: warnings,
     }
-
-    let timeout = Duration::from_secs(req.timeout_secs.clamp(1, MAX_TIMEOUT_SECS));
-    execute_in_scratch(
-        req.language,
-        &runtime_bin,
-        &src_path,
-        scratch.path(),
-        timeout,
-    )
 }
 
 /// Validates and verifies a local code file (rejecting symlinks, non-regular files, and files
@@ -694,223 +622,6 @@ pub fn verify_code_file(
         allow_execution,
         timeout_secs,
     }))
-}
-
-fn detect_runtime(lang: CodeLanguage) -> Option<PathBuf> {
-    match lang {
-        CodeLanguage::Python => {
-            if cfg!(windows) {
-                // On Windows, `python3.exe` often resolves to the broken Microsoft Store
-                // `WindowsApps` stub; prefer real `python` first and skip `WindowsApps` aliases.
-                let is_store_stub = |p: &Path| {
-                    p.to_string_lossy()
-                        .to_ascii_lowercase()
-                        .contains("windowsapps")
-                };
-                find_in_path("python")
-                    .filter(|p| !is_store_stub(p))
-                    .or_else(|| find_in_path("python3").filter(|p| !is_store_stub(p)))
-            } else {
-                find_in_path("python3").or_else(|| find_in_path("python"))
-            }
-        }
-        CodeLanguage::Node => find_in_path("node"),
-        CodeLanguage::Rust => find_in_path("rustc"),
-    }
-}
-
-fn execute_in_scratch(
-    lang: CodeLanguage,
-    runtime_bin: &Path,
-    src_path: &Path,
-    scratch_dir: &Path,
-    timeout: Duration,
-) -> CodeVerifyReport {
-    let overall_start = Instant::now();
-
-    if lang == CodeLanguage::Rust {
-        let bin_name = if cfg!(windows) {
-            "snippet_bin.exe"
-        } else {
-            "snippet_bin"
-        };
-        let bin_path = scratch_dir.join(bin_name);
-        let mut compile_cmd = Command::new(runtime_bin);
-        strip_api_key_env(&mut compile_cmd);
-        compile_cmd
-            .arg(src_path)
-            .arg("-o")
-            .arg(&bin_path)
-            .current_dir(scratch_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let compile_run = run_command_bounded(&mut compile_cmd, timeout);
-        if compile_run.timed_out || compile_run.exit_code != Some(0) {
-            return CodeVerifyReport {
-                language: lang,
-                status: if compile_run.timed_out {
-                    CodeVerifyStatus::TimedOut
-                } else {
-                    CodeVerifyStatus::Failed
-                },
-                exit_code: compile_run.exit_code,
-                elapsed_ms: u64::try_from(overall_start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                stdout_excerpt: compile_run.stdout,
-                stderr_excerpt: compile_run.stderr,
-                static_warnings: Vec::new(),
-            };
-        }
-
-        let remaining = timeout
-            .saturating_sub(overall_start.elapsed())
-            .max(Duration::from_millis(50));
-        let mut exec_cmd = Command::new(&bin_path);
-        apply_sandboxed_env(&mut exec_cmd, scratch_dir);
-        let run = run_command_bounded(&mut exec_cmd, remaining);
-        return build_run_report(lang, &run, overall_start);
-    }
-
-    let mut exec_cmd = Command::new(runtime_bin);
-    apply_sandboxed_env(&mut exec_cmd, scratch_dir);
-    if lang == CodeLanguage::Python {
-        exec_cmd.arg("-I").arg(src_path);
-    } else {
-        exec_cmd.arg(src_path);
-    }
-    let run = run_command_bounded(&mut exec_cmd, timeout);
-    build_run_report(lang, &run, overall_start)
-}
-
-fn apply_sandboxed_env(cmd: &mut Command, scratch_dir: &Path) {
-    cmd.env_clear();
-    for var in ["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"] {
-        if let Some(val) = env::var_os(var) {
-            cmd.env(var, val);
-        }
-    }
-    cmd.env("HOME", scratch_dir)
-        .env("TMP", scratch_dir)
-        .env("TEMP", scratch_dir)
-        .env("TMPDIR", scratch_dir)
-        .env("USERPROFILE", scratch_dir)
-        .env("PYTHONNOUSERSITE", "1")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("PYTHONSAFEPATH", "1")
-        .env("NO_PROXY", "*")
-        .env("HTTP_PROXY", "http://127.0.0.1:0")
-        .env("HTTPS_PROXY", "http://127.0.0.1:0")
-        .current_dir(scratch_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-}
-
-struct BoundedRunOutput {
-    timed_out: bool,
-    exit_code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
-
-fn build_run_report(
-    lang: CodeLanguage,
-    run: &BoundedRunOutput,
-    overall_start: Instant,
-) -> CodeVerifyReport {
-    let elapsed_ms = u64::try_from(overall_start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let status = if run.timed_out {
-        CodeVerifyStatus::TimedOut
-    } else if run.exit_code == Some(0) {
-        CodeVerifyStatus::Passed
-    } else {
-        CodeVerifyStatus::Failed
-    };
-    CodeVerifyReport {
-        language: lang,
-        status,
-        exit_code: run.exit_code,
-        elapsed_ms,
-        stdout_excerpt: run.stdout.clone(),
-        stderr_excerpt: run.stderr.clone(),
-        static_warnings: Vec::new(),
-    }
-}
-
-fn run_command_bounded(cmd: &mut Command, timeout: Duration) -> BoundedRunOutput {
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return BoundedRunOutput {
-                timed_out: false,
-                exit_code: None,
-                stdout: String::new(),
-                stderr: format!("failed to spawn runtime: {err}"),
-            };
-        }
-    };
-
-    let stdout_handle = child.stdout.take().map(spawn_bounded_reader);
-    let stderr_handle = child.stderr.take().map(spawn_bounded_reader);
-
-    let (timed_out, exit_code) = wait_with_timeout(&mut child, timeout);
-    let stdout = join_reader_excerpt(stdout_handle);
-    let stderr = join_reader_excerpt(stderr_handle);
-    let stderr_final = if timed_out && stderr.is_empty() {
-        format!("terminated after {}ms timeout", timeout.as_millis())
-    } else {
-        stderr
-    };
-
-    BoundedRunOutput {
-        timed_out,
-        exit_code,
-        stdout,
-        stderr: stderr_final,
-    }
-}
-
-fn spawn_bounded_reader<R: Read + Send + 'static>(
-    mut reader: R,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader
-            .by_ref()
-            .take((MAX_CAPTURE_BYTES + 1) as u64)
-            .read_to_end(&mut buf);
-        buf
-    })
-}
-
-fn join_reader_excerpt(handle: Option<std::thread::JoinHandle<Vec<u8>>>) -> String {
-    let bytes = handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let truncated = bytes.len() > MAX_CAPTURE_BYTES;
-    let slice = &bytes[..bytes.len().min(MAX_CAPTURE_BYTES)];
-    let text = String::from_utf8_lossy(slice);
-    let mut excerpt: String = text.trim().chars().take(MAX_EXCERPT_CHARS).collect();
-    if truncated {
-        excerpt.push_str("...");
-    }
-    excerpt
-}
-
-fn wait_with_timeout(child: &mut Child, timeout: Duration) -> (bool, Option<i32>) {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return (false, status.code()),
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return (true, None);
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(_) => return (false, None),
-        }
-    }
 }
 
 #[cfg(test)]

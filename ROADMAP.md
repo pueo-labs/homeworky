@@ -184,7 +184,7 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 ### Wave 61: Opt-in local embedding hybrid retrieval (`RRF` over BM25+ and loopback `/v1/embeddings`) (complete, closes Issue #30)
 - Added `src/embeddings.rs` (`LocalOpenAiEmbeddingAdapter`, `cosine_similarity`, `reciprocal_rank_fusion` with `k = 60`, `1,024`-entry `embeddings-cache.json`), `Config::embedding_model` in `src/retention.rs`, and `retrieve_relevant_passages_hybrid` in `src/passages.rs` wired into `src/sources.rs` and `src/drafting.rs` with deterministic BM25+ + MMR fallback (`tests/wave61_hybrid_rrf_embeddings.rs`).
 
-### Wave 62: Opt-in sandboxed local code verification harness (complete, closes Issue #31 Part A)
+### Wave 62. Earlier code verification harness (superseded by Wave 107)
 - Added `src/code_verify.rs` with static safety scanning (`scan_code_safety`), strict opt-in (`--allow-exec`), `env_clear()`, isolated RAII scratch directory, loopback proxy traps, and wall-clock kill timeouts across Python, Node, and Rust via `homeworky check --code <path> [--lang python|node|rust] [--timeout-secs <n>] [--allow-exec] [--json]` (`tests/wave62_sandboxed_code_verifier.rs`).
 
 ### Wave 63: Opt-in layout-preserving `Docling` / `Marker` PDF sidecar bridge (complete, closes Issue #31 Part B)
@@ -278,6 +278,11 @@ Waves are ordered sequentially from foundations through `v0.2.0` release readine
 - Wave 104: Added 10 new assignments (`examples/21..30`) across Spanish, Japanese, French, and English from Grade 2 through PhD, wired `--suite full-30` (`src/eval.rs`, `src/cli.rs`), excluded experimental data tables from rubric scraping (`src/helpers.rs`), and expanded FR/ES/JA output-mode and lab/critique archetype cues (`src/student_workflow.rs`).
 - Wave 105: Executed live `$0.00` CPU-only (0 GiB VRAM) validation on local `qwen3.5:4b` across Spanish, Japanese, French, and English; uncovered and fixed 6 real defects (full-width Japanese MCQ selection, local Ollama HTTP 500 XML truncation recovery, prompt-only `read_source` pruning, multi-line `write_section` heading self-healing, shared CJK/Hangul bigram rubric matching in `src/qa.rs`, and international grade-level alias equivalence in `src/profile.rs`), documented honestly in [docs/eval/wave105-multilingual-local-eval.md](docs/eval/wave105-multilingual-local-eval.md).
 - Wave 106: Expanded `tests/wave101_103_all_20_aplus_matrix.rs` to audit all 30 benchmark assignments plus Wave 105 regressions, verified full workspace CI green across all 4 OS runners, and released `v0.15.0`.
+
+### Wave 107. Static assignment review and release packaging
+
+- Retired native assignment execution across all supported hosts. Added explicit capability receipts, source review guidance and refusal tests for #52.
+- Release maintainers should push the version tag after green main CI and let the packaging workflow create and publish the draft with all assets. Publishing an empty release first leaves the assets locked out.
 
 ## Future and optional waves
 
