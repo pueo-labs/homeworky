@@ -1,6 +1,16 @@
+import { Palette } from "std-widgets.slint";
+
 export global StudioTheme {
+    // Keep the saved choice independent from the live platform signal.
+    in-out property <int> preference: 0;
+    in-out property <int> system-mode: Palette.color-scheme == ColorScheme.light ? 0
+        : Palette.color-scheme == ColorScheme.dark ? 1 : -1;
+
+    out property <bool> fallback: preference == 0 && system-mode < 0;
+
     // Resolved rendering palette: 0 = Light, 1 = Dark
-    in-out property <int> mode: 1;
+    out property <int> mode: preference == 1 ? 0 : preference == 2 ? 1
+        : system-mode == 0 ? 0 : 1;
 
     out property <color> bg-root: mode == 0 ? #F6F6F4 : #111113;
 
@@ -22,17 +32,20 @@ export global StudioTheme {
 
     out property <color> fg-secondary: mode == 0 ? #585860 : #9B9BA5;
 
-    out property <color> fg-muted: mode == 0 ? #878790 : #6C6C76;
+    out property <color> fg-muted: mode == 0 ? #606068 : #93939D;
 
-    out property <color> accent: mode == 0 ? #2F54EB : #4263EB;
+    out property <color> accent: mode == 0 ? #2446CC : #91AAFF;
+
+    // A blue that works as text on charcoal cannot also carry white text.
+    out property <color> accent-fill: mode == 0 ? #2F54EB : #4263EB;
 
     out property <color> accent-soft: mode == 0 ? #EEF2FF : #1B2238;
 
     out property <color> accent-fg: #FFFFFF;
 
-    out property <color> status-ok: mode == 0 ? #1D7346 : #45B87A;
+    out property <color> status-ok: mode == 0 ? #17633A : #45B87A;
 
-    out property <color> status-warn: mode == 0 ? #A46214 : #D99B43;
+    out property <color> status-warn: mode == 0 ? #854B09 : #D99B43;
 
     out property <color> scrim: mode == 0 ? #18181B44 : #00000088;
 }

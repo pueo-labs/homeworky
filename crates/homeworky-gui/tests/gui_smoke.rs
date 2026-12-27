@@ -1,5 +1,5 @@
 //! Headless Slint software-renderer smoke and integration tests verifying:
-//! - All 4 themes (Light, Dark, Phosphor Green CRT, Amber CRT) and all 6 studio screenshots
+//! - Light and Dark palettes across the six studio screenshots
 //! - Rendered Markdown blocks (headings, paper header, inline styling, disclosures)
 //! - Drag-and-drop file staging (`Assignment` vs `Prior Example` vs unread PDF)
 //! - Personal Profile & Style persistence (`about_me`, `style_guide`, `writing_preferences`)
@@ -510,4 +510,26 @@ fn desktop_packaging_manifest_and_cross_platform_assets_are_valid_and_in_sync() 
         fs::read_to_string(manifest_dir.join("assets/homeworky.desktop")).expect("desktop");
     assert!(desktop.contains("[Desktop Entry]"));
     assert!(desktop.contains("Exec=homeworky-gui"));
+}
+
+#[test]
+fn scaled_gallery_rejects_unbounded_sizes_and_draws_at_requested_resolution() {
+    use homeworky_gui::render_scaled_gallery;
+    let root = temp_root("scaled-gallery");
+    let data = DataDir::new(&root);
+    let out = root.join("shots");
+    for percent in [0, 99, 201, u16::MAX] {
+        assert!(render_scaled_gallery(&data, &out, percent).is_err());
+        assert!(!out.exists());
+    }
+    let files = render_scaled_gallery(&data, &out, 125).expect("render at 125 percent");
+    assert_eq!(files.len(), 10);
+    let file = fs::File::open(out.join("gui-light-routes.png")).unwrap();
+    let decoder = png::Decoder::new(std::io::BufReader::new(file));
+    let mut reader = decoder.read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (1600, 1000));
+    assert!(pixels.as_chunks::<3>().0.contains(&[0x2f, 0x54, 0xeb]));
+    fs::remove_dir_all(root).unwrap();
 }

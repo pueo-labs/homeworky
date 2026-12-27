@@ -42,7 +42,7 @@ use crate::workspace::{
     classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
     ingest_staged_readings, load_buddy_reduced_motion_from_config, load_courses, load_jobs,
     load_profiles, load_study_buddy_from_config, load_ui_prefs_from_config, open_folder_in_os,
-    pick_homework_files_native, probe_routes_snapshot, resolve_theme_mode, route_policy_notice,
+    pick_homework_files_native, probe_routes_snapshot, route_policy_notice,
     save_buddy_reduced_motion_to_config, save_question_answer, save_route_settings_to_config,
     save_study_buddy_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
     suggest_job_id, toggle_job_pin,
@@ -59,7 +59,7 @@ mod slint_ui {
 
 pub use slint_ui::{
     CourseOptionRow, JobRow, MainWindow, MdBlock, OpenQuestionRow, ProfileRow, RouteRow,
-    StagedFileRow,
+    StagedFileRow, StudioTheme,
 };
 
 /// Mutable controller state backing the Slint `MainWindow`.
@@ -271,7 +271,6 @@ impl GuiState {
     pub fn sync_to_window(&mut self, win: &MainWindow) {
         win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
         win.set_theme_mode(self.theme_mode);
-        win.set_resolved_theme(resolve_theme_mode(self.theme_mode));
         let tone_idx = match self.tone {
             FunTone::Plain => 0,
             FunTone::Chill => 1,
@@ -978,7 +977,7 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             guard.theme_mode = mode;
             let _ = save_ui_prefs_to_config(&guard.data_dir, Some(mode), None);
             if let Some(w) = weak.upgrade() {
-                w.set_resolved_theme(resolve_theme_mode(mode));
+                w.set_theme_mode(mode);
             }
         });
     }
@@ -3010,7 +3009,7 @@ pub fn render_screenshots_to_dir(
     data_dir: &DataDir,
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    render_screenshots_impl(data_dir, out_dir, false)
+    render_screenshots_impl(data_dir, out_dir, false, 100)
 }
 
 /// Renders the 6 canonical screenshots plus the 4 Issue #49 native Study Buddy showcase
@@ -3019,7 +3018,19 @@ pub fn render_screenshots_with_buddies_to_dir(
     data_dir: &DataDir,
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    render_screenshots_impl(data_dir, out_dir, true)
+    render_screenshots_impl(data_dir, out_dir, true, 100)
+}
+
+/// Renders the gallery at a supported desktop scale, preserving logical layout.
+pub fn render_scaled_gallery(
+    data_dir: &DataDir,
+    out_dir: &Path,
+    percent: u16,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    if !matches!(percent, 100 | 125 | 150 | 175 | 200) {
+        return Err("choose a scale of 100, 125, 150, 175 or 200 percent".into());
+    }
+    render_screenshots_impl(data_dir, out_dir, true, percent)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3027,6 +3038,7 @@ fn render_screenshots_impl(
     data_dir: &DataDir,
     out_dir: &Path,
     include_buddy_showcase: bool,
+    percent: u16,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{PhysicalSize, Rgb8Pixel};
@@ -3044,15 +3056,19 @@ fn render_screenshots_impl(
     }
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let width = 1280u32;
-    let height = 800u32;
-    window.set_size(PhysicalSize::new(width, height));
+    let width = 1280 * u32::from(percent) / 100;
+    let height = 800 * u32::from(percent) / 100;
     let _ = slint::platform::set_platform(Box::new(SoftwarePlatform {
         window: window.clone(),
     }));
 
     fs::create_dir_all(out_dir)?;
     let win = MainWindow::new()?;
+    win.window()
+        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: f32::from(percent) / 100.0,
+        });
+    window.set_size(PhysicalSize::new(width, height));
     let state = Arc::new(Mutex::new(GuiState::load(data_dir.clone())));
     lock_state(&state).sync_to_window(&win);
     wire_callbacks(&win, &state);
@@ -3074,14 +3090,12 @@ fn render_screenshots_impl(
 
     // 1. Dark Theme - Rendered Markdown Document
     win.set_theme_mode(2);
-    win.set_resolved_theme(1);
     win.set_workspace_mode(0);
     win.set_job_tab(0);
     capture("gui-dark-deliverable.png")?;
 
     // 2. Dark Theme - Handoff & QA (ALCE Citation Support, Effective Level, Digest Reuse)
     win.set_theme_mode(2);
-    win.set_resolved_theme(1);
     win.set_workspace_mode(0);
     win.set_job_tab(1);
     capture("gui-dark-handoff-qa.png")?;
@@ -3093,13 +3107,11 @@ fn render_screenshots_impl(
     // 4. Light Theme - Personal Profile & Style Studio (Free-Text Level & Route Disclosure)
     win.set_is_cooking(false);
     win.set_theme_mode(1);
-    win.set_resolved_theme(0);
     win.set_workspace_mode(2);
     capture("gui-light-profile.png")?;
 
     // 5. Dark Theme - Study Guide & Quick Lessons (15 min + inline expanded disclosure + Pip Study Buddy)
     win.set_theme_mode(2);
-    win.set_resolved_theme(1);
     win.set_workspace_mode(0);
     win.set_job_tab(2);
     {
@@ -3114,7 +3126,6 @@ fn render_screenshots_impl(
 
     // 6. Light Theme - Local-First Routes, Spend-Cap Controls, and Optional Study Buddy Picker
     win.set_theme_mode(1);
-    win.set_resolved_theme(0);
     win.set_workspace_mode(3);
     win.set_config_local_url(SharedString::from("http://127.0.0.1:11434"));
     win.set_config_run_cap_usd(SharedString::from("0.50"));
@@ -3131,7 +3142,6 @@ fn render_screenshots_impl(
     if include_buddy_showcase {
         // 7. Light Theme - Discoverable Study Buddy Picker showing all 4 pixel-art characters
         win.set_theme_mode(1);
-        win.set_resolved_theme(0);
         win.set_workspace_mode(0);
         win.set_job_tab(0);
         win.set_is_cooking(false);
@@ -3146,7 +3156,6 @@ fn render_screenshots_impl(
 
         // 8. Dark Theme - Discoverable Study Buddy Picker
         win.set_theme_mode(2);
-        win.set_resolved_theme(1);
         capture("gui-buddy-picker-dark.png")?;
         win.set_show_buddy_picker_modal(false);
 
@@ -3163,7 +3172,6 @@ fn render_screenshots_impl(
         // 10. Dark Theme - Pip in Attention + Reduced Motion static state
         win.set_is_cooking(false);
         win.set_theme_mode(2);
-        win.set_resolved_theme(1);
         win.set_workspace_mode(0);
         win.set_job_tab(1);
         {
@@ -3184,7 +3192,6 @@ fn render_screenshots_impl(
 
 fn populate_demo_drop_and_cook(win: &MainWindow) {
     win.set_theme_mode(1);
-    win.set_resolved_theme(0);
     win.set_workspace_mode(1);
     win.set_is_cooking(true);
     win.set_cooking_stage(4);

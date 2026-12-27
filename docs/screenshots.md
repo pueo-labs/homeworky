@@ -2,11 +2,13 @@
 
 Native desktop views of `homeworky-gui` (rendered via Slint in **Dark** and **Light** themes with zero Electron or webview). Return to [README.md](../README.md).
 
+See the [appearance checks and scaled captures](appearance.md) for the Routes view at 125% and Study Guide at 200%.
+
 ## Workspace & Deliverables
 
-| Deliverable & Markdown Tables (Dark) | Drag-and-Drop & Level Override (Light) |
+| Essay draft & citations (Dark) | Drag-and-Drop & Level Override (Light) |
 | :---: | :---: |
-| [![Rendered Markdown lab report deliverable in Dark theme](screenshots/gui-dark-deliverable.png)](screenshots/gui-dark-deliverable.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](screenshots/gui-light-drop-cook.png)](screenshots/gui-light-drop-cook.png) |
+| [![Urban Green Roofs essay draft with citations in Dark theme](screenshots/gui-dark-deliverable.png)](screenshots/gui-dark-deliverable.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](screenshots/gui-light-drop-cook.png)](screenshots/gui-light-drop-cook.png) |
 
 ## Review, Personalization, Learning & Routes
 
