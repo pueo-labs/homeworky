@@ -20,7 +20,9 @@ One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux
 
 | Deliverable & Markdown Tables (Dark) | Drag-and-Drop & Level Override (Light) |
 | :---: | :---: |
-| [![Rendered Markdown lab report deliverable in Dark theme](docs/screenshots/gui-dark-deliverable.png)](docs/screenshots/gui-dark-deliverable.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](docs/screenshots/gui-light-drop-cook.png)](docs/screenshots/gui-light-drop-cook.png) |
+| [![Urban Green Roofs essay draft with citations in Dark theme](docs/screenshots/gui-dark-deliverable.png)](docs/screenshots/gui-dark-deliverable.png) | [![Drag-and-drop file staging, per-job level override, and live progress in Light theme](docs/screenshots/gui-light-drop-cook.png)](docs/screenshots/gui-light-drop-cook.png) |
+
+System follows live appearance changes reported by the desktop. [Appearance and readability](docs/appearance.md) covers the fallback and scaled examples.
 
 See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
 

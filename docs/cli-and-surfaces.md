@@ -132,7 +132,7 @@ homeworky-gui [--data-dir <dir>] --render-screenshots <out-dir>
 - **Sidebar, Study Buddies & keyboard shortcuts**: automatic assignment filter box when multiple jobs exist, optional animated pure-Slint Study Buddy sidebar card (`Off`, `Pip` owl, `Byte` CRT cube bot, `Nibble` focus cat, `Kitsune` citation fox; click to cycle helpful tips or dismiss anytime, persisted in `config.json` and shared with `homeworky-tui`), persisted theme and Quiz tone, and keyboard shortcuts (`Ctrl+N` new assignment, `Ctrl+1..4` job tabs, `Escape` dismiss modal/banner).
 - **Profile & Style**: create/edit local profiles including free-text Unicode Level (with two-step confirmation for `Advance Level` on legacy canonical grades), language, plain location (locale and culture fill in when blank), default style guide, writing preferences, local "About You" notes, conversational perspective notes, and the remembered learning-pattern list.
 - **Routes, Study Buddy Picker & About**: read-only local route inventory with refresh button, in-app Local Loopback Endpoint and per-run / per-week USD spend-cap controls, per-route `Enable`/`Disable` toggles backed by an explicit vendor policy confirmation banner, optional Study Buddy selector (`Off | Pip | Byte | Nibble | Kitsune`), plus an on-demand `About` dialog carrying `AboutSlint` royalty-free 2.0 attribution.
-- **3 desktop themes**: `System` (follows host OS Light/Dark appearance), `Light`, and `Dark`.
+- **3 desktop themes**: `System` (follows [live desktop appearance](appearance.md) and labels the Dark fallback when unavailable), `Light`, and `Dark`.
 
 ## 6. Companion Engine Crates (`homeworky-docs` and `homeworky-routes`)
 

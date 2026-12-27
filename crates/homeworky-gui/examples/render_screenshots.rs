@@ -1,4 +1,4 @@
-//! Renders the 6 documentation screenshots into a target directory (default: `docs/screenshots`)
+//! Renders the documentation gallery into a target directory (default: `docs/screenshots`)
 //! using a clean synthetic workspace and Slint's software renderer.
 
 use std::env;
@@ -13,7 +13,7 @@ use homeworky::paths::{DataDir, JobLayout};
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::qa::{QaReport, RubricAssessment, RubricRating};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record};
-use homeworky_gui::render_screenshots_with_buddies_to_dir;
+use homeworky_gui::render_scaled_gallery;
 
 fn main() -> ExitCode {
     let out_dir = env::args()
@@ -123,7 +123,10 @@ fn seed_and_render(data: &DataDir, out_dir: &Path) -> Result<(), Box<dyn std::er
         },
     )?;
 
-    for path in render_screenshots_with_buddies_to_dir(data, out_dir)? {
+    let percent = env::args()
+        .nth(2)
+        .map_or(Ok(100), |arg| arg.parse::<u16>())?;
+    for path in render_scaled_gallery(data, out_dir, percent)? {
         println!("Rendered {}", path.display());
     }
     Ok(())

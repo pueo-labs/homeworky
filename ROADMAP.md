@@ -4,6 +4,10 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
+## Desktop appearance qualification
+
+[System appearance and readability](docs/appearance.md) has synthetic transition tests and scaled renders. Keep [#57](https://github.com/pueo-labs/homeworky/issues/57) open until real Windows, macOS and Linux sessions including Wayland confirm that desktop changes reach an already open window. A software renderer cannot exercise the native notification path.
+
 ## Completed waves (Waves 0 through 45)
 
 ### Wave 0: Foundations (complete)

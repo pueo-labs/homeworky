@@ -799,3 +799,102 @@ fn callbacks_drive_local_vision_model_input_and_graceful_fallback() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn system_follows_live_appearance_without_rewriting_explicit_choices() {
+    use homeworky_gui::StudioTheme;
+    use slint::ComponentHandle;
+    init_headless_platform();
+    let root = temp_root("system-theme");
+    let data = DataDir::new(&root);
+    let win = MainWindow::new().unwrap();
+    let state = Arc::new(Mutex::new(GuiState::load(data.clone())));
+    state.lock().unwrap().sync_to_window(&win);
+    wire_callbacks(&win, &state);
+    let theme = win.global::<StudioTheme>();
+    assert_eq!(win.get_theme_mode(), 0);
+    assert_eq!(theme.get_system_mode(), -1);
+    assert_eq!(win.get_resolved_theme(), 1);
+    for (system, expected) in [(-1, 1), (0, 0), (1, 1), (0, 0)] {
+        theme.set_system_mode(system);
+        assert_eq!(theme.get_fallback(), system < 0);
+        assert_eq!(win.get_resolved_theme(), expected);
+    }
+    assert!(Config::load_or_default(&data).unwrap().ui_theme.is_none());
+    for choice in [1, 2] {
+        win.invoke_set_theme(choice);
+        for system in [0, 1, -1] {
+            theme.set_system_mode(system);
+            assert!(!theme.get_fallback());
+            assert_eq!(win.get_theme_mode(), choice);
+            assert_eq!(win.get_resolved_theme(), choice - 1);
+        }
+        let restored = MainWindow::new().unwrap();
+        GuiState::load(data.clone()).sync_to_window(&restored);
+        restored.global::<StudioTheme>().set_system_mode(2 - choice);
+        assert_eq!(restored.get_resolved_theme(), choice - 1);
+    }
+    theme.set_system_mode(0);
+    win.invoke_set_theme(0);
+    assert_eq!(win.get_resolved_theme(), 0);
+    theme.set_system_mode(1);
+    state.lock().unwrap().sync_to_window(&win);
+    assert_eq!(win.get_resolved_theme(), 1);
+    assert_eq!(GuiState::load(data).theme_mode, 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn luminance(color: slint::Color) -> f64 {
+    let linear = |channel: u8| {
+        let x = f64::from(channel) / 255.0;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    assert_eq!(color.alpha(), 255);
+    0.2126 * linear(color.red()) + 0.7152 * linear(color.green()) + 0.0722 * linear(color.blue())
+}
+
+fn check_contrast(fg: slint::Color, bg: slint::Color, minimum: f64) {
+    let (a, b) = (luminance(fg), luminance(bg));
+    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    assert!(ratio >= minimum, "{fg:?} on {bg:?} only gives {ratio}");
+}
+
+#[test]
+fn reading_metadata_notices_and_controls_use_legible_compiled_colors() {
+    use homeworky_gui::StudioTheme;
+    use slint::ComponentHandle;
+    init_headless_platform();
+    let win = MainWindow::new().unwrap();
+    let t = win.global::<StudioTheme>();
+    for choice in [1, 2] {
+        win.set_theme_mode(choice);
+        // Includes selected rows, hovered controls, reading and citation surfaces.
+        for bg in [
+            t.get_bg_root(),
+            t.get_bg_sidebar(),
+            t.get_bg_surface(),
+            t.get_bg_subtle(),
+            t.get_bg_hover(),
+            t.get_bg_selected(),
+            t.get_accent_soft(),
+        ] {
+            for ink in [
+                t.get_fg_primary(),
+                t.get_fg_secondary(),
+                t.get_fg_muted(),
+                t.get_accent(),
+                t.get_status_ok(),
+                t.get_status_warn(),
+            ] {
+                check_contrast(ink, bg, 4.5);
+            }
+        }
+        check_contrast(t.get_accent_fg(), t.get_accent_fill(), 4.5);
+        check_contrast(t.get_fg_muted(), t.get_bg_subtle(), 4.5);
+        check_contrast(t.get_accent(), t.get_bg_root(), 3.0);
+    }
+}
