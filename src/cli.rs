@@ -78,6 +78,9 @@ pub fn run<R: BufRead, W: Write, E: Write>(
     // Dispatch stateless info commands before loading config.json so --help, --version,
     // and stages always succeed even if config.json is malformed.
     match rest.first().map(String::as_str) {
+        Some("check") if rest[1..].iter().any(|arg| arg == "--inventory") => {
+            return crate::inventory::run(&rest[1..], stdout, stderr);
+        }
         Some("stages") => {
             for (index, stage) in Stage::ALL.iter().enumerate() {
                 let _ = writeln!(stdout, "{}. {stage}", index + 1);
@@ -2883,7 +2886,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> [--nemalo-root <dir>] | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] (static only)) [--json]",
+            "usage: homeworky check (<job-id> [--nemalo-root <dir>] | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --inventory <source.md> <draft.md> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] (static only)) [--json]",
         ),
         "workflow" => {
             Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")

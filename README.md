@@ -26,6 +26,10 @@ System follows live appearance changes reported by the desktop. [Appearance and 
 
 See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
 
+## Checking inventory tables
+
+In a source build, use `homeworky check --inventory source.md draft.md` after delivery to find balances copied from stale inputs. It traces opening and used amounts back to the selected source rows. [See the supported English, French and Spanish tables](docs/inventory.md). Neither file is changed.
+
 ## Reviewing code
 
 Use `homeworky check --code example.py --json` to inspect source without running it.
