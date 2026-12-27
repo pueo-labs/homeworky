@@ -4,6 +4,10 @@ The core function is to get the work done. The deliverable comes first and is ne
 
 Waves are ordered sequentially from foundations through `v0.2.0` release readiness, followed by optional future waves. Principles for every wave: zero external dependencies in core `src/`, no telemetry, no hosted service, `cargo clippy --workspace --all-targets --locked -- -D warnings` clean, `>= 80%` Rust line coverage, and regression tests for every fixed defect.
 
+## Checking copied balances
+
+The source build has an optional [inventory comparison](docs/inventory.md). On 120 paired synthetic families, recalculating from the draft alone missed 48 of 144 stale results. Checking against the selected source caught all 144. [#55](https://github.com/pueo-labs/homeworky/issues/55) still needs a comparison with actual handoff readers on unseen layouts. Measure time to locate the changed input and count false alerts before broadening the supported table patterns.
+
 ## Desktop appearance qualification
 
 [System appearance and readability](docs/appearance.md) has synthetic transition tests and scaled renders. Keep [#57](https://github.com/pueo-labs/homeworky/issues/57) open until real Windows, macOS and Linux sessions including Wayland confirm that desktop changes reach an already open window. A software renderer cannot exercise the native notification path.
