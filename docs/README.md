@@ -7,6 +7,7 @@
 - [A+ Student agentic workflow](design/a-plus-student-workflow.md): 7-step study-first workflow across 8 assignment archetypes.
 - [20-assignment K-to-PhD multilingual examples](../examples/README.md): 20 runnable assignments across Kindergarten through PhD & Professional in 6 languages for local GPU benchmarking.
 - [Security and privacy architecture](security.md): loopback enforcement, symlink-safe retention, `courses/` isolation, `homeworky-docs` safety bounds, `homeworky-routes` spend caps, subprocess isolation, and untrusted-input guards.
+- [Hybrid post-quantum TLS qualification](hybrid-pq-tls.md): `homeworky-routes` TLS crate/provider inventory, RFC 10024 `X25519MLKEM768` preferred and fail-closed strict policies, classical `WebPKI` boundary, and disposable loopback qualification results.
 - [Profiles](profiles.md): local name, dynamic date, free-text Unicode level, language, locale, culture, style guide, writing preferences, and local-only notes.
 - [Output and retention](output-and-retention.md): filled documents vs composed essays, `output/`, `courses/`, study guide, handoff note, and the 180-day working-file prune.
 - [Quick lessons design](design/quick-lessons.md): work-first framing, Quick lessons, optional Quiz me, fun mode, and Study Buddies.
