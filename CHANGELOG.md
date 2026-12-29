@@ -4,6 +4,12 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+- Add Agent Plugins 1.1.0 contract and checks-only qualification suite for `homeworky-mcp` (#53, #63).
+- Add perturbation sensitivity tracing and table selection for inventory verification (#55, #64).
+- Add appearance contrast qualifier, transition receipts, and Paper & Ink palette in the desktop GUI (#65).
+
 ## [0.16.0] - 2026-12-28
 
 - Qualify RFC 10024 hybrid post-quantum TLS 1.3 (`X25519MLKEM768` with TLS 1.3 minimum floor and explicit `RouteTlsPolicy::HybridPqRequired` downgrade rejection) for opted-in metered routes while keeping default loopback routes strictly plaintext and offline (#50, #61).
