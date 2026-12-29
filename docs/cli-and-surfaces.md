@@ -63,6 +63,8 @@ Start with a verified, matching build of `homeworky` and `homeworky-mcp` on a tr
 
 Install `homeworky-mcp` 0.15.2 or newer before enabling this plugin. The packaged stdio server passes `--checks-only`. It offers only the deterministic `check` tool for supplied math, unit conversion and table inputs. It rejects job IDs, job access, HTTP and data-directory overrides. No account, model, student record or shell invocation is needed. If a host cannot honor these arguments, leave the adapter disabled. The full job workflow below requires a separately authorized server or CLI session.
 
+Automated offline qualification (`crates/homeworky-mcp/tests/agent_plugins_1_1_qualification.rs` and `tests/wave107_agent_plugins_1_1_cli_mcp_parity.rs`) verifies the Agent Plugins 1.1.0 `plugin.json` and `mcp.json` schemas, absence of hooks, byte-for-byte `SKILL.md` parity, clean temporary-profile launch with zero job-store writes, `--checks-only` capability and negative controls, and exact `math`/`si_convert`/`table` parity between `homeworky` and `homeworky-mcp`. External native host UI discovery remains a separate live host check.
+
 ## 3. MCP `2026-07-28` Server (`homeworky-mcp`)
 
 Built in `crates/homeworky-mcp` on `rmcp 3.15.0` (keeping the core `homeworky` crate zero external dependencies).
