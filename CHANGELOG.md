@@ -4,6 +4,10 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
+- Add opt-in local Learning Studio (`homeworky::studio` and `homeworky studio`), bounded time-budget adaptive planning, steering provenance, authorship/mastery honesty checks, deterministic visual lab data model, and private per-profile storage isolated from conventional homework mode (#51, #69).
+
 ## [0.18.0] - 2026-12-29
 
 - Add cell-level dependency/passage tracing, `DisplayRounding` exact-rational tolerance (`--tolerance display-rounding`), and planted negative controls for stale-table inventory verification (#55, #67).
