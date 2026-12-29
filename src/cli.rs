@@ -134,6 +134,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("retune") => run_retune_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("quiz") => run_quiz_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("tutor") => run_tutor_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
+        Some("studio") => crate::studio::cli::run_studio_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("read") => run_read_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("eval") => run_eval_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -2910,6 +2911,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "tutor" => Some(
             "usage: homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--without-note] [--interactive | --hint | --example | --practice | --switch | --answer <text> | --explain <text> | --local-url <url> --model <model>] | homeworky tutor notes <list|show|edit|delete|export|restore> --profile <id>",
         ),
+        "studio" => Some(crate::studio::cli::STUDIO_USAGE),
         "read" => Some(
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
@@ -4648,7 +4650,7 @@ fn run_course_remember<W: Write, E: Write>(
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | tutor | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | tutor | studio | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -4711,6 +4713,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  tutor                  Opt-in Study Buddy tutor on Quick lessons (plain or buddy; learner-controlled memory)"
+    );
+    let _ = writeln!(
+        out,
+        "  studio                 Opt-in personal Learning Studio (adaptive plans, time budgets, honest mastery)"
     );
     let _ = writeln!(
         out,
