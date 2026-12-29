@@ -11,6 +11,7 @@
 - [Profiles](profiles.md): local name, dynamic date, free-text Unicode level, language, locale, culture, style guide, writing preferences, and local-only notes.
 - [Output and retention](output-and-retention.md): filled documents vs composed essays, `output/`, `courses/`, study guide, handoff note, and the 180-day working-file prune.
 - [Quick lessons design](design/quick-lessons.md): work-first framing, Quick lessons, optional Quiz me, fun mode, and Study Buddies.
+- [Learning Studio](learning-studio.md): optional local-first adaptive learning for personal interests and aspirational roles (Issue #51).
 - [Support matrix and qualification pilot](support-matrix.md): per-surface and per-OS support status and offline qualification pilot evidence.
 - [Why homeworky](why.md) and [Origin](origin.md): rationale, individual choice, responsibility, and origin story.
 - [Non-goals](non-goals.md): privacy, credentials, money, and scope boundaries.

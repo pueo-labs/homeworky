@@ -429,6 +429,12 @@ impl DataDir {
         self.root.join("tutor-notes")
     }
 
+    /// Opt-in Learning Studio state (`<data-dir>/learning-studio/`), isolated from `work/` and `output/`.
+    #[must_use]
+    pub fn learning_studio_dir(&self) -> PathBuf {
+        self.root.join("learning-studio")
+    }
+
     /// Config file path (`<data-dir>/config.json`), never auto-deleted.
     #[must_use]
     pub fn config_path(&self) -> PathBuf {

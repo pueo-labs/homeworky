@@ -40,6 +40,7 @@ pub mod schema;
 pub mod sources;
 pub mod stats;
 pub mod student_workflow;
+pub mod studio;
 pub mod study_guide;
 pub mod synthesis;
 pub mod tutor;
