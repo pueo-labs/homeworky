@@ -4,6 +4,10 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-29
+
+- Add cell-level dependency/passage tracing, `DisplayRounding` exact-rational tolerance (`--tolerance display-rounding`), and planted negative controls for stale-table inventory verification (#55, #67).
+
 ## [0.17.0] - 2026-12-29
 
 - Add Agent Plugins 1.1.0 contract and checks-only qualification suite for `homeworky-mcp` (#53, #63).
