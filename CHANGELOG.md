@@ -4,6 +4,12 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+- Qualify RFC 10024 hybrid post-quantum TLS 1.3 (`X25519MLKEM768` with TLS 1.3 minimum floor and explicit `RouteTlsPolicy::HybridPqRequired` downgrade rejection) for opted-in metered routes while keeping default loopback routes strictly plaintext and offline (#50, #61).
+- Trace copied inventory balances to source cells after delivery (#60).
+- Follow live desktop appearance and improve reading contrast at study scales (#59).
+
 ## [0.15.2] - 2026-12-26
 
 - Install the matching native binary before enabling the plugin. Earlier binaries cannot start in checks-only mode. Keep the adapter disabled if the host cannot pass the required argument.
