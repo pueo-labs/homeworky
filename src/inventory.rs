@@ -4,15 +4,20 @@
 use crate::{checks::ExactRat, json::JsonValue as Json, paths::read_bounded_text_file};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
+mod dependency;
 #[cfg(test)]
 mod paired;
 mod perturbation;
 #[cfg(test)]
 mod tests;
 
+pub use dependency::{
+    CellDependencyTrace, DiscrepancyDetail, DiscrepancyKind, RoundingPolicy, SourcePassageRef,
+    trace_cell_dependencies,
+};
 pub use perturbation::{
     PerturbationReport, PerturbationRowReport, SensitivityFinding, SourceChange,
-    compare_perturbation,
+    compare_perturbation, compare_perturbation_with_policy,
 };
 
 const HEADERS: [[&str; 6]; 3] = [
@@ -124,6 +129,12 @@ pub struct RowRelation {
     pub draft_inputs: Option<[CellRef; 2]>,
     /// Contributing source item precedents for a `Total` row.
     pub precedents: Vec<PrecedentLink>,
+    /// Downstream dependent cell keys inside the draft table (for example `["Total"]`).
+    pub dependents: Vec<String>,
+    /// Exact discrepancy diagnostic distinguishing exact match, display rounding, and real discrepancy.
+    pub discrepancy: DiscrepancyDetail,
+    /// Supporting non-table source prose passages referencing this key and its inputs.
+    pub source_passages: Vec<SourcePassageRef>,
 }
 
 /// Summary of a linked comparison between a source table and a draft table.
@@ -227,12 +238,12 @@ fn is_separator_cells(cols: &[&str]) -> bool {
         })
 }
 
-fn is_pipe_table_line(line: &str) -> bool {
+pub(crate) fn is_pipe_table_line(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.len() >= 2 && trimmed.starts_with('|') && trimmed.ends_with('|')
 }
 
-fn fence_marker(line: &str) -> Option<(u8, usize)> {
+pub(crate) fn fence_marker(line: &str) -> Option<(u8, usize)> {
     let trimmed = line.trim_start();
     let first = *trimmed.as_bytes().first()?;
     if first != b'`' && first != b'~' {
@@ -457,10 +468,14 @@ struct Relation<'a> {
     key: &'a str,
     unit: &'a str,
     language: usize,
+    tolerance: RoundingPolicy,
     expected: ExactRat,
     displayed: Cell<'a>,
+    discrepancy: DiscrepancyDetail,
     inputs: Option<([Cell<'a>; 2], [Cell<'a>; 2])>,
     precedents: Vec<PrecedentLink>,
+    dependents: Vec<String>,
+    source_passages: Vec<SourcePassageRef>,
 }
 
 impl Relation<'_> {
@@ -469,8 +484,12 @@ impl Relation<'_> {
             .is_none_or(|(src, draft)| src.map(|v| v.value) == draft.map(|v| v.value))
     }
 
+    fn remainder_matches(&self) -> bool {
+        self.discrepancy.accepted_by(self.tolerance)
+    }
+
     fn matches(&self) -> bool {
-        self.inputs_match() && self.expected == self.displayed.value
+        self.inputs_match() && self.remainder_matches()
     }
 
     fn decimal(&self) -> String {
@@ -496,12 +515,15 @@ impl Relation<'_> {
             operation,
             expected: self.decimal(),
             displayed: self.displayed.to_ref(),
-            remainder_matches: self.expected == self.displayed.value,
+            remainder_matches: self.remainder_matches(),
             inputs_match: self.inputs_match(),
             matches: self.matches(),
             source_inputs,
             draft_inputs,
             precedents: self.precedents.clone(),
+            dependents: self.dependents.clone(),
+            discrepancy: self.discrepancy.clone(),
+            source_passages: self.source_passages.clone(),
         }
     }
 
@@ -513,9 +535,23 @@ impl Relation<'_> {
             ("displayed".into(), self.displayed.json()),
             (
                 "remainder_matches".into(),
-                Json::Bool(self.expected == self.displayed.value),
+                Json::Bool(self.remainder_matches()),
             ),
             ("matches".into(), Json::Bool(self.matches())),
+            ("discrepancy".into(), self.discrepancy.to_json()),
+            (
+                "dependents".into(),
+                Json::Array(self.dependents.iter().map(Json::string).collect()),
+            ),
+            (
+                "source_passages".into(),
+                Json::Array(
+                    self.source_passages
+                        .iter()
+                        .map(SourcePassageRef::to_json)
+                        .collect(),
+                ),
+            ),
         ];
         if let Some((source, draft)) = self.inputs {
             fields.extend([
@@ -546,24 +582,27 @@ impl Relation<'_> {
 
 #[cfg(test)]
 fn compare<'a>(source: &'a str, draft: &'a str) -> Result<Vec<Relation<'a>>, String> {
-    compare_selected(source, draft, None, None)
+    compare_selected(source, draft, None, None, RoundingPolicy::Exact)
 }
 
 fn compare_selected<'a>(
-    source: &'a str,
-    draft: &'a str,
+    source_text: &'a str,
+    draft_text: &'a str,
     source_table: Option<usize>,
     draft_table: Option<usize>,
+    tolerance: RoundingPolicy,
 ) -> Result<Vec<Relation<'a>>, String> {
-    let source =
-        parse_with_selector(source, false, source_table).map_err(|e| format!("Source: {e}"))?;
-    let draft = parse_with_selector(draft, true, draft_table).map_err(|e| format!("Draft: {e}"))?;
+    let source = parse_with_selector(source_text, false, source_table)
+        .map_err(|e| format!("Source: {e}"))?;
+    let draft =
+        parse_with_selector(draft_text, true, draft_table).map_err(|e| format!("Draft: {e}"))?;
     if source.language != draft.language
         || source.unit != draft.unit
         || source.rows.keys().ne(draft.rows.keys())
     {
         return Err("Source and draft must share the same keys, units and language".into());
     }
+    let has_total = draft.total.is_some();
     let mut report = Vec::new();
     let mut precedents = Vec::new();
     let mut sum = ExactRat::new(0, 1).ok_or("Cannot initialize sum")?;
@@ -582,31 +621,64 @@ fn compare_selected<'a>(
             used: used.to_ref(),
             expected_remainder: format_rat(expected, source.language),
         });
+        let displayed = other.result.ok_or("Missing remainder")?;
+        let discrepancy = dependency::classify_discrepancy(
+            expected,
+            displayed.value,
+            displayed.places,
+            source.language,
+        );
+        let source_passages = dependency::find_source_passages(
+            source_text,
+            key,
+            &[opening.value, used.value, expected],
+        );
+        let dependents = if has_total {
+            vec!["Total".to_owned()]
+        } else {
+            Vec::new()
+        };
         report.push(Relation {
             key,
             unit: source.unit,
             language: source.language,
+            tolerance,
             expected,
-            displayed: other.result.ok_or("Missing remainder")?,
+            displayed,
+            discrepancy,
             inputs: Some((row.inputs, other.inputs)),
             precedents: Vec::new(),
+            dependents,
+            source_passages,
         });
     }
     if let Some(displayed) = draft.total {
+        let discrepancy = dependency::classify_discrepancy(
+            sum,
+            displayed.value,
+            displayed.places,
+            source.language,
+        );
+        let source_passages = dependency::find_source_passages(source_text, "Total", &[sum]);
         report.push(Relation {
             key: "Total",
             unit: source.unit,
             language: source.language,
+            tolerance,
             expected: sum,
             displayed,
+            discrepancy,
             inputs: None,
             precedents,
+            dependents: Vec::new(),
+            source_passages,
         });
     }
     Ok(report)
 }
 
-/// Compares a selected source inventory table against a selected draft inventory table.
+/// Compares a selected source inventory table against a selected draft inventory table
+/// using exact rational arithmetic.
 ///
 /// # Errors
 ///
@@ -618,7 +690,30 @@ pub fn compare_tables(
     draft: &str,
     selection: TableSelection,
 ) -> Result<InventoryReport, String> {
-    let relations = compare_selected(source, draft, selection.source_table, selection.draft_table)?;
+    compare_tables_with_policy(source, draft, selection, RoundingPolicy::Exact)
+}
+
+/// Compares a selected source inventory table against a selected draft inventory table
+/// under an explicit [`RoundingPolicy`].
+///
+/// # Errors
+///
+/// Returns a descriptive error string when either document is malformed, ambiguous, uses
+/// mixed units or languages, contains formulas or negative balances, or when a requested
+/// table index does not exist.
+pub fn compare_tables_with_policy(
+    source: &str,
+    draft: &str,
+    selection: TableSelection,
+    tolerance: RoundingPolicy,
+) -> Result<InventoryReport, String> {
+    let relations = compare_selected(
+        source,
+        draft,
+        selection.source_table,
+        selection.draft_table,
+        tolerance,
+    )?;
     let language = relations
         .first()
         .map_or("en", |r| language_code(r.language));
@@ -688,6 +783,7 @@ struct CliOptions<'a> {
     before: Option<&'a str>,
     selection: TableSelection,
     cell: Option<&'a str>,
+    tolerance: RoundingPolicy,
     json: bool,
 }
 
@@ -713,6 +809,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions<'_>, ()> {
     let mut before: Option<&str> = None;
     let mut selection = TableSelection::default();
     let mut cell: Option<&str> = None;
+    let mut tolerance: Option<RoundingPolicy> = None;
     let mut json = false;
     let mut idx = 0;
     while idx < rest.len() {
@@ -768,6 +865,14 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions<'_>, ()> {
                 cell = Some(val.as_str());
                 idx += 2;
             }
+            "--tolerance" => {
+                let val = rest.get(idx + 1).ok_or(())?;
+                if tolerance.is_some() {
+                    return Err(());
+                }
+                tolerance = Some(RoundingPolicy::parse(val).ok_or(())?);
+                idx += 2;
+            }
             _ => return Err(()),
         }
     }
@@ -780,6 +885,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliOptions<'_>, ()> {
         before,
         selection,
         cell,
+        tolerance: tolerance.unwrap_or(RoundingPolicy::Exact),
         json,
     })
 }
@@ -792,6 +898,7 @@ fn render_linked(opts: &CliOptions<'_>, out: &mut impl Write) -> Result<u8, Stri
         &right,
         opts.selection.source_table,
         opts.selection.draft_table,
+        opts.tolerance,
     )?;
     let selected: Vec<&Relation<'_>> = if let Some(target) = opts.cell {
         let filtered: Vec<&Relation<'_>> = report.iter().filter(|r| r.key == target).collect();
@@ -807,6 +914,7 @@ fn render_linked(opts: &CliOptions<'_>, out: &mut impl Write) -> Result<u8, Stri
         let mut fields = vec![
             ("source".into(), Json::string(opts.source)),
             ("draft".into(), Json::string(opts.draft)),
+            ("tolerance".into(), Json::string(opts.tolerance.as_str())),
         ];
         if let Some(target) = opts.cell {
             fields.push(("selected_key".into(), Json::string(target)));
@@ -817,67 +925,109 @@ fn render_linked(opts: &CliOptions<'_>, out: &mut impl Write) -> Result<u8, Stri
         ));
         writeln!(out, "{}", Json::Object(fields).to_pretty_string()).map_err(|e| e.to_string())?;
     } else {
-        writeln!(
-            out,
-            "Inventory arithmetic only. Review the selected inputs and intent."
-        )
-        .map_err(|e| e.to_string())?;
-        for r in selected {
-            let status = if r.matches() { "match" } else { "review" };
-            let result = r.displayed;
-            writeln!(
-                out,
-                "{status} {} | expected {} {} | displayed {} {} at {}#L{} C{} ({})",
-                r.key,
-                r.decimal(),
-                r.unit,
-                result.raw,
-                r.unit,
-                opts.draft,
-                result.line,
-                result.column,
-                result.label
-            )
-            .map_err(|e| e.to_string())?;
-            if let Some(([a, b], [x, y])) = r.inputs {
-                writeln!(
-                    out,
-                    "  {}#L{} C{} {} {} - C{} {} {}",
-                    opts.source, a.line, a.column, a.label, a.raw, b.column, b.label, b.raw
-                )
-                .map_err(|e| e.to_string())?;
-                if !r.inputs_match() {
-                    writeln!(
-                        out,
-                        "  Draft inputs differ at {}#L{} C{} {} - C{} {}",
-                        opts.draft, x.line, x.column, x.raw, y.column, y.raw
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-            } else {
-                writeln!(out, "  Sum of the expected item remainders above.")
-                    .map_err(|e| e.to_string())?;
-                for p in &r.precedents {
-                    writeln!(
-                        out,
-                        "  precedent {}: {}#L{} C{} {} {} - C{} {} {} => {}",
-                        p.key,
-                        opts.source,
-                        p.opening.line,
-                        p.opening.column,
-                        p.opening.label,
-                        p.opening.raw,
-                        p.used.column,
-                        p.used.label,
-                        p.used.raw,
-                        p.expected_remainder
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-            }
-        }
+        render_linked_text(opts, &selected, out)?;
     }
     Ok(u8::from(mismatch))
+}
+
+fn render_linked_text(
+    opts: &CliOptions<'_>,
+    selected: &[&Relation<'_>],
+    out: &mut impl Write,
+) -> Result<(), String> {
+    writeln!(
+        out,
+        "Inventory arithmetic only. Review the selected inputs and intent."
+    )
+    .map_err(|e| e.to_string())?;
+    for r in selected {
+        let status = if r.matches() {
+            if r.discrepancy.is_within_display_rounding() {
+                "rounding_match"
+            } else {
+                "match"
+            }
+        } else {
+            "review"
+        };
+        let result = r.displayed;
+        writeln!(
+            out,
+            "{status} {} | expected {} {} | displayed {} {} at {}#L{} C{} ({})",
+            r.key,
+            r.decimal(),
+            r.unit,
+            result.raw,
+            r.unit,
+            opts.draft,
+            result.line,
+            result.column,
+            result.label
+        )
+        .map_err(|e| e.to_string())?;
+        if !r.discrepancy.is_exact() {
+            writeln!(
+                out,
+                "  discrepancy: {} (delta {} {})",
+                r.discrepancy.kind.as_str(),
+                r.discrepancy.delta,
+                r.unit
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(([a, b], [x, y])) = r.inputs {
+            writeln!(
+                out,
+                "  {}#L{} C{} {} {} - C{} {} {}",
+                opts.source, a.line, a.column, a.label, a.raw, b.column, b.label, b.raw
+            )
+            .map_err(|e| e.to_string())?;
+            if !r.inputs_match() {
+                writeln!(
+                    out,
+                    "  Draft inputs differ at {}#L{} C{} {} - C{} {}",
+                    opts.draft, x.line, x.column, x.raw, y.column, y.raw
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if !r.dependents.is_empty() {
+                writeln!(out, "  dependents: {}", r.dependents.join(", "))
+                    .map_err(|e| e.to_string())?;
+            }
+        } else {
+            writeln!(out, "  Sum of the expected item remainders above.")
+                .map_err(|e| e.to_string())?;
+            for p in &r.precedents {
+                writeln!(
+                    out,
+                    "  precedent {}: {}#L{} C{} {} {} - C{} {} {} => {}",
+                    p.key,
+                    opts.source,
+                    p.opening.line,
+                    p.opening.column,
+                    p.opening.label,
+                    p.opening.raw,
+                    p.used.column,
+                    p.used.label,
+                    p.used.raw,
+                    p.expected_remainder
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        for passage in &r.source_passages {
+            writeln!(
+                out,
+                "  passage {}#L{} [{}]: {}",
+                opts.source,
+                passage.line,
+                passage.matched_values.join(", "),
+                passage.excerpt
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn render_perturbation(
@@ -888,7 +1038,13 @@ fn render_perturbation(
     let before_text = read(before_path).map_err(|e| format!("Before source: {e}"))?;
     let after_text = read(opts.source).map_err(|e| format!("Source: {e}"))?;
     let draft_text = read(opts.draft).map_err(|e| format!("Draft: {e}"))?;
-    let report = compare_perturbation(&before_text, &after_text, &draft_text, opts.selection)?;
+    let report = compare_perturbation_with_policy(
+        &before_text,
+        &after_text,
+        &draft_text,
+        opts.selection,
+        opts.tolerance,
+    )?;
     perturbation::render_report(
         &report,
         before_path,
@@ -901,7 +1057,7 @@ fn render_perturbation(
 }
 
 pub(crate) fn run(args: &[String], out: &mut impl Write, err: &mut impl Write) -> u8 {
-    let usage = "usage: homeworky check --inventory SOURCE.md DRAFT.md [--before OLD_SOURCE.md] [--source-table N] [--draft-table N] [--before-table N] [--cell KEY] [--json]";
+    let usage = "usage: homeworky check --inventory SOURCE.md DRAFT.md [--before OLD_SOURCE.md] [--source-table N] [--draft-table N] [--before-table N] [--cell KEY] [--tolerance exact|display-rounding] [--json]";
     let Ok(opts) = parse_cli_args(args) else {
         let _ = writeln!(err, "{usage}");
         return 2;
