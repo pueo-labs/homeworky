@@ -196,12 +196,21 @@ impl SyntheticTlsServer {
                             .map(rustls::crypto::SupportedKxGroup::name);
 
                         let mut received_http_bytes = 0usize;
+                        let mut recorded = false;
                         if handshake_ok {
                             let mut tls = StreamOwned::new(conn, tcp);
                             let n = drain_tls_http_request(&mut tls);
                             if n > 0 {
                                 received_http_bytes = n;
                                 http_bg.fetch_add(1, Ordering::AcqRel);
+                                if let Ok(mut guard) = obs_bg.lock() {
+                                    guard.push(ServerObservation {
+                                        protocol_version: proto,
+                                        negotiated_group: group,
+                                        received_http_bytes,
+                                    });
+                                    recorded = true;
+                                }
                                 let _ = tls.write_all(raw_http_response.as_bytes());
                                 let _ = tls.flush();
                                 tls.conn.send_close_notify();
@@ -210,7 +219,7 @@ impl SyntheticTlsServer {
                             }
                         }
 
-                        if let Ok(mut guard) = obs_bg.lock() {
+                        if !recorded && let Ok(mut guard) = obs_bg.lock() {
                             guard.push(ServerObservation {
                                 protocol_version: proto,
                                 negotiated_group: group,
