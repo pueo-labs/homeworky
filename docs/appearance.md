@@ -12,23 +12,44 @@ poll or launch a settings command on the UI thread. If the backend reports
 no scheme, the selected control reads **System (Dark fallback)**. Pick an
 explicit palette if the desktop or portal does not send changes.
 
+## Optional Paper & Ink reading palette
+
+Alongside the default **Studio** palette, the header includes an opt-in
+**Paper & Ink** reading palette (`ui_palette = "paper-ink"` in `config.json`).
+It pairs **Warm Paper** (`#FCF9F2` reading surface with deep iron-gall ink
+`#1F1D1A`) when Light is active and **Late-Night Ink** (`#1B1F2A` slate-ink
+surface with `#EFECE4` parchment ink) when Dark is active.
+
+- Clicking **Paper & Ink** previews the palette live without writing
+  `config.json`.
+- Click **Save** to persist the preference across restarts, **Cancel** to
+  discard an unsaved preview, or **Reset** to return to **Studio**.
+- Switching palettes never tints source documents, Study Buddy pixel-art
+  sprites, accessibility markers, or authored deliverables.
+
 ## Contrast checks
 
-The [headless tests](../crates/homeworky-gui/tests/gui_callbacks.rs)
-read compiled Slint colors. They require at least 4.5 to 1 for text,
-including larger type, and 3 to 1 for input focus against its field.
-These are opaque foreground and background ratios before antialiasing.
+The [appearance audit module](../crates/homeworky-gui/src/appearance.rs) and
+[headless contrast tests](../crates/homeworky-gui/tests/appearance_and_contrast.rs)
+read compiled Slint colors directly across all 16 concrete workspace roles
+plus the full `7 x 6` surface/ink matrix. They enforce at least 4.5 to 1
+(WCAG 2.1 AA) for normal text, small metadata, and disabled button labels,
+and at least 3 to 1 for input focus outlines (with informational APCA `Lc`
+recorded alongside WCAG ratios). Planted negative controls confirm that
+historical low-contrast tokens (`#878790` on `#F6F6F4` at 3.29:1 and
+`#6C6C76` on `#1A1A1E` at 3.34:1) and mutated low-contrast roles fail closed.
+These are opaque sRGB foreground and background ratios before antialiasing.
 
-| Workspace role | Light | Dark |
-| --- | ---: | ---: |
-| Study instructions and draft body on the reading surface | 17.72 | 14.84 |
-| Secondary text on that surface | 7.05 | 6.30 |
-| Citation link on that surface | 7.44 | 7.76 |
-| Small metadata on a selected row | 4.88 | 4.80 |
-| Route and spend field focus against the input | 6.87 | 8.44 |
-| Warning on a subtle panel | 6.28 | 6.65 |
-| Disabled label on a subtle button | 5.60 | 5.26 |
-| White label on the primary button | 5.85 | 4.98 |
+| Workspace role | Studio Light | Studio Dark | Warm Paper | Late-Night Ink |
+| --- | ---: | ---: | ---: | ---: |
+| Study instructions and draft body on the reading surface | 17.72 | 14.84 | 15.99 | 13.94 |
+| Secondary text on that surface | 7.05 | 6.30 | 8.10 | 7.26 |
+| Citation link on that surface | 7.44 | 7.76 | 8.41 | 8.11 |
+| Small metadata on a selected row | 4.88 | 4.80 | 5.85 | 5.12 |
+| Route and spend field focus against the input | 6.87 | 8.44 | 7.99 | 9.07 |
+| Warning on a subtle panel | 6.28 | 6.65 | 6.73 | 7.22 |
+| Disabled label on a subtle button | 5.60 | 5.26 | 6.83 | 5.98 |
+| White label on the primary button | 5.85 | 4.98 | 7.07 | 5.72 |
 
 Labels accompany status dots. Focused text fields gain a thicker outline.
 Disabled buttons expose their state to accessibility tools and use a
@@ -52,10 +73,14 @@ to render the [standard gallery](screenshots.md).
 ## Native checks still needed
 
 The synthetic tests inject Light, Dark and unknown values into the studio
-while the same window stays open. To qualify a desktop, record the OS and
-version, session type (including Wayland or X11), scale and portal availability.
-Use a synthetic draft. With System selected, change desktop appearance in
-both directions without reopening the app. Verify the draft, focus, spend
-limits and buddy stay intact. Repeat with a fixed choice and restart, then
-return to System. Record the selected option and observed palette for each
-step. Include a missing-portal session to exercise the fallback.
+while the same window stays open and emit a structured
+`homeworky.appearance-receipt.v1` JSON receipt marked
+`evidence_kind: "synthetic_headless_slint"`. Automated checks do not prove
+OS portal delivery. To qualify a real desktop session, record the OS and
+version, session type (including Wayland or X11), scale and portal
+availability. Use a synthetic draft. With System selected, change desktop
+appearance in both directions without reopening the app. Verify the draft,
+focus, spend limits and buddy stay intact. Repeat with a fixed choice and
+restart, then return to System. Record the selected option and observed
+palette for each step. Include a missing-portal session to exercise the
+fallback.

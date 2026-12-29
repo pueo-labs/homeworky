@@ -195,8 +195,13 @@ export component MainWindow inherits Window {
     // Theme mode synced directly to StudioTheme global:
     // 0 = System, 1 = Light, 2 = Dark
     in-out property <int> theme-mode <=> StudioTheme.preference;
-    // Resolved palette: 0 = Light, 1 = Dark
+    // Resolved palette polarity: 0 = Light, 1 = Dark
     out property <int> resolved-theme: StudioTheme.mode;
+    // Optional named reading palette: 0 = Studio (default), 1 = Paper & Ink
+    in-out property <int> palette-mode <=> StudioTheme.palette;
+    // Saved reading palette persisted in config.json (differs while previewing)
+    in-out property <int> saved-palette-mode: 0;
+    out property <bool> palette-preview-dirty: palette-mode != saved-palette-mode;
 
     // Workspace mode:
     // 0 = Job View, 1 = New Assignment (Drop & Cook), 2 = Personal Profile, 3 = Routes
@@ -374,6 +379,10 @@ export component MainWindow inherits Window {
     callback set-job-filter(string);
     callback toggle-pin-selected-job();
     callback set-theme(int);
+    callback preview-palette(int);
+    callback save-palette();
+    callback cancel-palette-preview();
+    callback reset-palette();
     callback set-workspace-mode(int);
     callback set-job-tab(int);
     callback copy-deliverable();
@@ -843,9 +852,11 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Compact Theme Switcher
+                        // Compact Theme Switcher & Optional Reading Palette Preview/Save/Reset
                         HorizontalLayout {
                             alignment: center;
+                            spacing: 6px;
+
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
@@ -882,6 +893,103 @@ export component MainWindow inherits Window {
                                                     color: theme-mode == idx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
                                                     font-size: 11.5px;
                                                     font-weight: theme-mode == idx ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 7px;
+                                    background: palette-mode == 1 ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
+                                    border-width: 1px;
+                                    border-color: palette-mode == 1 ? StudioTheme.accent : StudioTheme.border;
+
+                                    HorizontalLayout {
+                                        padding: 3px;
+                                        spacing: 2px;
+
+                                        Rectangle {
+                                            height: 24px;
+                                            border-radius: 5px;
+                                            background: pal-t.has-hover ? StudioTheme.bg-hover : transparent;
+                                            accessible-role: button;
+                                            accessible-label: palette-mode == 1
+                                                ? "Preview Studio default palette"
+                                                : "Preview Paper and Ink reading palette";
+
+                                            pal-t := TouchArea {
+                                                clicked => {
+                                                    root.preview-palette(palette-mode == 0 ? 1 : 0);
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                Text {
+                                                    text: palette-mode == 1
+                                                        ? (resolved-theme == 0 ? "Warm Paper" : "Late-Night Ink")
+                                                        : "Paper & Ink";
+                                                    color: palette-mode == 1 ? StudioTheme.accent : StudioTheme.fg-muted;
+                                                    font-size: 11.5px;
+                                                    font-weight: palette-mode == 1 ? 600 : 500;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if palette-preview-dirty : Rectangle {
+                                            height: 24px;
+                                            border-radius: 5px;
+                                            background: StudioTheme.accent-fill;
+                                            accessible-role: button;
+                                            accessible-label: "Save previewed reading palette";
+                                            TouchArea { clicked => { root.save-palette(); } }
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                Text {
+                                                    text: "Save";
+                                                    color: StudioTheme.accent-fg;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if palette-preview-dirty || saved-palette-mode != 0 : Rectangle {
+                                            height: 24px;
+                                            border-radius: 5px;
+                                            background: rst-t.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-surface;
+                                            border-width: 1px;
+                                            border-color: StudioTheme.border;
+                                            accessible-role: button;
+                                            accessible-label: palette-preview-dirty
+                                                ? "Cancel palette preview"
+                                                : "Reset reading palette to Studio";
+                                            rst-t := TouchArea {
+                                                clicked => {
+                                                    if palette-preview-dirty {
+                                                        root.cancel-palette-preview();
+                                                    } else {
+                                                        root.reset-palette();
+                                                    }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 7px;
+                                                padding-right: 7px;
+                                                Text {
+                                                    text: palette-preview-dirty ? "Cancel" : "Reset";
+                                                    color: StudioTheme.fg-primary;
+                                                    font-size: 11px;
+                                                    font-weight: 500;
                                                     vertical-alignment: center;
                                                 }
                                             }

@@ -6,46 +6,85 @@ export global StudioTheme {
     in-out property <int> system-mode: Palette.color-scheme == ColorScheme.light ? 0
         : Palette.color-scheme == ColorScheme.dark ? 1 : -1;
 
+    // Optional named reading palette behind explicit saved preference + preview/reset:
+    // 0 = Studio (default neutral light/dark),
+    // 1 = Paper & Ink (Warm Paper in Light, Late-Night Ink in Dark).
+    in-out property <int> palette: 0;
+
     out property <bool> fallback: preference == 0 && system-mode < 0;
 
-    // Resolved rendering palette: 0 = Light, 1 = Dark
+    // Resolved rendering polarity: 0 = Light, 1 = Dark
     out property <int> mode: preference == 1 ? 0 : preference == 2 ? 1
         : system-mode == 0 ? 0 : 1;
 
-    out property <color> bg-root: mode == 0 ? #F6F6F4 : #111113;
+    out property <color> bg-root: palette == 1
+        ? (mode == 0 ? #F7F3EA : #12141A)
+        : (mode == 0 ? #F6F6F4 : #111113);
 
-    out property <color> bg-sidebar: mode == 0 ? #EEEEEB : #161619;
+    out property <color> bg-sidebar: palette == 1
+        ? (mode == 0 ? #EFEAE0 : #161922)
+        : (mode == 0 ? #EEEEEB : #161619);
 
-    out property <color> bg-surface: mode == 0 ? #FFFFFF : #1A1A1E;
+    out property <color> bg-surface: palette == 1
+        ? (mode == 0 ? #FCF9F2 : #1B1F2A)
+        : (mode == 0 ? #FFFFFF : #1A1A1E);
 
-    out property <color> bg-subtle: mode == 0 ? #F3F3F0 : #212127;
+    out property <color> bg-subtle: palette == 1
+        ? (mode == 0 ? #F2EDE2 : #222736)
+        : (mode == 0 ? #F3F3F0 : #212127);
 
-    out property <color> bg-hover: mode == 0 ? #E9E9E4 : #26262D;
+    out property <color> bg-hover: palette == 1
+        ? (mode == 0 ? #EAE3D5 : #272D3E)
+        : (mode == 0 ? #E9E9E4 : #26262D);
 
-    out property <color> bg-selected: mode == 0 ? #E4E4DF : #282830;
+    out property <color> bg-selected: palette == 1
+        ? (mode == 0 ? #E4DCCB : #2B3246)
+        : (mode == 0 ? #E4E4DF : #282830);
 
-    out property <color> border: mode == 0 ? #E3E3DD : #28282F;
+    out property <color> border: palette == 1
+        ? (mode == 0 ? #DDD5C5 : #2C3346)
+        : (mode == 0 ? #E3E3DD : #28282F);
 
-    out property <color> border-strong: mode == 0 ? #CECEC7 : #383842;
+    out property <color> border-strong: palette == 1
+        ? (mode == 0 ? #C6BCA9 : #3E4761)
+        : (mode == 0 ? #CECEC7 : #383842);
 
-    out property <color> fg-primary: mode == 0 ? #18181B : #EDEDEF;
+    out property <color> fg-primary: palette == 1
+        ? (mode == 0 ? #1F1D1A : #EFECE4)
+        : (mode == 0 ? #18181B : #EDEDEF);
 
-    out property <color> fg-secondary: mode == 0 ? #585860 : #9B9BA5;
+    out property <color> fg-secondary: palette == 1
+        ? (mode == 0 ? #514C44 : #B0ACA2)
+        : (mode == 0 ? #585860 : #9B9BA5);
 
-    out property <color> fg-muted: mode == 0 ? #606068 : #93939D;
+    out property <color> fg-muted: palette == 1
+        ? (mode == 0 ? #565047 : #A8A49A)
+        : (mode == 0 ? #606068 : #93939D);
 
-    out property <color> accent: mode == 0 ? #2446CC : #91AAFF;
+    out property <color> accent: palette == 1
+        ? (mode == 0 ? #2241A6 : #9AB4FF)
+        : (mode == 0 ? #2446CC : #91AAFF);
 
-    // A blue that works as text on charcoal cannot also carry white text.
-    out property <color> accent-fill: mode == 0 ? #2F54EB : #4263EB;
+    // A blue that works as text on dark backgrounds cannot also carry white text.
+    out property <color> accent-fill: palette == 1
+        ? (mode == 0 ? #2B4EC2 : #3B5DD1)
+        : (mode == 0 ? #2F54EB : #4263EB);
 
-    out property <color> accent-soft: mode == 0 ? #EEF2FF : #1B2238;
+    out property <color> accent-soft: palette == 1
+        ? (mode == 0 ? #E9EEF8 : #1E2842)
+        : (mode == 0 ? #EEF2FF : #1B2238);
 
     out property <color> accent-fg: #FFFFFF;
 
-    out property <color> status-ok: mode == 0 ? #17633A : #45B87A;
+    out property <color> status-ok: palette == 1
+        ? (mode == 0 ? #155B36 : #4CC484)
+        : (mode == 0 ? #17633A : #45B87A);
 
-    out property <color> status-warn: mode == 0 ? #854B09 : #D99B43;
+    out property <color> status-warn: palette == 1
+        ? (mode == 0 ? #7B4407 : #E5AA4F)
+        : (mode == 0 ? #854B09 : #D99B43);
 
-    out property <color> scrim: mode == 0 ? #18181B44 : #00000088;
+    out property <color> scrim: palette == 1
+        ? (mode == 0 ? #1F1D1A44 : #00000088)
+        : (mode == 0 ? #18181B44 : #00000088);
 }
