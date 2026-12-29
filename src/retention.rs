@@ -57,6 +57,8 @@ pub struct Config {
     pub paid_cap_per_week_cents: Option<u64>,
     /// Optional saved UI theme (`system`, `light`, `dark`, `green`, `amber`).
     pub ui_theme: Option<String>,
+    /// Optional saved reading palette (`studio`, `paper-ink`).
+    pub ui_palette: Option<String>,
     /// Optional saved Quiz Me fun tone (`plain`, `chill`, `hype`, `unhinged`).
     pub fun_tone: Option<String>,
     /// Optional local Ollama/LM Studio embeddings model identifier (`Issue #30`, off by default).
@@ -79,11 +81,24 @@ impl Default for Config {
             paid_cap_per_run_cents: None,
             paid_cap_per_week_cents: None,
             ui_theme: None,
+            ui_palette: None,
             fun_tone: None,
             embedding_model: None,
             study_buddy: None,
             buddy_reduced_motion: false,
         }
+    }
+}
+
+fn parse_optional_trimmed_string(
+    val: &JsonValue,
+    key: &str,
+    err: &'static str,
+) -> Result<Option<String>, RetentionError> {
+    match val.get(key) {
+        Some(JsonValue::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
+        None | Some(JsonValue::Null | JsonValue::String(_)) => Ok(None),
+        Some(_) => Err(RetentionError::InvalidMetadata(err)),
     }
 }
 
@@ -108,6 +123,10 @@ impl Config {
             .map_or(JsonValue::Null, JsonValue::u64);
         let ui_theme = self
             .ui_theme
+            .as_deref()
+            .map_or(JsonValue::Null, JsonValue::string);
+        let ui_palette = self
+            .ui_palette
             .as_deref()
             .map_or(JsonValue::Null, JsonValue::string);
         let fun_tone = self
@@ -143,6 +162,7 @@ impl Config {
             ("paid_cap_per_run_cents".into(), run_cap),
             ("paid_cap_per_week_cents".into(), week_cap),
             ("ui_theme".into(), ui_theme),
+            ("ui_palette".into(), ui_palette),
             ("fun_tone".into(), fun_tone),
             ("embedding_model".into(), embedding_model),
             ("study_buddy".into(), study_buddy),
@@ -221,26 +241,13 @@ impl Config {
                 RetentionError::InvalidMetadata("invalid paid_cap_per_week_cents"),
             )?),
         };
-        let ui_theme = match val.get("ui_theme") {
-            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
-            Some(_) => return Err(RetentionError::InvalidMetadata("invalid ui_theme")),
-        };
-        let fun_tone = match val.get("fun_tone") {
-            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
-            Some(_) => return Err(RetentionError::InvalidMetadata("invalid fun_tone")),
-        };
-        let embedding_model = match val.get("embedding_model") {
-            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
-            Some(_) => return Err(RetentionError::InvalidMetadata("invalid embedding_model")),
-        };
-        let study_buddy = match val.get("study_buddy") {
-            Some(JsonValue::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-            None | Some(JsonValue::Null | JsonValue::String(_)) => None,
-            Some(_) => return Err(RetentionError::InvalidMetadata("invalid study_buddy")),
-        };
+        let ui_theme = parse_optional_trimmed_string(&val, "ui_theme", "invalid ui_theme")?;
+        let ui_palette = parse_optional_trimmed_string(&val, "ui_palette", "invalid ui_palette")?;
+        let fun_tone = parse_optional_trimmed_string(&val, "fun_tone", "invalid fun_tone")?;
+        let embedding_model =
+            parse_optional_trimmed_string(&val, "embedding_model", "invalid embedding_model")?;
+        let study_buddy =
+            parse_optional_trimmed_string(&val, "study_buddy", "invalid study_buddy")?;
         let buddy_reduced_motion = match val.get("buddy_reduced_motion") {
             Some(JsonValue::Bool(b)) => *b,
             None | Some(JsonValue::Null) => false,
@@ -260,6 +267,7 @@ impl Config {
             paid_cap_per_run_cents,
             paid_cap_per_week_cents,
             ui_theme,
+            ui_palette,
             fun_tone,
             embedding_model,
             study_buddy,
@@ -1151,6 +1159,7 @@ mod tests {
         let custom = Config {
             strict_hybrid_tls_routes: vec!["openai-api".into()],
             ui_theme: Some("amber".into()),
+            ui_palette: Some("paper-ink".into()),
             fun_tone: Some("hype".into()),
             embedding_model: Some("nomic-embed-text".into()),
             ..Config::default()
@@ -1159,6 +1168,7 @@ mod tests {
         let back = Config::from_json_str(&encoded).expect("decode custom");
         assert_eq!(back.strict_hybrid_tls_routes, vec!["openai-api"]);
         assert_eq!(back.ui_theme.as_deref(), Some("amber"));
+        assert_eq!(back.ui_palette.as_deref(), Some("paper-ink"));
         assert_eq!(back.fun_tone.as_deref(), Some("hype"));
         assert_eq!(back.embedding_model.as_deref(), Some("nomic-embed-text"));
 
@@ -1167,6 +1177,7 @@ mod tests {
         let dec_legacy = Config::from_json_str(legacy).expect("decode legacy");
         assert_eq!(dec_legacy.strict_hybrid_tls_routes, Vec::<String>::new());
         assert_eq!(dec_legacy.ui_theme, None);
+        assert_eq!(dec_legacy.ui_palette, None);
         assert_eq!(dec_legacy.fun_tone, None);
         assert_eq!(dec_legacy.embedding_model, None);
     }

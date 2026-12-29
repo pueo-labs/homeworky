@@ -3,6 +3,7 @@
 
 #![allow(clippy::missing_errors_doc)]
 
+pub mod appearance;
 pub mod buddies;
 pub mod markdown;
 pub mod workspace;
@@ -41,15 +42,46 @@ use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources_with_vision,
     classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
     ingest_staged_readings, load_buddy_reduced_motion_from_config, load_courses, load_jobs,
-    load_profiles, load_study_buddy_from_config, load_ui_prefs_from_config, open_folder_in_os,
-    pick_homework_files_native, probe_routes_snapshot, route_policy_notice,
-    save_buddy_reduced_motion_to_config, save_question_answer, save_route_settings_to_config,
-    save_study_buddy_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
+    load_profiles, load_study_buddy_from_config, load_ui_palette_from_config,
+    load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
+    probe_routes_snapshot, route_policy_notice, save_buddy_reduced_motion_to_config,
+    save_question_answer, save_route_settings_to_config, save_study_buddy_to_config,
+    save_ui_palette_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
     suggest_job_id, toggle_job_pin,
 };
 
 thread_local! {
     static UI_BUDDY_SPRITES: BuddySpriteCache = BuddySpriteCache::load_embedded();
+    static HEADLESS_SOFTWARE_WINDOW: Rc<slint::platform::software_renderer::MinimalSoftwareWindow> = {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+
+        struct SoftwarePlatform {
+            window: Rc<MinimalSoftwareWindow>,
+        }
+
+        impl slint::platform::Platform for SoftwarePlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        window.set_size(slint::PhysicalSize::new(1280, 800));
+        let _ = slint::platform::set_platform(Box::new(SoftwarePlatform {
+            window: window.clone(),
+        }));
+        window
+    };
+}
+
+/// Returns the thread-local headless Slint software window, registering the
+/// software platform on first use so repeated headless renders on the same
+/// thread always draw into the active window adapter.
+#[must_use]
+pub fn headless_software_window() -> Rc<slint::platform::software_renderer::MinimalSoftwareWindow> {
+    HEADLESS_SOFTWARE_WINDOW.with(Rc::clone)
 }
 
 #[allow(missing_docs)]
@@ -95,6 +127,8 @@ pub struct GuiState {
     pub use_local_ocr: bool,
     /// Saved UI theme preference (`0`=System, `1`=Light, `2`=Dark).
     pub theme_mode: i32,
+    /// Saved optional reading palette preference (`0`=Studio, `1`=Paper & Ink).
+    pub palette_mode: i32,
     /// Study guide slice (`0`=2 min, `1`=15 min, `2`=Full).
     pub guide_slice: usize,
     /// Currently expanded inline disclosure IDs inside the Study Guide view.
@@ -138,6 +172,7 @@ impl GuiState {
         let courses = load_courses(&data_dir);
         let route_snapshot = probe_routes_snapshot(&data_dir);
         let (theme_mode, tone_idx) = load_ui_prefs_from_config(&data_dir);
+        let palette_mode = load_ui_palette_from_config(&data_dir);
         let study_buddy = load_study_buddy_from_config(&data_dir);
         let reduced_motion = load_buddy_reduced_motion_from_config(&data_dir);
         let buddy_controller = BuddyController::new(study_buddy, reduced_motion);
@@ -164,6 +199,7 @@ impl GuiState {
             tesseract_available,
             use_local_ocr: false,
             theme_mode,
+            palette_mode,
             guide_slice: 1,
             expanded_disclosures: HashSet::new(),
             quiz_index: 0,
@@ -271,6 +307,8 @@ impl GuiState {
     pub fn sync_to_window(&mut self, win: &MainWindow) {
         win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
         win.set_theme_mode(self.theme_mode);
+        win.set_palette_mode(self.palette_mode);
+        win.set_saved_palette_mode(self.palette_mode);
         let tone_idx = match self.tone {
             FunTone::Plain => 0,
             FunTone::Chill => 1,
@@ -978,6 +1016,83 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             let _ = save_ui_prefs_to_config(&guard.data_dir, Some(mode), None);
             if let Some(w) = weak.upgrade() {
                 w.set_theme_mode(mode);
+            }
+        });
+    }
+
+    wire_palette_callbacks(win, state);
+}
+
+fn wire_palette_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
+    {
+        let weak = win.as_weak();
+        win.on_preview_palette(move |palette| {
+            let normalized = i32::from(palette == 1);
+            if let Some(w) = weak.upgrade() {
+                w.set_palette_mode(normalized);
+                let label = if normalized == 1 {
+                    "Previewing Paper & Ink reading palette (unsaved)."
+                } else {
+                    "Previewing Studio default palette (unsaved)."
+                };
+                w.set_status_message(SharedString::from(label));
+            }
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        let st = Arc::clone(state);
+        win.on_save_palette(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let chosen = i32::from(w.get_palette_mode() == 1);
+            let mut guard = lock_state(&st);
+            guard.palette_mode = chosen;
+            let msg = match save_ui_palette_to_config(&guard.data_dir, chosen) {
+                Ok(()) => {
+                    w.set_saved_palette_mode(chosen);
+                    if chosen == 1 {
+                        "Saved Paper & Ink reading palette."
+                    } else {
+                        "Saved Studio default palette."
+                    }
+                    .to_owned()
+                }
+                Err(err) => format!("Failed to save palette preference: {err}"),
+            };
+            w.set_status_message(SharedString::from(msg));
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        let st = Arc::clone(state);
+        win.on_cancel_palette_preview(move || {
+            let saved = lock_state(&st).palette_mode;
+            if let Some(w) = weak.upgrade() {
+                w.set_palette_mode(saved);
+                w.set_saved_palette_mode(saved);
+                w.set_status_message(SharedString::from("Cancelled reading palette preview."));
+            }
+        });
+    }
+
+    {
+        let weak = win.as_weak();
+        let st = Arc::clone(state);
+        win.on_reset_palette(move || {
+            let mut guard = lock_state(&st);
+            guard.palette_mode = 0;
+            let msg = match save_ui_palette_to_config(&guard.data_dir, 0) {
+                Ok(()) => "Reset reading palette to Studio default.".to_owned(),
+                Err(err) => format!("Failed to reset palette preference: {err}"),
+            };
+            if let Some(w) = weak.upgrade() {
+                w.set_palette_mode(0);
+                w.set_saved_palette_mode(0);
+                w.set_status_message(SharedString::from(msg));
             }
         });
     }
@@ -3033,6 +3148,52 @@ pub fn render_scaled_gallery(
     render_screenshots_impl(data_dir, out_dir, true, percent)
 }
 
+/// Renders one scaled deliverable reading screenshot for a given `(theme_mode, palette_mode)`
+/// pair (`theme_mode`: `1`=Light, `2`=Dark; `palette_mode`: `0`=Studio, `1`=Paper & Ink).
+pub fn render_palette_reading_sample(
+    data_dir: &DataDir,
+    out_png: &Path,
+    percent: u16,
+    theme_mode: i32,
+    palette_mode: i32,
+) -> Result<(u32, u32), Box<dyn std::error::Error>> {
+    use slint::{PhysicalSize, Rgb8Pixel};
+
+    if !matches!(percent, 100 | 125 | 150 | 175 | 200) {
+        return Err("choose a scale of 100, 125, 150, 175 or 200 percent".into());
+    }
+
+    let window = headless_software_window();
+    let width = 1280 * u32::from(percent) / 100;
+    let height = 800 * u32::from(percent) / 100;
+
+    if let Some(parent) = out_png.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let win = MainWindow::new()?;
+    win.window()
+        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: f32::from(percent) / 100.0,
+        });
+    window.set_size(PhysicalSize::new(width, height));
+    let state = Arc::new(Mutex::new(GuiState::load(data_dir.clone())));
+    lock_state(&state).sync_to_window(&win);
+    wire_callbacks(&win, &state);
+    win.set_theme_mode(theme_mode);
+    win.set_palette_mode(palette_mode);
+    win.set_workspace_mode(0);
+    win.set_job_tab(0);
+    win.show()?;
+    slint::platform::update_timers_and_animations();
+    window.request_redraw();
+    let mut pixels = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, width as usize);
+    });
+    write_rgb_png(out_png, width, height, &pixels)?;
+    Ok((width, height))
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_screenshots_impl(
     data_dir: &DataDir,
@@ -3040,27 +3201,11 @@ fn render_screenshots_impl(
     include_buddy_showcase: bool,
     percent: u16,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{PhysicalSize, Rgb8Pixel};
 
-    struct SoftwarePlatform {
-        window: Rc<MinimalSoftwareWindow>,
-    }
-
-    impl slint::platform::Platform for SoftwarePlatform {
-        fn create_window_adapter(
-            &self,
-        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            Ok(self.window.clone())
-        }
-    }
-
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let window = headless_software_window();
     let width = 1280 * u32::from(percent) / 100;
     let height = 800 * u32::from(percent) / 100;
-    let _ = slint::platform::set_platform(Box::new(SoftwarePlatform {
-        window: window.clone(),
-    }));
 
     fs::create_dir_all(out_dir)?;
     let win = MainWindow::new()?;
@@ -3089,6 +3234,7 @@ fn render_screenshots_impl(
     };
 
     // 1. Dark Theme - Rendered Markdown Document
+    win.set_palette_mode(0);
     win.set_theme_mode(2);
     win.set_workspace_mode(0);
     win.set_job_tab(0);

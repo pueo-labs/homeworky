@@ -923,6 +923,32 @@ pub fn save_ui_prefs_to_config(
     config.save(data_dir).map_err(|e| e.to_string())
 }
 
+/// Loads the optional saved reading palette from `<data-dir>/config.json`.
+/// Palette choice: `0`=Studio (default), `1`=Paper & Ink (Warm Paper / Late-Night Ink).
+#[must_use]
+pub fn load_ui_palette_from_config(data_dir: &DataDir) -> i32 {
+    let config = Config::load_or_default(data_dir).unwrap_or_default();
+    match config.ui_palette.as_deref() {
+        Some("paper-ink") => 1,
+        _ => 0,
+    }
+}
+
+/// Persists the chosen reading palette (`0`=Studio, `1`=Paper & Ink) into `config.json`.
+///
+/// # Errors
+///
+/// Returns a descriptive error string if saving `config.json` fails.
+pub fn save_ui_palette_to_config(data_dir: &DataDir, palette_mode: i32) -> Result<(), String> {
+    let mut config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+    config.ui_palette = Some(if palette_mode == 1 {
+        "paper-ink".into()
+    } else {
+        "studio".into()
+    });
+    config.save(data_dir).map_err(|e| e.to_string())
+}
+
 /// Loads the optional saved [`homeworky::fun::StudyBuddy`] from `<data-dir>/config.json` (default `Off`).
 #[must_use]
 pub fn load_study_buddy_from_config(data_dir: &DataDir) -> homeworky::fun::StudyBuddy {
