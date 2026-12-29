@@ -7,10 +7,24 @@ license.workspace = true
 description = "Isolated HTTPS/TLS metered route adapters (OpenRouter, OpenAI, Anthropic, Gemini, xAI) with strict opt-in, spend-cap, and secret-scrubbing guards."
 publish = false
 
+[features]
+default = ["hybrid-pq"]
+# Enables pure-Rust FIPS 203 ML-KEM-768 via `libcrux-ml-kem` to compose
+# RFC 10024 `X25519MLKEM768` hybrid TLS 1.3 key exchange with `ring` classical
+# primitives and `rustls-webpki` certificate validation (no CMake/NASM needed).
+hybrid-pq = ["dep:libcrux-ml-kem"]
+
 [dependencies]
 homeworky = { path = "../.." }
+libcrux-ml-kem = { version = "0.0.13", default-features = false, features = ["mlkem768"], optional = true }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.16.0"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+webpki-roots = "1.0.12"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,22 +1,27 @@
 //! Isolated HTTPS/TLS metered route adapters for `homeworky` (`openrouter`, `openai-api`,
-//! `anthropic-api`, `gemini-api`, `xai-api`) built on `ureq` + `rustls` (`ring`).
+//! `anthropic-api`, `gemini-api`, `xai-api`) built on `ureq` + `rustls`.
 //!
-//! Enforces every repository privacy, spend, and policy invariant:
+//! Enforces every repository privacy, spend, transport, and policy invariant:
 //! - Hosted and metered routes stay disabled until explicitly present in `config.enabled_routes`.
 //! - No metered call runs without explicit user-set `paid_cap_per_run_cents` and
 //!   `paid_cap_per_week_cents` caps AND known positive pricing (`ModelPricing`).
 //! - API keys are read strictly from the provider's environment variable at call time, never
-//!   stored on disk, never forwarded across HTTP redirects (`max_redirects(0)`), and scrubbed
-//!   from all error strings.
+//!   stored on disk, never forwarded across HTTP redirects (`max_redirects(0)` plus explicit
+//!   `3xx` refusal), and scrubbed from all error strings.
 //! - Remote hosts must use HTTPS (`https://`); plaintext `http://` is rejected for non-loopback
-//!   endpoints.
+//!   endpoints and rejected unconditionally under [`TlsKeyExchangePolicy::StrictHybrid`].
+//! - Explicitly selected routes support preferred hybrid and fail-closed strict TLS 1.3 hybrid
+//!   key exchange following RFC 10024 (`X25519MLKEM768`, `0x11EC`), keeping hybrid
+//!   confidentiality distinct from classical X.509 certificate authentication.
 //! - Vendor policy refusals return [`RouteError::Refusal`] as a terminal end state (no silent
 //!   reroute or paid fallback).
 
+pub mod tls;
+
 use std::env;
 use std::io::Read;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use homeworky::json::{self, JsonNumber, JsonValue};
@@ -30,6 +35,13 @@ use homeworky::routes::{
 };
 use homeworky::schema::Requirements;
 use homeworky::study_guide::lint_quick_lessons;
+use rustls_pki_types::CertificateDer;
+
+pub use crate::tls::{
+    AuthenticationPosture, ConfidentialityPosture, ProviderEvaluation,
+    RFC10024_X25519MLKEM768_CODEPOINT, TlsCapabilityInventory, TlsCryptoBackend,
+    TlsKeyExchangePolicy, TlsNegotiationRecord, tls_capability_inventory,
+};
 
 /// Maximum response body accepted from a metered HTTPS route (4 MiB).
 const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
@@ -399,6 +411,10 @@ pub struct MeteredRouteAdapter {
     prior_week_spent_cents: u64,
     run_spent_cents: AtomicU64,
     last_call_cost_cents: AtomicU64,
+    tls_policy: TlsKeyExchangePolicy,
+    tls_backend: TlsCryptoBackend,
+    custom_root_certs: Option<Vec<CertificateDer<'static>>>,
+    last_tls_negotiation: Arc<Mutex<Option<TlsNegotiationRecord>>>,
 }
 
 impl MeteredRouteAdapter {
@@ -448,6 +464,11 @@ impl MeteredRouteAdapter {
             .trim()
             .to_owned();
         let host = validate_metered_endpoint(&endpoint)?;
+        let tls_policy = if config.strict_hybrid_tls_routes.iter().any(|r| r == id) {
+            TlsKeyExchangePolicy::StrictHybrid
+        } else {
+            TlsKeyExchangePolicy::PreferredHybrid
+        };
         Ok(Self {
             provider,
             endpoint,
@@ -460,7 +481,76 @@ impl MeteredRouteAdapter {
             prior_week_spent_cents,
             run_spent_cents: AtomicU64::new(0),
             last_call_cost_cents: AtomicU64::new(0),
+            tls_policy,
+            tls_backend: TlsCryptoBackend::default_for_build(),
+            custom_root_certs: None,
+            last_tls_negotiation: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Overrides the TLS key-exchange policy for this adapter.
+    #[must_use]
+    pub const fn with_tls_policy(mut self, policy: TlsKeyExchangePolicy) -> Self {
+        self.tls_policy = policy;
+        self
+    }
+
+    /// Overrides the TLS cryptographic backend for this adapter (for example to
+    /// qualify fail-closed refusal against a classical-only backend).
+    #[must_use]
+    pub const fn with_tls_backend(mut self, backend: TlsCryptoBackend) -> Self {
+        self.tls_backend = backend;
+        self
+    }
+
+    /// Replaces the default `WebPKI` root store with explicit DER-encoded root
+    /// certificates (intended for offline loopback TLS qualification tests).
+    /// Certificate and hostname validation remains strictly enforced.
+    #[must_use]
+    pub fn with_custom_root_certs(mut self, certs: Vec<CertificateDer<'static>>) -> Self {
+        self.custom_root_certs = Some(certs);
+        self
+    }
+
+    /// Returns the configured TLS key-exchange policy.
+    #[must_use]
+    pub const fn tls_policy(&self) -> TlsKeyExchangePolicy {
+        self.tls_policy
+    }
+
+    /// Returns the configured TLS cryptographic backend.
+    #[must_use]
+    pub const fn tls_backend(&self) -> TlsCryptoBackend {
+        self.tls_backend
+    }
+
+    /// Returns the actual TLS negotiation record captured on the most recent
+    /// completed handshake, or `None` if no call completed a handshake.
+    #[must_use]
+    pub fn last_tls_negotiation(&self) -> Option<TlsNegotiationRecord> {
+        self.last_tls_negotiation
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Validates that the adapter's endpoint and cryptographic backend satisfy
+    /// its configured [`TlsKeyExchangePolicy`] without making any network call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal string when [`TlsKeyExchangePolicy::StrictHybrid`] is
+    /// configured on a plaintext endpoint or an unqualified backend.
+    pub fn validate_tls_readiness(&self) -> Result<(), String> {
+        if self.tls_policy == TlsKeyExchangePolicy::StrictHybrid
+            && !self.endpoint.starts_with("https://")
+        {
+            return Err(format!(
+                "strict hybrid TLS 1.3 refused for route '{}': endpoint must use https:// (plaintext http:// cannot negotiate RFC 10024 X25519MLKEM768)",
+                self.provider.route_id()
+            ));
+        }
+        tls::validate_policy_and_backend(self.tls_policy, self.tls_backend)
     }
 
     /// Seeds `run_spent_cents` with earlier metered spend already recorded for the same job
@@ -543,22 +633,17 @@ impl MeteredRouteAdapter {
         Ok(est_cents)
     }
 
-    fn build_agent(&self) -> ureq::Agent {
-        // Use rustls `ring` provider so Windows/macOS/Linux builds never require CMake/NASM.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::WebPki)
-            .unversioned_rustls_crypto_provider(provider)
-            .build();
-        ureq::Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(self.timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .into()
+    fn build_agent(&self) -> Result<ureq::Agent, RouteError> {
+        self.validate_tls_readiness()
+            .map_err(RouteError::Protocol)?;
+        tls::build_observing_agent(
+            self.tls_policy,
+            self.tls_backend,
+            self.custom_root_certs.as_deref(),
+            self.timeout,
+            Arc::clone(&self.last_tls_negotiation),
+        )
+        .map_err(RouteError::Protocol)
     }
 
     fn build_payload(&self, req: &ModelRequest) -> String {
@@ -634,7 +719,13 @@ impl MeteredRouteAdapter {
         req: &ModelRequest,
         secret: &str,
     ) -> Result<ModelReply, RouteError> {
-        let safe_body = scrub_secret(body, secret);
+        let safe_body = scrub_request_and_secret(body, secret, req);
+        if (300..400).contains(&status) {
+            return Err(RouteError::Protocol(format!(
+                "{} HTTP {status} redirect refused (redirects are disabled; credentials are never forwarded)",
+                self.provider.route_id()
+            )));
+        }
         if status == 429 {
             return Err(RouteError::QuotaExhausted {
                 route: self.provider.route_id().into(),
@@ -786,6 +877,9 @@ impl MeteredRouteAdapter {
     where
         F: Fn(&str) -> Option<String>,
     {
+        if let Ok(mut guard) = self.last_tls_negotiation.lock() {
+            *guard = None;
+        }
         if !is_safe_model_id(&req.model) {
             return Err(RouteError::Protocol(format!(
                 "invalid model identifier '{}'",
@@ -793,6 +887,8 @@ impl MeteredRouteAdapter {
             )));
         }
         let est_cents = self.check_spend_caps(req)?;
+        self.validate_tls_readiness()
+            .map_err(RouteError::Protocol)?;
 
         let env_var = self.provider.env_var();
         let secret = env_lookup(env_var)
@@ -805,7 +901,16 @@ impl MeteredRouteAdapter {
                 ))
             })?;
 
-        let agent = self.build_agent();
+        let agent = self.build_agent()?;
+        if !self.endpoint.starts_with("https://")
+            && let Ok(mut guard) = self.last_tls_negotiation.lock()
+        {
+            *guard = Some(TlsNegotiationRecord::plaintext_loopback(
+                &self.host,
+                self.tls_policy,
+                self.tls_backend,
+            ));
+        }
         let payload = self.build_payload(req);
 
         let mut request = agent
@@ -828,9 +933,9 @@ impl MeteredRouteAdapter {
             }
         };
 
-        let response = request
-            .send(payload.as_str())
-            .map_err(|err| RouteError::Protocol(scrub_secret(&err.to_string(), &secret)))?;
+        let response = request.send(payload.as_str()).map_err(|err| {
+            RouteError::Protocol(scrub_request_and_secret(&err.to_string(), &secret, req))
+        })?;
 
         let status = response.status().as_u16();
         let mut raw = Vec::new();
@@ -839,7 +944,9 @@ impl MeteredRouteAdapter {
             .into_reader()
             .take(MAX_RESPONSE_BYTES.saturating_add(1))
             .read_to_end(&mut raw)
-            .map_err(|err| RouteError::Protocol(scrub_secret(&err.to_string(), &secret)))?;
+            .map_err(|err| {
+                RouteError::Protocol(scrub_request_and_secret(&err.to_string(), &secret, req))
+            })?;
         if raw.len() as u64 > MAX_RESPONSE_BYTES {
             return Err(RouteError::Protocol(format!(
                 "{} response exceeded {MAX_RESPONSE_BYTES} byte limit",
@@ -1026,6 +1133,17 @@ pub fn enrich_study_guide_if_valid(
     } else {
         baseline_guide.to_owned()
     }
+}
+
+fn scrub_request_and_secret(text: &str, secret: &str, req: &ModelRequest) -> String {
+    let mut out = scrub_secret(text, secret);
+    for prompt_part in [&req.system, &req.user] {
+        let trimmed = prompt_part.trim();
+        if trimmed.len() >= 12 {
+            out = out.replace(trimmed, "[REDACTED_PROMPT]");
+        }
+    }
+    out
 }
 
 fn looks_like_policy_refusal(text: &str) -> bool {

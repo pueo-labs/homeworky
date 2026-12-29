@@ -45,6 +45,12 @@ pub struct Config {
     pub local_endpoint: Option<String>,
     /// Explicitly opted-in non-local route identifiers (never stores keys or tokens).
     pub enabled_routes: Vec<String>,
+    /// Explicitly selected opted-in metered routes requiring fail-closed strict
+    /// TLS 1.3 hybrid post-quantum key exchange (RFC 10024 `X25519MLKEM768`).
+    ///
+    /// Keeping this list separate from `enabled_routes` ensures requesting strict
+    /// TLS never enables a disabled route or grants external/metered permission.
+    pub strict_hybrid_tls_routes: Vec<String>,
     /// User-set spend cap per run for metered routes, in US cents.
     pub paid_cap_per_run_cents: Option<u64>,
     /// User-set spend cap per week for metered routes, in US cents.
@@ -69,6 +75,7 @@ impl Default for Config {
             output_dir: None,
             local_endpoint: None,
             enabled_routes: Vec::new(),
+            strict_hybrid_tls_routes: Vec::new(),
             paid_cap_per_run_cents: None,
             paid_cap_per_week_cents: None,
             ui_theme: None,
@@ -123,6 +130,15 @@ impl Config {
             (
                 "enabled_routes".into(),
                 JsonValue::Array(self.enabled_routes.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "strict_hybrid_tls_routes".into(),
+                JsonValue::Array(
+                    self.strict_hybrid_tls_routes
+                        .iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
             ),
             ("paid_cap_per_run_cents".into(), run_cap),
             ("paid_cap_per_week_cents".into(), week_cap),
@@ -185,6 +201,14 @@ impl Config {
                 }
             }
         }
+        let mut strict_hybrid_tls_routes = Vec::new();
+        if let Some(arr) = val.get_array("strict_hybrid_tls_routes") {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    strict_hybrid_tls_routes.push(s.to_owned());
+                }
+            }
+        }
         let paid_cap_per_run_cents = match val.get("paid_cap_per_run_cents") {
             None | Some(JsonValue::Null) => None,
             Some(_) => Some(val.get_u64("paid_cap_per_run_cents").ok_or(
@@ -232,6 +256,7 @@ impl Config {
             output_dir,
             local_endpoint,
             enabled_routes,
+            strict_hybrid_tls_routes,
             paid_cap_per_run_cents,
             paid_cap_per_week_cents,
             ui_theme,
@@ -1124,6 +1149,7 @@ mod tests {
         assert_eq!(decoded, cfg);
 
         let custom = Config {
+            strict_hybrid_tls_routes: vec!["openai-api".into()],
             ui_theme: Some("amber".into()),
             fun_tone: Some("hype".into()),
             embedding_model: Some("nomic-embed-text".into()),
@@ -1131,13 +1157,15 @@ mod tests {
         };
         let encoded = custom.to_json().to_pretty_string();
         let back = Config::from_json_str(&encoded).expect("decode custom");
+        assert_eq!(back.strict_hybrid_tls_routes, vec!["openai-api"]);
         assert_eq!(back.ui_theme.as_deref(), Some("amber"));
         assert_eq!(back.fun_tone.as_deref(), Some("hype"));
         assert_eq!(back.embedding_model.as_deref(), Some("nomic-embed-text"));
 
-        // Older config.json files without ui_theme/fun_tone/embedding_model decode cleanly.
+        // Older config.json files without newer optional fields decode cleanly.
         let legacy = r#"{"schema_version":1,"retention_days":180,"enabled_routes":[]}"#;
         let dec_legacy = Config::from_json_str(legacy).expect("decode legacy");
+        assert_eq!(dec_legacy.strict_hybrid_tls_routes, Vec::<String>::new());
         assert_eq!(dec_legacy.ui_theme, None);
         assert_eq!(dec_legacy.fun_tone, None);
         assert_eq!(dec_legacy.embedding_model, None);
