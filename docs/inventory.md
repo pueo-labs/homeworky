@@ -44,7 +44,10 @@ Use the same language in both files. Column order and row order can differ. Head
 - Use a regular file up to 4 MiB, outer pipes and at least three dashes per separator cell. No escaped pipes or extra text. Each file supports 1 to 1,000 unique item keys. Use letters, digits, spaces, underscores or hyphens, at most 100 bytes. Keys must match exactly. Keys differing only by lowercasing in one file are ambiguous.
 - Use one identical alphabetic unit throughout, at most 16 bytes. No unit conversion. Values are plain nonnegative decimals with up to 12 whole digits and six fractional digits. Do not use thousands separators. The source must have at least as much as was used. Comparisons are exact with no rounding tolerance.
 - An optional draft row named `Total` must leave both inputs blank and repeat the unit. The check sums all expected source remainders. It never sums a possibly stale draft result to establish the expected total.
-- Append `--json` for the file paths, operation, expected value, displayed result and input cells. Lines and columns start at 1. Precision records the displayed decimal places. `inputs_match` and `remainder_matches` distinguish a copied input from an arithmetic discrepancy. `matches` applies only to the selected relationship.
+- Append `--json` for the file paths, operation, expected value, displayed result and input cells. Lines and columns start at 1. Precision records the displayed decimal places. `inputs_match` and `remainder_matches` distinguish a copied input from an arithmetic discrepancy. `matches` applies only to the selected relationship. `Total` rows also expose `precedents` listing each contributing source item row.
+- To check an inventory table embedded inside a full Markdown report or deliverable with headings, prose, code fences or earlier tables, pass explicit 1-based table selectors `--source-table N` and `--draft-table N` (fenced code blocks are ignored, and reported `#L` line numbers match the original file). Without a selector, files with surrounding prose or multiple tables still abstain.
+- Pass `--before old-source.md` (with optional `--before-table N`) to run a single-input perturbation check across `(before, source, draft)`. It reports `changed_inputs`, `dependent_keys`, `unaffected_keys`, and per-row `finding` labels (`updated_match`, `invariant_match`, `stale_copied_from_before`, `unexpected_collateral_change`, `arithmetic_mismatch`, `unrelated_input_drift`).
+- Pass `--cell KEY` (an item key or `Total`) to inspect one selected cell and its input precedents alone. Unknown keys fail closed with exit 2.
 - Exit 0 means every selected relationship matched. Exit 1 means at least one needs review. Exit 2 means no check could be completed. A missing cell, duplicate key, unsupported formula or mixed unit invalidates the whole comparison.
 
 ## Paired trial on 27 December 2026
@@ -62,6 +65,19 @@ An integer answer key in hundredths scores each item and total separately. The c
 
 The existing inline arithmetic check found no equations in the tables. The simpler control recomputes from the draft inputs alone, including its total. It misses both stale results whenever the old row and old total agree. All 720 supported results received a linked decision. Each layout had 72 errors, 24 draft-only misses and zero linked misses. [Separate rejection tests](../src/inventory/tests.rs) cover ambiguous and unsupported inputs.
 
-Run `cargo test --locked -p homeworky --lib inventory` to reproduce. No human review time, full handoff comparison or real assignment error rate was measured. Keep [#55](https://github.com/pueo-labs/homeworky/issues/55) open for those comparisons and unseen layouts. A useful next trial would randomly assign readers the full handoff or the linked output and time how long they take to locate the changed source cell. No speedup or general error reduction follows from this synthetic count.
+## Unseen Markdown layouts and handoff comparison
+
+A second held-out suite ([`tests/wave108_inventory_sensitivity_and_handoff.rs`](../tests/wave108_inventory_sensitivity_and_handoff.rs)) evaluates 120 additional paired families across two unseen Markdown document layouts (20 per language and layout): a prose report with a preceding decoy apparatus table (`--source-table 2 --draft-table 2`, 3 items with two tied opening values) and a multi-section report with a fenced code block containing a decoy pipe table (`--source-table 1 --draft-table 1`, 4 items with two tied opening values and varying trailing zeros). It compares today's actual handoff checks (`verify_inline_arithmetic_in_text`, `extract_claims_to_verify`, `verify_draft_citation_support`, `build_claim_check_sheet`, and `parse_markdown_table`/`analyze_table`), the simpler independent draft-only row check (`check_draft_only_rows`), and the linked and perturbation checks (`compare_tables`, `compare_perturbation`) on identical drafts:
+
+| Language | Supported results | Planted errors | Current handoff misses | Draft-only misses | Linked / perturbation misses | False alerts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | 180 | 52 | 52 | 22 | 0 | 0 of 128 |
+| French | 180 | 52 | 52 | 22 | 0 | 0 of 128 |
+| Spanish | 180 | 52 | 52 | 22 | 0 | 0 of 128 |
+| Total | 540 | 156 | 156 | 66 | 0 | 0 of 384 |
+
+Across the 156 planted errors, the perturbation trace classified 84 `stale_copied_from_before`, 36 `unexpected_collateral_change`, and 36 `arithmetic_mismatch` findings with 100% coverage on supported rows and 0% false alerts on correct rows, while abstaining on ambiguous, multi-table-without-selector, formula-containing, and cross-unit inputs.
+
+Run `cargo test --locked -p homeworky --lib inventory` and `cargo test --locked -p homeworky --test wave108_inventory_sensitivity_and_handoff` to reproduce. No human review time or real-assignment error rate was measured here. Keep [#55](https://github.com/pueo-labs/homeworky/issues/55) open for human reader timing comparisons before broadening supported table patterns. A useful next trial would randomly assign readers the full handoff or the linked output and time how long they take to locate the changed source cell. No human speedup or general error reduction follows from these synthetic counts.
 
 The [ContraTable preprint](https://arxiv.org/abs/2606.23667) motivated changing a value while holding structure constant. [Excel formula auditing](https://support.microsoft.com/en-us/excel/display-the-relationships-between-formulas-and-cells) inspired the input references. Neither validates this implementation.

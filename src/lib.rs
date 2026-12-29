@@ -24,7 +24,7 @@ pub mod harness;
 pub mod helpers;
 pub mod http;
 pub mod intake;
-mod inventory;
+pub mod inventory;
 pub mod json;
 pub mod passages;
 pub mod paths;
