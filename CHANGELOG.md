@@ -4,6 +4,8 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+- Bump the pinned Rust toolchain from 1.100.1 to 1.101.0. Leave workspace `rust-version` (MSRV) at 1.100.1.
+
 ## [0.19.0] - 2026-12-29
 
 - Add opt-in local Learning Studio (`homeworky::studio` and `homeworky studio`), bounded time-budget adaptive planning, steering provenance, authorship/mastery honesty checks, deterministic visual lab data model, and private per-profile storage isolated from conventional homework mode (#51, #69).

@@ -1469,16 +1469,13 @@ impl ProfileStore {
         let mut profile = self.load(id)?;
         let current = profile.level.clone();
         let proposed = current.propose_next();
-        let applied = if confirmed {
-            if let Some(next) = &proposed {
+        let applied = match (confirmed, &proposed) {
+            (true, Some(next)) => {
                 profile.level = next.clone();
                 self.save(&profile)?;
                 true
-            } else {
-                false
             }
-        } else {
-            false
+            _ => false,
         };
         Ok(AdvanceProposal {
             profile_id: profile.id,
