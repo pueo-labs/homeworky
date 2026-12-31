@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::json::JsonValue;
 use crate::paths::DataDir;
+use crate::studio::harness::{StudioSessionEntry, read_studio_session, render_studio_session_tree};
 use crate::studio::visual_lab::{
     VisualLabModel, VisualLabSpec, evaluate_visual_lab, verify_visual_lab_samples,
 };
@@ -18,7 +19,7 @@ use crate::studio::{
 };
 
 /// Usage string for `homeworky studio --help`.
-pub const STUDIO_USAGE: &str = "usage: homeworky studio init <profile-id> [--aspiration <text>] [--interest <text>...] [--experience <text>] [--session-mins <n>] [--weekly-mins <n>] [--medium <hands-on|worked-example|reading|discussion|mixed>] [--consent-portfolio] [--json] | show <profile-id> [--json] | plan <profile-id> [--source <path>...] [--surprise] [--write] [--json] | steer <profile-id> (--pause | --resume | --skip <M<n>> | --surprise | --worked-example | --near-transfer | --critique | --aspiration <text> | --interest <text>...) [--json] | record <profile-id> --milestone <M<n>> --author <model-example|learner-attempt|learner-transfer> --summary <text> [--unaided] [--verified] [--verifier-note <text>] [--claim-mastery] [--save-portfolio] [--json] | lab (--linear --slope <m> --intercept <b> | --exponential --initial <a> --rate <r>) [--steps <n>] [--reduced-motion] [--json] | export <profile-id> [--json] | delete <profile-id> --confirm [--json]";
+pub const STUDIO_USAGE: &str = "usage: homeworky studio init <profile-id> [--aspiration <text>] [--interest <text>...] [--experience <text>] [--session-mins <n>] [--weekly-mins <n>] [--medium <hands-on|worked-example|reading|discussion|mixed>] [--consent-portfolio] [--json] | show <profile-id> [--json] | plan <profile-id> [--source <path>...] [--surprise] [--write] [--json] | steer <profile-id> (--pause | --resume | --skip <M<n>> | --surprise | --worked-example | --near-transfer | --critique | --aspiration <text> | --interest <text>...) [--json] | record <profile-id> --milestone <M<n>> --author <model-example|learner-attempt|learner-transfer> --summary <text> [--unaided] [--verified] [--verifier-note <text>] [--claim-mastery] [--save-portfolio] [--json] | lab (--linear --slope <m> --intercept <b> | --exponential --initial <a> --rate <r>) [--steps <n>] [--reduced-motion] [--json] | revoke <profile-id> --source <L<n>> [--reason <text>] [--json] | session <profile-id> [--json] | export <profile-id> [--json] | delete <profile-id> --confirm [--json]";
 
 /// Executes `homeworky studio ...` subcommands.
 pub fn run_studio_cmd<W: Write, E: Write>(
@@ -35,6 +36,8 @@ pub fn run_studio_cmd<W: Write, E: Write>(
         Some("steer") => run_steer(&store, &args[1..], stdout, stderr),
         Some("record") => run_record(&store, &args[1..], stdout, stderr),
         Some("lab") => run_lab(&args[1..], stdout, stderr),
+        Some("revoke") => run_revoke(&store, &args[1..], stdout, stderr),
+        Some("session") => run_session(&store, &args[1..], stdout, stderr),
         Some("export") => run_export(&store, &args[1..], stdout, stderr),
         Some("delete") => run_delete(&store, &args[1..], stdout, stderr),
         _ => {
@@ -782,6 +785,120 @@ fn run_delete<W: Write, E: Write>(
                 let _ = write!(stdout, "{}", payload.to_pretty_string());
             } else {
                 let _ = writeln!(stdout, "Deleted Learning Studio state for '{profile_id}'.");
+            }
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_revoke<W: Write, E: Write>(
+    store: &StudioStore,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(profile_id) = args.first().filter(|a| !a.starts_with('-')) else {
+        let _ = writeln!(stderr, "error: missing <profile-id>");
+        return 2;
+    };
+    let mut source_id: Option<String> = None;
+    let mut reason = String::from("revoked via CLI");
+    let mut as_json = false;
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--source" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --source");
+                    return 2;
+                };
+                source_id = Some(val.clone());
+                idx += 2;
+            }
+            "--reason" => {
+                let Some(val) = args.get(idx + 1) else {
+                    let _ = writeln!(stderr, "error: missing value for --reason");
+                    return 2;
+                };
+                reason.clone_from(val);
+                idx += 2;
+            }
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            other => {
+                let _ = writeln!(stderr, "error: unrecognized flag '{other}'");
+                return 2;
+            }
+        }
+    }
+    let Some(sid) = source_id else {
+        let _ = writeln!(stderr, "error: --source <L<n>> is required");
+        return 2;
+    };
+    match store.revoke_source(profile_id, &sid, &reason) {
+        Ok(revoked) => {
+            if as_json {
+                let payload = JsonValue::Object(vec![
+                    ("profile_id".into(), JsonValue::string(profile_id)),
+                    ("revoked_source_id".into(), JsonValue::string(&sid)),
+                    (
+                        "revoked_sources".into(),
+                        JsonValue::Array(revoked.iter().map(JsonValue::string).collect()),
+                    ),
+                ]);
+                let _ = write!(stdout, "{}", payload.to_pretty_string());
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "Revoked source '{}' for Learning Studio '{}' (total revoked: {}).",
+                    sid,
+                    profile_id,
+                    revoked.len()
+                );
+            }
+            0
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
+}
+
+fn run_session<W: Write, E: Write>(
+    store: &StudioStore,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let Some(profile_id) = args.first().filter(|a| !a.starts_with('-')) else {
+        let _ = writeln!(stderr, "error: missing <profile-id>");
+        return 2;
+    };
+    let as_json = args[1..].iter().any(|a| a == "--json");
+    if let Err(err) = store.load_profile(profile_id) {
+        let _ = writeln!(stderr, "error: {err}");
+        return 1;
+    }
+    match read_studio_session(store, profile_id) {
+        Ok(entries) => {
+            if as_json {
+                let payload = JsonValue::Object(vec![
+                    ("profile_id".into(), JsonValue::string(profile_id)),
+                    (
+                        "entries".into(),
+                        JsonValue::Array(entries.iter().map(StudioSessionEntry::to_json).collect()),
+                    ),
+                ]);
+                let _ = write!(stdout, "{}", payload.to_pretty_string());
+            } else {
+                let _ = write!(stdout, "{}", render_studio_session_tree(&entries));
             }
             0
         }
