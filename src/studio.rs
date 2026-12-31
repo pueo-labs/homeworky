@@ -12,6 +12,8 @@
 //!   or assisted attempt can never earn `MasteryState::DemonstratedUnaided`.
 
 pub mod cli;
+pub mod compare;
+pub mod harness;
 pub mod visual_lab;
 
 use std::collections::HashSet;
@@ -88,6 +90,10 @@ pub enum StudioError {
     DeleteConfirmationRequired,
     /// Symlink or unsafe filesystem target rejected.
     UnsafePath(String),
+    /// Paid or non-local route attempted when profile enforces `$0` local-only or cost ceiling.
+    CostCeilingExceeded(String),
+    /// Referenced local evidence source was revoked or altered since attachment.
+    EvidenceRevoked(String),
 }
 
 impl fmt::Display for StudioError {
@@ -119,6 +125,12 @@ impl fmt::Display for StudioError {
                 )
             }
             Self::UnsafePath(msg) => write!(f, "unsafe learning studio path: {msg}"),
+            Self::CostCeilingExceeded(msg) => {
+                write!(f, "learning studio cost ceiling exceeded: {msg}")
+            }
+            Self::EvidenceRevoked(msg) => {
+                write!(f, "learning studio evidence revoked: {msg}")
+            }
         }
     }
 }
@@ -1775,7 +1787,7 @@ impl StudioStore {
         &self.root
     }
 
-    fn profile_dir(&self, profile_id: &str) -> Result<PathBuf, StudioError> {
+    pub(crate) fn profile_dir(&self, profile_id: &str) -> Result<PathBuf, StudioError> {
         validate_id(profile_id)?;
         let dir = self.root.join(profile_id);
         reject_symlink_if_exists(&self.root)?;
@@ -1872,6 +1884,85 @@ impl StudioStore {
         Ok(plan)
     }
 
+    /// Records a revoked local source identifier for `profile_id` so subsequent harness turns
+    /// and evidence checks refuse to read or cite that source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudioError`] on invalid identifiers, missing profile, symlink, or I/O failures.
+    pub fn revoke_source(
+        &self,
+        profile_id: &str,
+        source_id: &str,
+        reason: &str,
+    ) -> Result<Vec<String>, StudioError> {
+        let _ = self.load_profile(profile_id)?;
+        validate_id(source_id)?;
+        validate_short_text("revocation reason", reason, true)?;
+        let mut revoked = self.load_revoked_sources(profile_id)?;
+        if !revoked.iter().any(|s| s == source_id) {
+            revoked.push(source_id.to_owned());
+            revoked.sort();
+        }
+        let dir = self.profile_dir(profile_id)?;
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("revoked-sources.json");
+        reject_symlink_if_exists(&path)?;
+        let payload = JsonValue::Object(vec![
+            (
+                "schema_version".into(),
+                JsonValue::u64(STUDIO_SCHEMA_VERSION),
+            ),
+            ("profile_id".into(), JsonValue::string(profile_id)),
+            (
+                "revoked_source_ids".into(),
+                JsonValue::Array(revoked.iter().map(JsonValue::string).collect()),
+            ),
+            ("last_reason".into(), JsonValue::string(reason.trim())),
+            (
+                "updated_epoch_secs".into(),
+                JsonValue::u64(now_epoch_secs()),
+            ),
+        ]);
+        write_private_atomic(&path, payload.to_pretty_string().as_bytes())?;
+        Ok(revoked)
+    }
+
+    /// Loads revoked source identifiers for `profile_id`, enforcing strict profile isolation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StudioError::ScopeMismatch`], symlink, JSON, or I/O errors.
+    pub fn load_revoked_sources(&self, profile_id: &str) -> Result<Vec<String>, StudioError> {
+        let dir = self.profile_dir(profile_id)?;
+        let path = dir.join("revoked-sources.json");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        reject_symlink_if_exists(&path)?;
+        let raw = read_bounded_text_file(&path, MAX_TEXT_FILE_BYTES)?;
+        let val = json::parse(&raw)?;
+        let stored_pid = req_str(&val, "profile_id")?;
+        if stored_pid != profile_id {
+            return Err(StudioError::ScopeMismatch {
+                expected: profile_id.to_owned(),
+                actual: stored_pid.to_owned(),
+            });
+        }
+        let arr = val
+            .get_array("revoked_source_ids")
+            .ok_or_else(|| StudioError::InvalidInput("missing revoked_source_ids".into()))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let sid = item.as_str().ok_or_else(|| {
+                StudioError::InvalidInput("revoked source id must be string".into())
+            })?;
+            validate_id(sid)?;
+            out.push(sid.to_owned());
+        }
+        Ok(out)
+    }
+
     /// Exports the learner-owned Learning Studio state for `profile_id` as a self-contained JSON
     /// bundle without touching other profiles or conventional homework jobs.
     ///
@@ -1885,6 +1976,8 @@ impl StudioStore {
             Err(StudioError::NotFound(_)) => None,
             Err(err) => return Err(err),
         };
+        let revoked_sources = self.load_revoked_sources(profile_id)?;
+        let session_entries = harness::read_studio_session(self, profile_id)?;
         Ok(JsonValue::Object(vec![
             (
                 "schema_version".into(),
@@ -1895,6 +1988,19 @@ impl StudioStore {
             (
                 "plan".into(),
                 plan.as_ref().map_or(JsonValue::Null, StudioPlan::to_json),
+            ),
+            (
+                "revoked_sources".into(),
+                JsonValue::Array(revoked_sources.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "session_entries".into(),
+                JsonValue::Array(
+                    session_entries
+                        .iter()
+                        .map(harness::StudioSessionEntry::to_json)
+                        .collect(),
+                ),
             ),
             ("not_a_credential".into(), JsonValue::Bool(true)),
             ("not_a_school_submission".into(), JsonValue::Bool(true)),
@@ -1924,7 +2030,7 @@ impl StudioStore {
     }
 }
 
-fn reject_symlink_if_exists(path: &Path) -> Result<(), StudioError> {
+pub(crate) fn reject_symlink_if_exists(path: &Path) -> Result<(), StudioError> {
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
