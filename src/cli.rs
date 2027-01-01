@@ -4241,6 +4241,7 @@ fn run_review_cmd<W: Write, E: Write>(
             parsed.think,
         )?;
         let draft = std::fs::read_to_string(layout.output_dir().join("deliverable.md"))
+            .or_else(|_| std::fs::read_to_string(layout.output_dir().join("filled-draft.md")))
             .or_else(|_| std::fs::read_to_string(layout.draft_dir().join("full-draft.md")))
             .map_err(|_| format!("job '{}' has no draft to review yet", parsed.job_id))?;
         crate::review::run_independent_review(

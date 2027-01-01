@@ -654,7 +654,10 @@ fn write_fill_deliverable(
     let _ = writeln!(filled);
     let _ = writeln!(filled, "# {} (Filled Draft)", reqs.title);
     let _ = writeln!(filled);
-    let clean_body = strip_leading_h1_title(&sanitized_fill);
+    let clean_body = fill_header_date_blank(
+        &strip_leading_h1_title(&sanitized_fill),
+        &crate::profile::sanitize_header_field(&profile.resolved_date),
+    );
     filled.push_str(&clean_body);
     let _ = writeln!(filled);
     let _ = writeln!(filled);
@@ -870,29 +873,64 @@ fn extract_task_answer_by_id(body: &str, task_id: &str) -> Option<String> {
     None
 }
 
+/// Returns the whole answer to numbered question `number`: everything up to the next question.
+///
+/// These snippets go into Word and OpenDocument forms, so they must not run into the next answer,
+/// stop early, or be shortened.
 fn extract_numbered_line_answer(body: &str, number: u64) -> Option<String> {
-    let prefixes = [
-        format!("{number}. "),
-        format!("{number}) "),
-        format!("**{number}."),
-        format!("**{number})"),
-    ];
+    let starts = |line: &str, n: u64| {
+        [
+            format!("{n}. "),
+            format!("{n}) "),
+            format!("**{n}."),
+            format!("**{n})"),
+        ]
+        .iter()
+        .any(|p| line.trim().starts_with(p.as_str()))
+    };
+    let indent = |line: &str| line.len() - line.trim_start().len();
     let lines: Vec<&str> = body.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if prefixes.iter().any(|p| trimmed.starts_with(p)) {
-            let chunk: Vec<String> = lines[idx..lines.len().min(idx + 4)]
-                .iter()
-                .map(|l| l.trim().to_owned())
-                .filter(|l| !l.is_empty() && !is_rule_only(l))
-                .collect();
-            let joined = compact_answer_lines(&chunk);
-            if !joined.is_empty() {
-                return Some(joined);
-            }
+        if !starts(line, number) {
+            continue;
+        }
+        let rest = &lines[idx + 1..];
+        let end = rest
+            .iter()
+            .position(|l| {
+                l.trim_start().starts_with('#')
+                    || (starts(l, number + 1) && indent(l) <= indent(line))
+            })
+            .unwrap_or(rest.len());
+        let joined = std::iter::once(line)
+            .chain(&rest[..end])
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !is_rule_only(l))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        if !joined.is_empty() {
+            return Some(joined);
         }
     }
     None
+}
+
+/// Fills the `Date: ____` blank on a worksheet's own `Name: ... Date: ...` line.
+fn fill_header_date_blank(body: &str, date: &str) -> String {
+    let mut out = String::with_capacity(body.len() + date.len());
+    for line in body.split_inclusive('\n') {
+        if line.trim_start().starts_with("Name:")
+            && let Some((head, tail)) = line.split_once("Date:")
+            && tail.trim().len() >= 3
+            && tail.trim().bytes().all(|b| b == b'_')
+        {
+            let _ = write!(out, "{head}Date: {date}");
+            out.push_str(&tail[tail.trim_end().len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 fn try_export_docx(markdown_path: &Path) -> Option<PathBuf> {
@@ -3313,4 +3351,40 @@ fn append_retune_log(
         .append(true)
         .open(layout.retune_path())?;
     writeln!(file, "{}", entry.to_compact_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_numbered_line_answer, fill_header_date_blank};
+
+    #[test]
+    fn numbered_answers_stop_at_the_next_question_and_keep_every_line() {
+        // From a live kindergarten run: answer 1 included answer 2, and answer 3 lost its last line.
+        let body = "Name: Alex  Date: ___________\n\n1. Count the apples: **7**\n   Add 3 more: **10**\n\n2. Words with /m/: **mouse, moon**\n\n3. Sort each item:\n   - Dog: **Living**\n   - Rock: **Non-Living**\n   - Tree: **Living**\n   - Plastic truck: **Non-Living**\n";
+        assert_eq!(
+            extract_numbered_line_answer(body, 1).unwrap(),
+            "1. Count the apples: **7** | Add 3 more: **10**"
+        );
+        assert_eq!(
+            extract_numbered_line_answer(body, 2).unwrap(),
+            "2. Words with /m/: **mouse, moon**"
+        );
+        assert!(
+            extract_numbered_line_answer(body, 3)
+                .unwrap()
+                .ends_with("Plastic truck: **Non-Living**")
+        );
+        // Indented steps belong to the answer they sit under.
+        let steps = "1. Solve:\n   1. Subtract 5.\n   2. Divide by 2.\n2. Graph it.\n";
+        assert_eq!(
+            extract_numbered_line_answer(steps, 1).unwrap(),
+            "1. Solve: | 1. Subtract 5. | 2. Divide by 2."
+        );
+        assert!(
+            fill_header_date_blank(body, "2027-01-01")
+                .starts_with("Name: Alex  Date: 2027-01-01\n\n1.")
+        );
+        let question = "Date: ____ is when the treaty was signed.";
+        assert_eq!(fill_header_date_blank(question, "2027-01-01"), question);
+    }
 }

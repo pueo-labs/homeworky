@@ -8,6 +8,7 @@ All notable changes to `homeworky` are documented in this file.
 
 - Fix agent mode, the fast path and outline perspectives working from a short excerpt instead of the assignment. Documents and tables embedded in an assignment now reach the model, and QA sees them too. This affected every agent run since 0.9.0.
 - Fix agent mode sometimes delivering a draft without its last section. The end-of-run rollback could restore a snapshot taken before the draft was finished.
+- Fix worksheet answers running into the next question or losing their last lines, which also affected filled Word and OpenDocument forms. Fill the date blank beside the name.
 - Add `homeworky review` and `run --mode agent --review`. A reviewer in a fresh context checks the draft against the assignment, its findings must quote the draft, and one repair is kept only when a second review finds less.
 - Extend Learning Studio with a local agent harness, source revocation, resume and comparison receipts (#51, #73).
 - Rewrite the roadmap as a forward wave plan and move finished waves to `docs/wave-history.md`.

@@ -362,6 +362,7 @@ fn repair_is_kept_only_when_a_second_review_finds_less() {
             ]),
             reviews: Mutex::new(vec![
                 review_json("reported as 8.0 g/cm^3", Some("Rounds to 9.0."), "not_met"),
+                second_review.clone(),
                 second_review,
             ]),
             ..Scripted::default()
@@ -388,7 +389,7 @@ fn repair_is_kept_only_when_a_second_review_finds_less() {
 fn unreadable_review_is_unavailable_and_never_a_pass() {
     let j = job("unavailable", pasted(LAB));
     let route = Scripted {
-        reviews: Mutex::new(vec!["I think it is great".into()]),
+        reviews: Mutex::new(vec!["I think it is great".into(), "{\"items\":[".into()]),
         ..Scripted::default()
     };
     let report = run_independent_review(
@@ -485,4 +486,30 @@ fn rollback_never_drops_a_finished_section() {
     );
     let draft = fs::read_to_string(&res.draft_path).unwrap();
     assert!(draft.contains("COUNTERARGUMENT"), "{draft}");
+}
+
+#[test]
+fn cut_off_reply_gets_one_retry_and_lists_are_bounded() {
+    // From a live run: the reviewer repeated itself until it hit the output limit.
+    let j = job("retry", pasted(LAB));
+    let route = Scripted {
+        reviews: Mutex::new(vec![
+            "{\"issues\":[{\"draft_quote\":\"Copper".into(),
+            review_json("Copper is 9.0 g/cm^3", None, "met"),
+        ]),
+        ..Scripted::default()
+    };
+    let report = run_independent_review(
+        &j.intake.layout,
+        &j.intake.requirements,
+        "Copper is 9.0 g/cm^3.",
+        &route,
+        "judge",
+    )
+    .unwrap();
+    assert!(report.unavailable.is_none());
+    let calls = route.seen_calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    let schema = calls[0].json_schema.as_ref().unwrap().to_pretty_string();
+    assert_eq!(schema.matches("maxItems").count(), 2);
 }
