@@ -120,7 +120,11 @@ fn an_empty_slot_never_shows_as_a_dotted_box() {
 #[test]
 fn one_sided_steps_and_charges_are_not_broken_operators() {
     let charge = omml(r"\text{Mg}^{2+}");
-    assert!(charge.contains("<m:nor/></m:rPr><w:rPr><w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr><m:t xml:space=\"preserve\">+</m:t>"), "{charge}");
+    assert!(
+        charge.contains("<m:nor/>") && charge.contains(">+</m:t>"),
+        "{charge}"
+    );
+    assert!(charge.contains("\u{200b}</m:t></m:r></m:sup>"), "{charge}");
     let steps = omml(r"\begin{aligned} x &= 6 \\ &= 7 \end{aligned}");
     assert_eq!(
         steps

@@ -116,7 +116,10 @@ fn push_row(out: &mut String, items: &[MathNode]) {
             MathNode::Symbol {
                 text,
                 class: SymbolClass::Binary,
-            } if i > 0 && i + 1 == items.len() => push_run(out, text, Face::Words),
+            } if i > 0 && i + 1 == items.len() => {
+                push_run(out, text, Face::Words);
+                push_run(out, &EMPTY_SLOT.to_string(), Face::Words);
+            }
             node => push_node(out, node),
         }
         i += 1;
