@@ -32,6 +32,8 @@ use crate::edits::{EditOp, EditSet, IndexedDocument, ParagraphEdit};
 use crate::helpers::count_words;
 use crate::intake::{AssignmentPacket, fit_lines_to_tokens, read_assignment_packet};
 use crate::json::{self, JsonValue};
+use crate::math::MathDocument;
+use crate::math::recompute::{recompute_document, recompute_markdown};
 use crate::passages::{
     bounded_unicode_excerpt, build_claim_check_sheet, format_passage_context_with_work_dir,
     retrieve_relevant_passages_hybrid, verify_draft_citation_support,
@@ -1387,6 +1389,16 @@ fn evaluate_draft_checks(
             hard_failures.push(format!("math mismatch: {mismatch}"));
             let _ = writeln!(out, "  - MATH MISMATCH: {mismatch}");
         }
+    }
+
+    let formulas = recompute_markdown(&draft);
+    if !formulas.not_checked.is_empty() {
+        let _ = writeln!(
+            out,
+            "Formulas not recomputed: {} ({}).",
+            formulas.not_checked.len(),
+            formulas.not_checked_summary()
+        );
     }
 
     // Auto-verify inline SI unit conversions (`500 g = 0.5 kg`) inside the draft!
@@ -3687,7 +3699,9 @@ pub fn verify_inline_si_conversions_in_text(text: &str) -> (usize, Vec<String>) 
     let mut mismatches = Vec::new();
     let mut fence_char: Option<char> = None;
 
-    for raw_line in text.lines() {
+    // Formulas are checked as a whole by `math::recompute`, not as loose tokens.
+    let doc = MathDocument::parse(text);
+    for raw_line in doc.text.lines() {
         let raw_trimmed = raw_line.trim();
         if let Some(ch) = fence_char {
             if (ch == '`' && raw_trimmed.starts_with("```"))
@@ -3762,7 +3776,9 @@ pub fn verify_inline_arithmetic_in_text(text: &str) -> (usize, Vec<String>) {
     let mut mismatches = Vec::new();
     let mut fence_char: Option<char> = None;
 
-    for raw_line in text.lines() {
+    // Formulas are checked as a whole by `math::recompute`, not as loose tokens.
+    let doc = MathDocument::parse(text);
+    for raw_line in doc.text.lines() {
         let raw_trimmed = raw_line.trim();
         if let Some(ch) = fence_char {
             if (ch == '`' && raw_trimmed.starts_with("```"))
@@ -3875,6 +3891,10 @@ pub fn verify_inline_arithmetic_in_text(text: &str) -> (usize, Vec<String>) {
             while start > 0 && is_compound_expr_token(tokens[start - 1]) {
                 start -= 1;
             }
+            // `x + 3 * 2 = 7`: the part after the variable is not the whole left side.
+            if start > 0 && matches!(tokens[start], "+" | "*" | "/") {
+                continue;
+            }
             if eq_idx - start < 3 {
                 continue;
             }
@@ -3889,16 +3909,36 @@ pub fn verify_inline_arithmetic_in_text(text: &str) -> (usize, Vec<String>) {
             let Some(resolved) = resolve_abs_bars_in_expr(&lhs_joined) else {
                 continue;
             };
-            let (Some(exact), Some(claimed)) =
-                (eval_exact_arithmetic(&resolved), ExactRat::parse(rhs))
-            else {
+            let (Some(exact), Some(claimed)) = (
+                eval_exact_arithmetic(&with_explicit_products(&resolved)),
+                ExactRat::parse(rhs),
+            ) else {
                 continue;
             };
             checked += 1;
             compare_exact_and_claimed(exact, claimed, rhs, &lhs_joined, &mut mismatches);
         }
     }
+    let formulas = recompute_document(&doc);
+    checked += formulas.checked;
+    mismatches.extend(formulas.mismatches);
     (checked, mismatches)
+}
+
+/// Writes `3(-16)` as `3*(-16)`. An expression with a division keeps its form, because
+/// `6/2(3)` can be read two ways, and is then not evaluated.
+fn with_explicit_products(expr: &str) -> String {
+    if expr.contains('/') {
+        return expr.to_owned();
+    }
+    let mut out = String::with_capacity(expr.len() + 4);
+    for c in expr.chars() {
+        if c == '(' && out.ends_with(|p: char| p.is_ascii_digit() || p == ')') {
+            out.push('*');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn compare_exact_and_claimed(

@@ -26,6 +26,7 @@ pub mod http;
 pub mod intake;
 pub mod inventory;
 pub mod json;
+pub mod math;
 pub mod passages;
 pub mod paths;
 pub mod planner;

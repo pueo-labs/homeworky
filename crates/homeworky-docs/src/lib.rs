@@ -4,6 +4,7 @@
 pub mod docx;
 pub mod ocr;
 pub mod odt;
+pub mod omml;
 pub mod pdf;
 pub mod security;
 pub mod sidecar;

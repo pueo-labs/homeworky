@@ -218,13 +218,14 @@ pub fn detect_local_tts() -> LocalTtsBackend {
 }
 
 /// Converts `study-guide.md` into ear-first [`SpeechSegment`]s:
-/// - Replaces inline math notation with its `read as:` spoken gloss.
+/// - Says formulas in words, and prefers a `read as:` spoken gloss when the guide has one.
 /// - For `<details><summary>Show answer</summary>...</details>` check answers, inserts a
 ///   spoken cue (`"Optional. Pause here if you want to try it."`) and a 3-second pause
 ///   before speaking the answer.
 #[must_use]
 pub fn build_read_aloud_script(study_guide_md: &str, slice: ReadSlice) -> Vec<SpeechSegment> {
-    let selected = select_slice(study_guide_md, slice);
+    // Formulas become words first, before underscores and backticks are stripped.
+    let selected = crate::math::markdown_math_to_speech(select_slice(study_guide_md, slice));
     let mut segments = Vec::new();
 
     for raw in selected.lines() {

@@ -1998,6 +1998,14 @@ fn run_pipeline_cmd<W: Write, E: Write>(
             );
             let _ = writeln!(stdout, "  handoff: {}", res.delivery.handoff_path.display());
             let _ = writeln!(stdout, "  receipt: {}", res.delivery.receipt_path.display());
+            if let Some(docx) = &res.delivery.docx_path {
+                let _ = writeln!(stdout, "  docx: {}", docx.display());
+            } else if parsed.export_docx {
+                let _ = writeln!(
+                    stderr,
+                    "note: no Word file was written, because --docx needs pandoc to be installed and to succeed. Export .docx in the desktop app works without it."
+                );
+            }
             if !res.resumed_skipped_stages.is_empty() {
                 let _ = writeln!(
                     stdout,
@@ -2899,7 +2907,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         ),
         "status" => Some("usage: homeworky status [<job-id>] [--json]"),
         "check" => Some(
-            "usage: homeworky check (<job-id> [--nemalo-root <dir>] | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --inventory <source.md> <draft.md> [--before <old.md>] [--source-table <n>] [--draft-table <n>] [--before-table <n>] [--cell <key>] [--tolerance exact|display-rounding] | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] (static only)) [--json]",
+            "usage: homeworky check (<job-id> [--nemalo-root <dir>] | --math <expr> | --equation <eq> --var <x> --value <expr> [--forbid <expr>] | --value <num> --unit <u1> --expected <expr> [--expected-unit <u2>] [--allow-si-convert] [--sig-figs <n>] | --value <expr> --convert-from <u1> --convert-to <u2> | --inventory <source.md> <draft.md> [--before <old.md>] [--source-table <n>] [--draft-table <n>] [--before-table <n>] [--cell <key>] [--tolerance exact|display-rounding] | --formulas <draft.md> | --csv <path> [--x <col> --y <col>] [--welch-a <col> --welch-b <col>] | --code <path> [--lang python|node|rust] (static only)) [--json]",
         ),
         "workflow" => {
             Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")
@@ -3348,6 +3356,7 @@ struct ParsedCheckArgs {
     expected_unit: Option<String>,
     convert_from: Option<String>,
     convert_to: Option<String>,
+    formulas_path: Option<String>,
     csv_path: Option<String>,
     x_col: Option<String>,
     y_col: Option<String>,
@@ -3382,8 +3391,8 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
             }
             flag @ ("--math" | "--equation" | "--var" | "--value" | "--forbid" | "--unit"
             | "--expected" | "--expected-unit" | "--convert-from" | "--convert-to"
-            | "--sig-figs" | "--csv" | "--x" | "--y" | "--welch-a" | "--welch-b"
-            | "--code" | "--lang" | "--timeout-secs" | "--nemalo-root") => {
+            | "--sig-figs" | "--formulas" | "--csv" | "--x" | "--y" | "--welch-a"
+            | "--welch-b" | "--code" | "--lang" | "--timeout-secs" | "--nemalo-root") => {
                 let Some(val) = args.get(idx + 1) else {
                     return Err(format!("missing value for {flag}"));
                 };
@@ -3410,6 +3419,7 @@ fn parse_check_args(args: &[String]) -> Result<ParsedCheckArgs, String> {
                     "--expected-unit" => parsed.expected_unit = Some(val.clone()),
                     "--convert-from" => parsed.convert_from = Some(val.clone()),
                     "--convert-to" => parsed.convert_to = Some(val.clone()),
+                    "--formulas" => parsed.formulas_path = Some(val.clone()),
                     "--csv" => parsed.csv_path = Some(val.clone()),
                     "--x" => parsed.x_col = Some(val.clone()),
                     "--y" => parsed.y_col = Some(val.clone()),
@@ -3466,6 +3476,9 @@ fn run_check_cmd<W: Write, E: Write>(
             stderr,
         );
     }
+    if let Some(path) = &parsed.formulas_path {
+        return run_check_formulas(path, parsed.as_json, stdout, stderr);
+    }
     if let Some(csv_path) = &parsed.csv_path {
         return run_check_csv(csv_path, &parsed, stdout, stderr);
     }
@@ -3499,6 +3512,64 @@ fn run_check_cmd<W: Write, E: Write>(
         subcommand_help("check").unwrap_or("usage: homeworky check <job-id>")
     );
     2
+}
+
+/// Recomputes the equations in a Markdown draft. Exits with 1 when one looks wrong.
+fn run_check_formulas<W: Write, E: Write>(
+    path: &str,
+    as_json: bool,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let markdown = match read_bounded_text_file(Path::new(path), 4 * 1024 * 1024) {
+        Ok(text) => text,
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            return 1;
+        }
+    };
+    let report = crate::math::recompute::recompute_markdown(&markdown);
+    if as_json {
+        let doc = JsonValue::Object(vec![
+            (
+                "equations".into(),
+                JsonValue::string(report.total().to_string()),
+            ),
+            (
+                "checked".into(),
+                JsonValue::string(report.checked.to_string()),
+            ),
+            (
+                "to_check".into(),
+                JsonValue::Array(report.mismatches.iter().map(JsonValue::string).collect()),
+            ),
+            (
+                "not_checked".into(),
+                JsonValue::Array(
+                    report
+                        .not_checked
+                        .iter()
+                        .map(|(text, why)| {
+                            JsonValue::Object(vec![
+                                ("equation".into(), JsonValue::string(text)),
+                                ("reason".into(), JsonValue::string(why.reason())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]);
+        let _ = write!(stdout, "{}", doc.to_pretty_string());
+    } else if let Some(text) = report.to_markdown() {
+        let _ = write!(stdout, "{}", sanitize_terminal_text(&text));
+        for (equation, why) in report.not_checked.iter().take(50) {
+            let equation = sanitize_terminal_text(equation);
+            let _ = writeln!(stdout, "  not checked ({}): {equation}", why.reason());
+        }
+    } else {
+        let _ = writeln!(stdout, "No equations in math notation were found.");
+    }
+    u8::from(!report.mismatches.is_empty())
 }
 
 fn run_check_csv<W: Write, E: Write>(
