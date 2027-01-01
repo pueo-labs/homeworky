@@ -875,7 +875,7 @@ fn extract_task_answer_by_id(body: &str, task_id: &str) -> Option<String> {
 
 /// Returns the whole answer to numbered question `number`: everything up to the next question.
 ///
-/// These snippets go into Word and OpenDocument forms, so they must not run into the next answer,
+/// These snippets go into Word and ODT forms, so they must not run into the next answer,
 /// stop early, or be shortened.
 fn extract_numbered_line_answer(body: &str, number: u64) -> Option<String> {
     let starts = |line: &str, n: u64| {
