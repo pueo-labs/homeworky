@@ -37,7 +37,7 @@ homeworky run lab-1 --mode agent --model <model> --judge-model <other-model> --r
 homeworky review lab-1 --model <other-model>
 ```
 
-The reviewer starts fresh, with only the assignment and the draft. Each finding has to quote the draft, and made-up quotations are thrown out. With `--review`, the writer gets one chance to fix what was found, and the fix is kept only when a second review finds less. The reviewer can still be wrong, so read its notes as suggestions. A model from a different family gives a more independent view. [See what we measured](docs/eval/wave112-assignment-text-and-review.md).
+The reviewer starts fresh, with only the assignment and the draft. Each finding has to quote the draft, and made-up quotations are thrown out. With `--review`, the writer gets one chance to fix what was found, and the fix is kept only when a second review finds less. In a small local test it caught all five planted errors, but all four of its findings on two real drafts were false alarms, so it stays off unless you ask for it. Read its notes as suggestions. A model from a different family gives a more independent view. [See what we measured](docs/eval/wave112-assignment-text-and-review.md).
 
 ## Checking inventory tables
 

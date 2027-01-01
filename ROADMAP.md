@@ -10,7 +10,7 @@ Rules for every wave: no external dependencies in core `src/`, no telemetry, no 
 
 The agent writer, the fast path and the outline perspectives were given a short excerpt of the framing note. Documents and tables embedded in an assignment never reached the model. They now get the assignment text itself, and so does QA.
 
-An optional reviewer (`homeworky run --mode agent --review`, or `homeworky review` on any draft) reads the assignment and the draft in a fresh context. A verdict or issue counts only when it quotes the draft. One repair pass may follow, and it is kept only when a second review finds less. Results and limits are in the [Wave 112 report](docs/eval/wave112-assignment-text-and-review.md).
+An optional reviewer (`homeworky run --mode agent --review`, or `homeworky review` on any draft) reads the assignment and the draft in a fresh context. A verdict or issue counts only when it quotes the draft. One repair pass may follow, and it is kept only when a second review finds less. In a small local test it caught all five planted errors, but all four of its findings on two real drafts were false alarms, so it stays off unless you ask for it. Results and limits are in the [Wave 112 report](docs/eval/wave112-assignment-text-and-review.md).
 
 ## Next waves, in order
 
@@ -63,6 +63,7 @@ Done when a fresh agent completes each job with fewer wrong commands than with t
 
 - Show review findings beside the paragraph they quote in the desktop app and TUI, with accept, edit or dismiss.
 - Add checks that suit the subject: recompute the math, trace the table, confirm the quotation, match the citation.
+- Cut false alarms first. With the local model tested, all four findings on two real drafts were wrong.
 - Turn review on by default only if Wave 113 shows that it helps and its false alarms are rare.
 
 Done when a person can go from finding to fixed paragraph without leaving the page.
