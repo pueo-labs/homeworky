@@ -310,3 +310,18 @@ fn backwards_comparisons_are_noticed() {
         assert!(!compares_wrongly(right), "{right}");
     }
 }
+
+#[test]
+fn worked_steps_on_small_numbers_count_as_support() {
+    let task = "Solve `3x + 5 = 2x - 11` for x. Then state the probability of bb as a percentage.";
+    let draft = "x + 5 = -11\n\nx = -11 - 5\n\nx = -16\n\nOne of four is bb, so the probability is 1/4, or 25%.";
+    let report = score_draft(task, &[], &[], draft);
+    assert_eq!(report.unsupported, Vec::<String>::new(), "{report:?}");
+    let report = score_draft(
+        task,
+        &[],
+        &[],
+        &draft.replace("25%", "35%").replace("-16", "-19"),
+    );
+    assert_eq!(report.unsupported.len(), 2, "{report:?}");
+}

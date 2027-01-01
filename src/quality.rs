@@ -809,7 +809,7 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
             silent_steps -= 1;
             for k in 0..nums.len() {
                 if support[k] == Support::Unknown
-                    && let Some(steps) = worked_out(draft, &before, k)
+                    && let Some(steps) = worked_out(draft, &before, &pool, k)
                 {
                     support[k] = Support::Derived;
                     how[k] = Some(steps);
@@ -863,7 +863,12 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
 const STEP_REACH: usize = 300;
 
 /// Looks for one calculation on two supported numbers near number `k` that gives it.
-fn worked_out(draft: &Draft, support: &[Support], k: usize) -> Option<String> {
+fn worked_out(
+    draft: &Draft,
+    support: &[Support],
+    pool: &[(Number, bool)],
+    k: usize,
+) -> Option<String> {
     let nums = &draft.numbers;
     let target = &nums[k];
     let text = &draft.norm.low;
@@ -889,7 +894,11 @@ fn worked_out(draft: &Draft, support: &[Support], k: usize) -> Option<String> {
                 && n.start >= from
                 && n.end <= to
                 && !n.label
-                && matches!(support[*j], Support::Given | Support::Derived)
+                && match support[*j] {
+                    Support::Given | Support::Derived => true,
+                    Support::Ignored => stated(n, pool),
+                    Support::Unknown => false,
+                }
         })
         .map(|(_, n)| n)
         .take(24)
@@ -899,6 +908,24 @@ fn worked_out(draft: &Draft, support: &[Support], k: usize) -> Option<String> {
             .values()
             .any(|(v, d)| (v - value).abs() <= target.half_unit(d) * 1.02)
     };
+    // A fraction written out, such as the 1/4 before 25%.
+    for (j, pair) in nums.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        let between = text[a.end..b.start]
+            .iter()
+            .filter(|c| !matches!(c, ' ' | '(' | ')'));
+        if a.start >= from
+            && b.end <= to
+            && between.eq(['/'].iter())
+            && support[j] != Support::Unknown
+            && support[j + 1] != Support::Unknown
+            && let (Some((x, _)), Some((y, _))) = (a.values().next(), b.values().next())
+            && y != 0.0
+            && fits(x / y * if target.percent { 100.0 } else { 1.0 })
+        {
+            return Some(format!("{x} / {y}"));
+        }
+    }
     for a in &usable {
         let (x, _) = a.values().next()?;
         if target.percent && a.percent && fits(100.0 - x) {
@@ -1017,7 +1044,6 @@ pub(crate) struct Evidence {
     norm: Norm,
     words: HashSet<String>,
     pool: Vec<(Number, bool)>,
-    runs: HashSet<String>,
 }
 
 impl Evidence {
@@ -1028,7 +1054,6 @@ impl Evidence {
             low: collapse(&norm),
             words: stems(&norm, &tokens).collect(),
             pool: number_pool(text),
-            runs: runs(&norm, &tokens),
             norm,
         }
     }
@@ -1084,13 +1109,6 @@ impl Evidence {
         let wanted: HashSet<String> = stems(&norm, &tokenize(&norm)).collect();
         let found = wanted.intersection(&self.words).count();
         (found * 100).checked_div(wanted.len()).unwrap_or(0)
-    }
-
-    /// Percent of `part` that repeats this text in runs of several words.
-    pub(crate) fn repeated(&self, part: &str) -> usize {
-        let draft = Draft::new(part, &self.runs);
-        let copied = draft.tokens.iter().filter(|t| t.copied).count();
-        (copied * 100).checked_div(draft.tokens.len()).unwrap_or(0)
     }
 
     /// The sentence or line around `quote`, in normalized form.

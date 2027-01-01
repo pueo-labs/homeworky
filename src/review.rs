@@ -613,7 +613,8 @@ impl Ground<'_> {
         if speaks_of(OMISSION_WORDS) && !(confirmed && known > 0) {
             return Err("it says something is missing, which belongs to a requirement");
         }
-        if !confirmed && self.assignment.repeated(c.quote) >= 80 {
+        // Word for word means all of it: a misquotation differs in a single word.
+        if !confirmed && self.assignment.holds(c.quote, MIN_QUOTE_ALNUM) {
             return Err("the quoted passage repeats the assignment word for word");
         }
         if !confirmed && !self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM) {

@@ -307,6 +307,27 @@ fn a_right_calculation_and_a_change_of_mind_are_not_findings() {
 }
 
 #[test]
+fn a_quotation_with_one_changed_word_is_a_finding() {
+    let dir = temp("misquote");
+    let job = intake(&dir, DBQ);
+    let real = "argued that dedicated bus rapid transit corridors could serve lower-density outer neighborhoods sooner";
+    let kept = |words: &str| {
+        let draft = format!("{DRAFT}\n\nCritics \"{words}\".\n");
+        let issue = [words, real, "", "", "The passage misquotes Document C."];
+        parse_review_reply(&reply(&[issue], &[THESIS]), &job.requirements, &draft, DBQ)
+            .unwrap()
+            .1
+            .len()
+    };
+    assert_eq!(kept(&real.replace("sooner", "later")), 1);
+    assert_eq!(
+        kept(real),
+        0,
+        "an exact quotation cannot contradict its source"
+    );
+}
+
+#[test]
 fn a_gap_is_kept_only_when_the_draft_really_lacks_it() {
     use ReviewVerdict::{Met, NotMet, Partial, Unverified};
 
