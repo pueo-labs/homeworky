@@ -31,6 +31,7 @@ pub mod paths;
 pub mod planner;
 pub mod profile;
 pub mod qa;
+pub mod quality;
 pub mod quiz;
 pub mod read_aloud;
 pub mod retention;

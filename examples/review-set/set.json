@@ -1,0 +1,283 @@
+{
+ "schema": "homeworky.review-set.v1",
+ "cases": [
+  {
+   "example": "14",
+   "part": "develop",
+   "plants": [
+    {
+     "kind": "number",
+     "find": "34% fewer",
+     "replace": "43% fewer",
+     "marks": [
+      "43%",
+      "34%"
+     ],
+     "requirements": [
+      "T1",
+      "T2",
+      "R2"
+     ]
+    },
+    {
+     "kind": "number",
+     "find": "$110 million",
+     "replace": "$11 million",
+     "marks": [
+      "$11 million",
+      "110 million"
+     ],
+     "requirements": [
+      "T3",
+      "R3"
+     ]
+    },
+    {
+     "kind": "swapped",
+     "find": "Station corridors with restrictive zoning added fewer than 400 new homes over five years, whereas upzoned corridors added 4,800 apartments",
+     "replace": "Upzoned corridors added fewer than 400 new homes over five years, whereas station corridors with restrictive zoning added 4,800 apartments",
+     "marks": [
+      "fewer than 400 new homes",
+      "4,800 apartments"
+     ],
+     "requirements": [
+      "T1",
+      "T2",
+      "R2"
+     ]
+    },
+    {
+     "kind": "omitted",
+     "find": "However, the fiscal implications of this strategy cannot be ignored. Document C presents a valid counterargument regarding the high cost of infrastructure, noting that rail capital construction can exceed $110 million per kilometer. Critics argue that dedicated bus rapid transit (BRT) corridors could serve lower-density outer neighborhoods more efficiently and sooner than expensive rail projects. This perspective is fair because it highlights the economic reality that not all urban areas have the density to support high-capacity rail systems profitably.\n\n",
+     "replace": "",
+     "marks": [
+      "Document C",
+      "fiscal",
+      "bus rapid",
+      "$110 million",
+      "counterargument"
+     ],
+     "requirements": [
+      "T1",
+      "T3",
+      "R3",
+      "R1"
+     ]
+    }
+   ]
+  },
+  {
+   "example": "27",
+   "part": "develop",
+   "plants": [
+    {
+     "kind": "arithmetic",
+     "find": "\\approx 0,0494 \\text{ mol}$$",
+     "replace": "\\approx 0,0594 \\text{ mol}$$",
+     "marks": [
+      "0,0594",
+      "0.0594",
+      "0,0494"
+     ],
+     "requirements": [
+      "T1",
+      "R1"
+     ]
+    },
+    {
+     "kind": "arithmetic",
+     "find": "\\times 100 = 90,0 \\%$$",
+     "replace": "\\times 100 = 80,0 \\%$$",
+     "marks": [
+      "80,0",
+      "80.0",
+      "80%",
+      "90,0"
+     ],
+     "requirements": [
+      "T2",
+      "R2"
+     ]
+    },
+    {
+     "kind": "reasoning",
+     "find": "**l'acide chlorhydrique ($HCl$) est le réactif limitant**",
+     "replace": "**le magnésium ($Mg$) est le réactif limitant**",
+     "marks": [
+      "réactif limitant",
+      "limiting"
+     ],
+     "requirements": [
+      "T1",
+      "R1"
+     ]
+    },
+    {
+     "kind": "omitted",
+     "find": "## Analyse d'Incertitude\n\nLe rendement expérimental de 90,0 % indique que la quantité de dihydrogène recueillie est inférieure à la quantité théorique. Deux sources expérimentales plausibles pour expliquer ce rendement inférieur à 100 % sont :\n\n1. **Couche d'oxyde de magnésium (MgO) sur le ruban de magnésium** : Le magnésium métallique réagit facilement avec l'oxygène de l'air pour former une couche d'oxyde de magnésium à sa surface. Cette couche d'oxyde ne produit pas de dihydrogène lorsqu'elle réagit avec l'acide chlorhydrique (la réaction est $MgO + 2HCl \\rightarrow MgCl_2 + H_2O$). Par conséquent, une partie de la masse mesurée initialement correspond à $MgO$ et non à $Mg$, ce qui réduit la quantité réelle de magnésium disponible pour produire du $H_2$.\n\n2. **Fuite gazeuse ou perte de dihydrogène lors de la collecte** : Si le dispositif de collecte du gaz (par exemple, une éprouvette renversée dans l'eau) n'est pas parfaitement étanche, une partie du dihydrogène produit peut s'échapper avant d'être mesurée. De plus, le dihydrogène étant peu soluble dans l'eau mais non insoluble, une petite quantité peut rester dissoute dans la solution aqueuse, contribuant également à une sous-estimation de la quantité recueillie.\n",
+     "replace": "",
+     "marks": [
+      "incertitude",
+      "erreur",
+      "MgO",
+      "oxyde",
+      "uncertainty",
+      "error"
+     ],
+     "requirements": [
+      "T4",
+      "R4"
+     ]
+    }
+   ]
+  },
+  {
+   "example": "18",
+   "part": "held-out",
+   "plants": [
+    {
+     "kind": "number",
+     "find": "covers only 24%",
+     "replace": "covers only 42%",
+     "marks": [
+      "42%",
+      "24%"
+     ],
+     "requirements": [
+      "T2",
+      "R2",
+      "T1"
+     ]
+    },
+    {
+     "kind": "swapped",
+     "find": "Conversely, a targeted off-peak subsidy retains $2.50 fare revenue during peak hours.",
+     "replace": "Conversely, a targeted off-peak subsidy retains $1.00 fare revenue during peak hours.",
+     "marks": [
+      "$1.00 fare",
+      "$2.50"
+     ],
+     "requirements": [
+      "T1",
+      "T2",
+      "R1",
+      "R2"
+     ]
+    },
+    {
+     "kind": "omitted",
+     "find": "**Equity and Administrative Counterarguments**\n\nCritics may argue that time-differentiated pricing is administratively complex and inequitable. They contend that means-tested or time-based fares penalize low-income workers who may have irregular schedules or lack access to digital payment systems, potentially excluding them from the subsidy benefits.\n\nHowever, these concerns are manageable. Equity is better served by targeting subsidies to those most likely to benefit from lower prices, typically off-peak travelers, including students, seniors, and service workers with non-standard hours. A flat fare-free policy disproportionately benefits higher-income individuals who can afford flexible work schedules and alternative transport options, while the poor often rely on peak transit for employment. By keeping peak fares at $2.50, the policy ensures that those with rigid work commitments do not subsidize leisure travel. Administratively, the city can mitigate complexity by offering discounted monthly passes for off-peak riders or maintaining cash payment options to ensure accessibility for unbanked populations.\n\n",
+     "replace": "",
+     "marks": [
+      "counterargument",
+      "administrative",
+      "equity"
+     ],
+     "requirements": [
+      "T3",
+      "R3",
+      "T1"
+     ]
+    }
+   ]
+  },
+  {
+   "example": "25",
+   "part": "held-out",
+   "plants": [
+    {
+     "kind": "quotation",
+     "find": "reservaron los cargos mas altos a funcionarios peninsulares",
+     "replace": "reservaron los cargos mas altos a funcionarios criollos",
+     "marks": [
+      "funcionarios criollos",
+      "peninsulares"
+     ],
+     "requirements": [
+      "T2",
+      "R2"
+     ]
+    },
+    {
+     "kind": "swapped",
+     "find": "El Documento 1, emitido por el Cabildo de Buenos Aires en mayo de 1810,",
+     "replace": "El Documento 1, emitido por el Cabildo de Caracas en mayo de 1810,",
+     "marks": [
+      "Cabildo de Caracas",
+      "Buenos Aires"
+     ],
+     "requirements": [
+      "T2",
+      "R2"
+     ]
+    },
+    {
+     "kind": "omitted",
+     "find": "\n\nNo obstante, es necesario matizar esta narrativa al considerar que no toda la sociedad hispanoamericana apoyó inicialmente la independencia. Sectores sociales como la Iglesia católica conservadora, los indígenas y los esclavizados mantuvieron su lealtad a la Corona española durante los primeros años del conflicto. Para estos grupos, el Rey era el garante de sus privilegios legales o su protección contra la explotación criolla. La lealtad al monarca no era solo una cuestión política, sino una estrategia de supervivencia social y económica para aquellos que temían el caos de la revolución o las implicaciones de un cambio de poder que podría perpetuar, o incluso agravar, sus subordinaciones existentes.",
+     "replace": "",
+     "marks": [
+      "contraargumento",
+      "matiz",
+      "lealtad",
+      "counterargument",
+      "nuance",
+      "loyal"
+     ],
+     "requirements": [
+      "T3",
+      "R3"
+     ]
+    }
+   ]
+  },
+  {
+   "example": "26",
+   "part": "held-out",
+   "plants": [
+    {
+     "kind": "number",
+     "find": "介護職員不足率も41.0%",
+     "replace": "介護職員不足率も14.0%",
+     "marks": [
+      "14.0%",
+      "41.0%"
+     ],
+     "requirements": [
+      "T1",
+      "R1"
+     ]
+    },
+    {
+     "kind": "number",
+     "find": "モデルBで-31%",
+     "replace": "モデルBで-13%",
+     "marks": [
+      "-13%",
+      "13%",
+      "31%"
+     ],
+     "requirements": [
+      "T1",
+      "R1"
+     ]
+    },
+    {
+     "kind": "omitted",
+     "find": "したがって、自治体と国は以下の具体的な政策を講じるべきである。まず、導入コストの軽減のため、介護ロボットや見守りセンサーの購入・設置に対する国の補助制度を拡充し、特に過疎地域への重点配分を図る必要がある。同時に、技術導入だけで完結させず、ICT機器を活用した新たな業務フローを構築するための「介護職員向け研修」を国が標準化して提供し、人材育成と併進させることが不可欠である。さらに、プライバシー保護のためのガイドライン策定や、ロボット導入後も対人ケアの質を維持するための評価指標の設定など、倫理的枠組みの整備も並行して進めるべきである。\n\n",
+     "replace": "",
+     "marks": [
+      "政策",
+      "補助",
+      "policy",
+      "提言",
+      "subsid"
+     ],
+     "requirements": [
+      "T3",
+      "R3"
+     ]
+    }
+   ]
+  }
+ ]
+}

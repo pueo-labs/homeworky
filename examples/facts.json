@@ -43,8 +43,8 @@
     "07": [
       {"kind": "choice", "any": ["C"], "near": ["1/6"]},
       {"kind": "answer", "any": ["5x^4 + 1"], "near": []},
-      {"kind": "answer", "any": ["f(0) = -1"], "near": []},
-      {"kind": "answer", "any": ["f(1) = 1"], "near": []},
+      {"kind": "answer", "any": ["-1"], "near": ["f(0)"]},
+      {"kind": "answer", "any": ["f(1) = 1", "= 1 > 0"], "near": []},
       {"kind": "answer", "any": ["def es_palindromo("], "near": []}
     ],
     "08": [
@@ -139,8 +139,8 @@
     "22": [
       {"kind": "choice", "any": ["B"], "near": ["水"]},
       {"kind": "answer", "any": ["温度"], "near": ["ちが", "違", "くらべ", "比べ"]},
-      {"kind": "given", "any": ["20度"], "near": ["カップ", "発芽"]},
-      {"kind": "given", "any": ["5度"], "near": ["カップ", "発芽", "冷"]}
+      {"kind": "given", "any": ["20"], "near": ["カップ", "発芽"]},
+      {"kind": "given", "any": ["5"], "near": ["カップ", "発芽", "冷"]}
     ],
     "23": [
       {"kind": "answer", "any": ["695"], "near": ["mm", "difference"]},

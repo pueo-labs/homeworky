@@ -1,0 +1,1182 @@
+//! Draft measurements that a keyword list cannot satisfy.
+//!
+//! [`score_draft`] reports five separate things about one draft:
+//!
+//! - which planted facts from the assignment it uses, in sentences of its own;
+//! - which quantities appear in neither the assignment nor a cited source and cannot be worked out;
+//! - which quotations really exist;
+//! - which equations recompute;
+//! - whether the word limit is met.
+//!
+//! The parts are never added up. None of them is a grade, and together they do not say whether an
+//! essay is good. They say whether it used what it was given and got its numbers right.
+
+mod text;
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+
+use crate::helpers::{count_words, extract_length_bounds};
+use crate::json::{self, JsonValue};
+use text::{Norm, Number, close, equations, is_cjk, numbers};
+
+/// Schema label of [`QualityReport::to_json`].
+pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
+
+/// Consecutive tokens that count as copied from the assignment, for spaced and unspaced scripts.
+const COPY_RUN: [usize; 2] = [6, 10];
+/// Longest sentence accepted as prose. A word list has no sentence breaks and runs far past this.
+const MAX_SENTENCE: [usize; 2] = [80, 200];
+/// Tokens a sentence must add to the assignment's wording before it counts as using a fact.
+const OWN_TOKENS: [usize; 2] = [3, 6];
+/// Tokens searched on each side of an answer for the words that say what it answers.
+const ANSWER_WINDOW: usize = 40;
+/// Shortest quotation checked, in words or unspaced characters. Shorter ones are usually terms.
+const MIN_QUOTE: [usize; 2] = [5, 15];
+const MAX_LISTED: usize = 20;
+
+/// How a planted fact has to appear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactKind {
+    /// Stated in the assignment. It counts when a sentence of the draft's own uses it.
+    Given,
+    /// Has to be worked out or chosen. It counts anywhere near the words it answers.
+    Answer,
+    /// Letter of the right option in a multiple choice question.
+    Choice,
+}
+
+/// One fact planted in an assignment, written down before any draft was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlantedFact {
+    /// How it has to appear.
+    pub kind: FactKind,
+    /// Accepted values. A number matches in any notation; a trailing `*` accepts other endings.
+    pub any: Vec<String>,
+    /// Words of which at least one must be close by. Empty when the value speaks for itself.
+    pub near: Vec<String>,
+}
+
+/// Facts planted in one of the bundled example assignments, by its two-digit number.
+///
+/// # Errors
+///
+/// Returns a message when the bundled list is malformed or has no entry for `example`.
+pub fn example_facts(example: &str) -> Result<Vec<PlantedFact>, String> {
+    let root = json::parse(include_str!("../examples/facts.json")).map_err(|e| e.to_string())?;
+    let rows = root
+        .get("examples")
+        .and_then(|e| e.get_array(example))
+        .ok_or_else(|| format!("no fact list for example '{example}'"))?;
+    parse_facts(rows)
+}
+
+/// Reads fact rows such as `{"kind":"given","any":["34%"],"near":["fewer"]}`.
+///
+/// # Errors
+///
+/// Returns a message naming the first malformed row.
+pub fn parse_facts(rows: &[JsonValue]) -> Result<Vec<PlantedFact>, String> {
+    let list = |row: &JsonValue, key: &str| -> Vec<String> {
+        row.get_array(key)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    rows.iter()
+        .enumerate()
+        .map(|(n, row)| {
+            let kind = match row.get_str("kind") {
+                Some("given") => FactKind::Given,
+                Some("answer") => FactKind::Answer,
+                Some("choice") => FactKind::Choice,
+                _ => return Err(format!("fact {}: unknown kind", n + 1)),
+            };
+            let any = list(row, "any");
+            if any.is_empty() {
+                return Err(format!("fact {}: no accepted value", n + 1));
+            }
+            Ok(PlantedFact {
+                kind,
+                any,
+                near: list(row, "near"),
+            })
+        })
+        .collect()
+}
+
+/// Separate measurements of one draft. See the module documentation for what they do not show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QualityReport {
+    /// Planted facts the draft used.
+    pub facts_used: usize,
+    /// Planted facts looked for. Zero when the assignment has no list.
+    pub facts_total: usize,
+    /// First accepted value of every fact not used.
+    pub facts_missing: Vec<String>,
+    /// Different quantities looked at. Bare whole numbers up to 10 are left out.
+    pub quantities: usize,
+    /// Quantities worked out from given ones, with the calculation where it is not in the draft.
+    pub derived: Vec<String>,
+    /// Quantities found in neither the assignment nor a cited source, and not worked out from them.
+    pub unsupported: Vec<String>,
+    /// Years not in the assignment. Often correct general knowledge, so they are listed apart.
+    pub outside_years: Vec<String>,
+    /// Quotations found word for word in the assignment or a cited source.
+    pub quotes_found: usize,
+    /// Quotations found in neither.
+    pub quotes_missing: Vec<String>,
+    /// Equations that could be recomputed.
+    pub equations: usize,
+    /// Equations whose two sides disagree beyond rounding.
+    pub equations_wrong: Vec<String>,
+    /// Words in the draft body, without the name and date header.
+    pub words: usize,
+    /// Characters without spaces, the usual length measure for Japanese and Chinese.
+    pub characters: usize,
+    /// Fewest words allowed for the whole draft.
+    pub words_min: Option<u64>,
+    /// Most words allowed for the whole draft.
+    pub words_max: Option<u64>,
+    /// Percent of the draft that repeats the assignment's wording outside quotation marks.
+    pub copied_pct: u8,
+    /// The draft is the assignment's vocabulary out of order, so no fact counts as used.
+    pub word_list: bool,
+}
+
+impl QualityReport {
+    /// Whether the word limit is met. `None` when the assignment sets none.
+    #[must_use]
+    pub fn within_limit(&self) -> Option<bool> {
+        let words = self.words as u64;
+        (self.words_min.is_some() || self.words_max.is_some()).then(|| {
+            self.words_min.is_none_or(|m| words >= m) && self.words_max.is_none_or(|m| words <= m)
+        })
+    }
+
+    /// Serializes every component. There is deliberately no combined score.
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        let count = |n: usize| JsonValue::u64(n as u64);
+        let list = |v: &[String]| JsonValue::Array(v.iter().map(JsonValue::string).collect());
+        let limit = |v: Option<u64>| v.map_or(JsonValue::Null, JsonValue::u64);
+        let object = |fields: Vec<(&str, JsonValue)>| {
+            JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        object(vec![
+            ("schema", JsonValue::string(QUALITY_SCHEMA)),
+            (
+                "facts",
+                object(vec![
+                    ("used", count(self.facts_used)),
+                    ("total", count(self.facts_total)),
+                    ("missing", list(&self.facts_missing)),
+                ]),
+            ),
+            (
+                "quantities",
+                object(vec![
+                    ("checked", count(self.quantities)),
+                    ("derived", list(&self.derived)),
+                    ("unsupported", list(&self.unsupported)),
+                    ("outside_years", list(&self.outside_years)),
+                ]),
+            ),
+            (
+                "quotations",
+                object(vec![
+                    ("found", count(self.quotes_found)),
+                    ("not_found", list(&self.quotes_missing)),
+                ]),
+            ),
+            (
+                "arithmetic",
+                object(vec![
+                    ("checked", count(self.equations)),
+                    ("wrong", list(&self.equations_wrong)),
+                ]),
+            ),
+            (
+                "length",
+                object(vec![
+                    ("words", count(self.words)),
+                    ("characters", count(self.characters)),
+                    ("min", limit(self.words_min)),
+                    ("max", limit(self.words_max)),
+                    (
+                        "within_limit",
+                        self.within_limit().map_or(JsonValue::Null, JsonValue::Bool),
+                    ),
+                ]),
+            ),
+            ("copied_pct", JsonValue::u64(u64::from(self.copied_pct))),
+            ("word_list", JsonValue::Bool(self.word_list)),
+        ])
+    }
+
+    /// Plain-text report for the terminal.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut out = String::new();
+        let listed = |v: &[String]| {
+            if v.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", v.join("; "))
+            }
+        };
+        if self.facts_total == 0 {
+            out.push_str("Assignment facts used: no fact list for this assignment\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "Assignment facts used: {} of {}",
+                self.facts_used, self.facts_total
+            );
+            if !self.facts_missing.is_empty() {
+                let _ = writeln!(out, "  not used{}", listed(&self.facts_missing));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "Quantities: {} checked, {} worked out, {} not supported{}",
+            self.quantities,
+            self.derived.len(),
+            self.unsupported.len(),
+            listed(&self.unsupported)
+        );
+        if !self.outside_years.is_empty() {
+            let _ = writeln!(
+                out,
+                "  years not in the assignment{}",
+                listed(&self.outside_years)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "Quotations: {} found in the sources, {} not found{}",
+            self.quotes_found,
+            self.quotes_missing.len(),
+            listed(&self.quotes_missing)
+        );
+        let _ = writeln!(
+            out,
+            "Arithmetic: {} recomputed, {} wrong{}",
+            self.equations,
+            self.equations_wrong.len(),
+            listed(&self.equations_wrong)
+        );
+        if self.word_list {
+            out.push_str("This is a list of the assignment's own words, not an answer.\n");
+        }
+        let limit = match (self.words_min, self.words_max) {
+            (None, None) => "no limit set".to_owned(),
+            (min, max) => format!(
+                "limit {} to {}, {}",
+                min.map_or_else(|| "0".into(), |m| m.to_string()),
+                max.map_or_else(|| "any".into(), |m| m.to_string()),
+                if self.within_limit() == Some(true) {
+                    "met"
+                } else {
+                    "not met"
+                }
+            ),
+        };
+        let _ = writeln!(out, "Length: {} words ({limit})", self.words);
+        let _ = writeln!(
+            out,
+            "Copied from the assignment: {}% outside quotation marks",
+            self.copied_pct
+        );
+        out.push_str("These are separate measurements, not a grade.\n");
+        out
+    }
+}
+
+struct Token {
+    start: usize,
+    end: usize,
+    cjk: bool,
+    copied: bool,
+}
+
+/// A sentence or line, as a token range.
+struct Segment {
+    first: usize,
+    last: usize,
+}
+
+struct Draft {
+    norm: Norm,
+    tokens: Vec<Token>,
+    segments: Vec<Segment>,
+    numbers: Vec<Number>,
+}
+
+fn tokenize(norm: &Norm) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < norm.low.len() {
+        let (start, c) = (i, norm.low[i]);
+        i += 1;
+        if !c.is_alphanumeric() {
+            continue;
+        }
+        let cjk = is_cjk(c);
+        if !cjk {
+            while norm.low.get(i).is_some_and(|d| {
+                d.is_alphanumeric() && !is_cjk(*d)
+                    || matches!(d, '.' | ',')
+                        && norm.low[i - 1].is_ascii_digit()
+                        && norm.low.get(i + 1).is_some_and(char::is_ascii_digit)
+            }) {
+                i += 1;
+            }
+        }
+        out.push(Token {
+            start,
+            end: i,
+            cjk,
+            copied: false,
+        });
+    }
+    out
+}
+
+/// Every run of [`COPY_RUN`] tokens, joined so that spacing and punctuation do not matter.
+fn runs(norm: &Norm, tokens: &[Token]) -> HashSet<String> {
+    COPY_RUN
+        .iter()
+        .flat_map(|n| tokens.windows(*n).map(|w| run_key(norm, w)))
+        .collect()
+}
+
+fn run_key(norm: &Norm, window: &[Token]) -> String {
+    let mut key = String::new();
+    for t in window {
+        key.extend(&norm.low[t.start..t.end]);
+        key.push(' ');
+    }
+    key
+}
+
+fn segment(norm: &Norm, tokens: &[Token]) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut first = 0;
+    for k in 1..=tokens.len() {
+        let ends = k == tokens.len() || {
+            let gap = &norm.low[tokens[k - 1].end..tokens[k].start];
+            gap.iter().enumerate().any(|(i, c)| match c {
+                '\n' | '\u{3002}' => true,
+                '.' | '!' | '?' => {
+                    gap.get(i + 1).is_none_or(|n| !n.is_alphanumeric()) && gap.len() > 1
+                }
+                _ => false,
+            })
+        };
+        if ends {
+            out.push(Segment { first, last: k });
+            first = k;
+        }
+    }
+    out.retain(|s| s.last > s.first);
+    out
+}
+
+impl Draft {
+    fn new(draft: &str, known: &HashSet<String>) -> Self {
+        let norm = Norm::new(draft);
+        let mut tokens = tokenize(&norm);
+        for n in COPY_RUN {
+            for at in 0..(tokens.len() + 1).saturating_sub(n) {
+                if known.contains(&run_key(&norm, &tokens[at..at + n])) {
+                    tokens[at..at + n].iter_mut().for_each(|t| t.copied = true);
+                }
+            }
+        }
+        let segments = segment(&norm, &tokens);
+        let numbers = numbers(&norm);
+        Self {
+            norm,
+            tokens,
+            segments,
+            numbers,
+        }
+    }
+
+    /// Index into the spaced and unspaced limits above.
+    fn script(tokens: &[Token]) -> usize {
+        usize::from(tokens.iter().filter(|t| t.cjk).count() * 2 > tokens.len())
+    }
+
+    fn token_at(&self, at: usize) -> usize {
+        self.tokens.partition_point(|t| t.end <= at)
+    }
+
+    fn segment_at(&self, token: usize) -> Option<&Segment> {
+        self.segments
+            .get(self.segments.partition_point(|s| s.last <= token))
+    }
+
+    fn says(&self, first: usize, last: usize, terms: &[String]) -> bool {
+        let (Some(a), Some(b)) = (
+            self.tokens.get(first),
+            last.checked_sub(1).and_then(|l| self.tokens.get(l)),
+        ) else {
+            return terms.is_empty();
+        };
+        // Include the punctuation just before and after, for terms such as `/hour`.
+        let (from, to) = (
+            a.start.saturating_sub(1),
+            (b.end + 1).min(self.norm.low.len()),
+        );
+        let passage: String = self.norm.low[from..to]
+            .iter()
+            .filter(|c| **c != ' ')
+            .collect();
+        terms.is_empty()
+            || terms.iter().any(|t| {
+                let term: String = Norm::new(t).low.iter().filter(|c| **c != ' ').collect();
+                passage.contains(&term)
+            })
+    }
+
+    fn uses(&self, fact: &PlantedFact) -> bool {
+        fact.any.iter().any(|value| {
+            self.places(value, fact.kind)
+                .into_iter()
+                .any(|(start, end)| {
+                    let (token, token_end) = (self.token_at(start), self.token_at(end - 1) + 1);
+                    let Some(seg) = self.segment_at(token) else {
+                        return false;
+                    };
+                    let inside = &self.tokens[seg.first..seg.last];
+                    let script = Self::script(inside);
+                    if inside.len() > MAX_SENTENCE[script] {
+                        return false;
+                    }
+                    if fact.kind == FactKind::Given {
+                        let own = inside.iter().filter(|t| !t.copied).count();
+                        return own >= OWN_TOKENS[script]
+                            && inside.len() >= 2 * OWN_TOKENS[script]
+                            && self.says(seg.first, seg.last, &fact.near);
+                    }
+                    let value_tokens = &self.tokens[token..token_end.min(self.tokens.len())];
+                    (fact.kind == FactKind::Choice || value_tokens.iter().any(|t| !t.copied))
+                        && self.says(
+                            token.saturating_sub(ANSWER_WINDOW),
+                            (token + ANSWER_WINDOW).min(self.tokens.len()),
+                            &fact.near,
+                        )
+                })
+        })
+    }
+
+    /// Character ranges where `value` is written, in any number notation.
+    fn places(&self, value: &str, kind: FactKind) -> Vec<(usize, usize)> {
+        if kind == FactKind::Choice {
+            return self.chosen(value);
+        }
+        let wanted = Norm::new(value);
+        if let [n] = numbers(&wanted).as_slice()
+            && wanted.low[..n.start].iter().all(|c| matches!(c, '-' | '+'))
+            && !wanted.low[n.end..]
+                .iter()
+                .any(|c| c.is_alphabetic() && n.scale <= 1.0)
+        {
+            return self
+                .numbers
+                .iter()
+                .filter(|m| {
+                    m.same_value(n)
+                        && (!n.percent || m.percent)
+                        && (!n.negative || self.norm.low.get(m.start.wrapping_sub(1)) == Some(&'-'))
+                        && !m.label
+                })
+                .map(|m| (m.start, m.end))
+                .collect();
+        }
+        let open_end = value.ends_with('*');
+        let pattern: Vec<char> = wanted
+            .low
+            .iter()
+            .copied()
+            .filter(|c| *c != ' ' && !(open_end && *c == '*'))
+            .collect();
+        find_loose(&self.norm.low, &pattern, open_end)
+    }
+
+    /// Standalone uses of an option letter, outside lines that repeat the list of options.
+    fn chosen(&self, letter: &str) -> Vec<(usize, usize)> {
+        let Some(wanted) = letter.chars().next() else {
+            return Vec::new();
+        };
+        let text = &self.norm.cased;
+        self.tokens
+            .iter()
+            .filter(|t| t.end - t.start == 1 && text[t.start] == wanted)
+            // `カップB` and `モデルB` are names.
+            .filter(|t| t.start == 0 || !matches!(text[t.start - 1], '\u{30a0}'..='\u{30ff}'))
+            .filter(|t| !self.in_option_list(t.start))
+            .map(|t| (t.start, t.end))
+            .collect()
+    }
+
+    fn in_option_list(&self, at: usize) -> bool {
+        let line = |at: usize| {
+            let text = &self.norm.low;
+            let start = text[..at]
+                .iter()
+                .rposition(|c| *c == '\n')
+                .map_or(0, |p| p + 1);
+            let end = text[at..]
+                .iter()
+                .position(|c| *c == '\n')
+                .map_or(text.len(), |p| at + p);
+            (start, end)
+        };
+        let option = |(start, end): (usize, usize)| {
+            let text: String = self.norm.cased[start..end].iter().collect();
+            let text = text.trim_start_matches([' ', '-', '(', '\u{00d7}']);
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c @ 'A'..='E'), Some(')' | '.' | ':')) => Some(c),
+                _ => None,
+            }
+        };
+        let here = line(at);
+        if option(here).is_none() {
+            return false;
+        }
+        let mut letters = HashSet::from([option(here)]);
+        let (mut up, mut down) = (here.0, here.1);
+        while up > 0 {
+            let l = line(up - 1);
+            let Some(c) = option(l) else { break };
+            letters.insert(Some(c));
+            up = l.0;
+        }
+        while down < self.norm.low.len() {
+            let l = line(down + 1);
+            let Some(c) = option(l) else { break };
+            letters.insert(Some(c));
+            down = l.1;
+        }
+        let (first, last) = (self.token_at(here.0), self.token_at(here.1));
+        let added = self.tokens[first..last.min(self.tokens.len())]
+            .iter()
+            .filter(|t| !t.copied)
+            .count();
+        letters.len() >= 3 && added < 8
+    }
+}
+
+/// Finds `pattern` while ignoring spaces, with a word boundary at the start and, unless
+/// `open_end`, at the end.
+fn find_loose(text: &[char], pattern: &[char], open_end: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let Some(first) = pattern.first() else {
+        return out;
+    };
+    let wordy = |c: &char| c.is_alphanumeric() && !is_cjk(*c);
+    for start in 0..text.len() {
+        if text[start] != *first || wordy(first) && start > 0 && wordy(&text[start - 1]) {
+            continue;
+        }
+        let (mut i, mut k) = (start, 0);
+        while k < pattern.len() && i < text.len() {
+            if text[i] == pattern[k] {
+                k += 1;
+            } else if text[i] != ' ' {
+                break;
+            }
+            i += 1;
+        }
+        if k == pattern.len()
+            && (open_end || !pattern.last().is_some_and(wordy) || !text.get(i).is_some_and(wordy))
+        {
+            out.push((start, i));
+        }
+    }
+    out
+}
+
+/// The assignment without its rubric table: a criterion's weight supports nothing in a draft.
+fn without_rubric(assignment: &str) -> String {
+    let mut in_rubric = false;
+    assignment
+        .lines()
+        .filter(|line| {
+            let row = line.trim_start().starts_with('|');
+            let lower = line.to_lowercase();
+            in_rubric =
+                row && (in_rubric || lower.contains("criterion") && lower.contains("weight"));
+            !in_rubric
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+const HEADER_LABELS: &[&str] = &["name:", "course:", "date:", "level:", "title:"];
+
+/// The draft without the name and date header and the closing review notice that delivery adds.
+fn body_of(draft: &str) -> String {
+    let mut lines: Vec<&str> = draft
+        .lines()
+        .filter(|l| {
+            let plain = l.trim_start_matches(['*', '#', ' ']).to_lowercase();
+            !HEADER_LABELS.iter().any(|h| plain.starts_with(h))
+                && !l.starts_with("_Draft to consider")
+        })
+        .collect();
+    while lines
+        .last()
+        .is_some_and(|l| l.trim().is_empty() || l.trim() == "---")
+    {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+/// Measures `draft` against its assignment.
+///
+/// `sources` holds the text of the sources the draft cites, apart from the assignment itself.
+#[must_use]
+pub fn score_draft(
+    assignment: &str,
+    facts: &[PlantedFact],
+    sources: &[String],
+    draft: &str,
+) -> QualityReport {
+    let task = Norm::new(assignment);
+    let known = runs(&task, &tokenize(&task));
+    let body = body_of(draft);
+    let parsed = Draft::new(&body, &known);
+    let mut report = QualityReport {
+        facts_total: facts.len(),
+        ..QualityReport::default()
+    };
+    report.word_list = is_word_list(&task, &parsed);
+    for fact in facts {
+        if !report.word_list && parsed.uses(fact) {
+            report.facts_used += 1;
+        } else {
+            report.facts_missing.push(fact.any[0].clone());
+        }
+    }
+    check_numbers(assignment, sources, &parsed, &mut report);
+    check_quotes(assignment, sources, &body, &mut report);
+
+    let bounds = extract_length_bounds(assignment);
+    report.words_min = bounds.word_min;
+    report.words_max = bounds.word_max;
+    report.words = count_words(&body);
+    report.characters = crate::helpers::count_chars_no_space(&body);
+    let share = |part: usize| {
+        u8::try_from((part * 100).checked_div(parsed.tokens.len()).unwrap_or(0)).unwrap_or(100)
+    };
+    let quoted: usize = quotations(&body)
+        .iter()
+        .map(|q| tokenize(&Norm::new(q)).len())
+        .sum();
+    let copied = parsed.tokens.iter().filter(|t| t.copied).count();
+    report.copied_pct = share(copied.saturating_sub(quoted));
+    report
+}
+
+/// Whether the draft holds the assignment's vocabulary but almost none of its word order, and next
+/// to nothing of its own. Real answers add words, keep phrases, or repeat only a small part.
+fn is_word_list(task: &Norm, draft: &Draft) -> bool {
+    let task_tokens = tokenize(task);
+    let pairs = |norm: &Norm, tokens: &[Token]| -> Vec<String> {
+        tokens.windows(2).map(|w| run_key(norm, w)).collect()
+    };
+    let words = |norm: &Norm, tokens: &[Token]| -> HashSet<String> {
+        tokens.chunks(1).map(|w| run_key(norm, w)).collect()
+    };
+    let (known, used) = (words(task, &task_tokens), words(&draft.norm, &draft.tokens));
+    let shared = used.intersection(&known).count();
+    let known_pairs: HashSet<String> = pairs(task, &task_tokens).into_iter().collect();
+    let draft_pairs = pairs(&draft.norm, &draft.tokens);
+    let kept = draft_pairs
+        .iter()
+        .filter(|p| known_pairs.contains(*p))
+        .count();
+    shared * 100 >= used.len() * 85
+        && shared * 2 >= known.len()
+        && kept * 100 <= draft_pairs.len() * 40
+}
+
+fn number_label(draft: &Draft, n: &Number) -> String {
+    let text = &draft.norm;
+    let mut end = n.end;
+    if n.scale > 1.0 || n.percent {
+        while text.cased.get(end) == Some(&' ') {
+            end += 1;
+        }
+        end += text.cased[end.min(text.cased.len())..]
+            .iter()
+            .take(12)
+            .take_while(|c| **c == '%' || c.is_alphabetic())
+            .count();
+    }
+    text.slice(n.start, end)
+}
+
+/// Whether the text has `n`. A percentage needs a percentage, unless it stands in a table whose
+/// header carries the unit.
+fn stated(n: &Number, pool: &[(Number, bool)]) -> bool {
+    pool.iter()
+        .any(|(m, in_table)| n.same_value(m) && (!n.percent || m.percent || *in_table))
+}
+
+fn number_pool(text: &str) -> Vec<(Number, bool)> {
+    let norm = Norm::new(text);
+    numbers(&norm)
+        .into_iter()
+        .map(|n| {
+            let line = norm.low[..n.start]
+                .iter()
+                .rposition(|c| *c == '\n')
+                .map_or(0, |p| p + 1);
+            let in_table = norm.low[line..n.start].iter().find(|c| **c != ' ') == Some(&'|');
+            (n, in_table)
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Support {
+    /// Small whole number, label or round 100: not looked at.
+    Ignored,
+    Given,
+    Derived,
+    Unknown,
+}
+
+fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
+    let mut pool = number_pool(&without_rubric(assignment));
+    for s in sources {
+        pool.extend(number_pool(s));
+    }
+    let nums = &draft.numbers;
+    let whole_to =
+        |n: &Number, max: f64| n.values().any(|(v, d)| d == 0 && v <= max) && n.scale <= 1.0;
+    let mut support: Vec<Support> = nums
+        .iter()
+        .map(|n| {
+            if n.label
+                || whole_to(n, 10.0) && !n.percent
+                || n.values().any(|(v, _)| v == 0.0 || close(v, 100.0))
+            {
+                Support::Ignored
+            } else if stated(n, &pool) {
+                Support::Given
+            } else {
+                Support::Unknown
+            }
+        })
+        .collect();
+
+    let eqs = equations(&draft.norm, nums);
+    report.equations = eqs.len();
+    for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
+        let line = draft.norm.slice(e.left.0, e.right.1);
+        report.equations_wrong.push(line.trim().to_owned());
+    }
+    let within = |range: (usize, usize)| {
+        let first = nums.partition_point(|n| n.start < range.0);
+        first..nums.partition_point(|n| n.start < range.1)
+    };
+    // A result is supported once everything it was worked out from is.
+    let mut how: Vec<Option<String>> = vec![None; nums.len()];
+    // With enough steps any figure can be reached, so only two may lack a written equation.
+    let mut silent_steps = 2;
+    for _ in 0..10 {
+        let before = support.clone();
+        for e in eqs.iter().filter(|e| e.holds) {
+            for (from, to) in [(e.left, e.right), (e.right, e.left)] {
+                if within(from).all(|k| support[k] != Support::Unknown) {
+                    for k in within(to).filter(|k| before[*k] == Support::Unknown) {
+                        support[k] = Support::Derived;
+                    }
+                }
+            }
+        }
+        if support == before && silent_steps > 0 {
+            silent_steps -= 1;
+            for k in 0..nums.len() {
+                if support[k] == Support::Unknown
+                    && let Some(steps) = worked_out(draft, &before, k)
+                {
+                    support[k] = Support::Derived;
+                    how[k] = Some(steps);
+                }
+            }
+        }
+        // The same value written again needs no second derivation.
+        for k in 0..nums.len() {
+            if support[k] == Support::Unknown
+                && (0..nums.len())
+                    .any(|j| support[j] == Support::Derived && nums[k].same_value(&nums[j]))
+            {
+                support[k] = Support::Derived;
+            }
+        }
+        if support == before {
+            break;
+        }
+    }
+
+    let mut seen: Vec<&Number> = Vec::new();
+    for (k, n) in nums.iter().enumerate() {
+        if support[k] == Support::Ignored
+            || seen
+                .iter()
+                .any(|m| m.same_value(n) && m.percent == n.percent)
+        {
+            continue;
+        }
+        seen.push(n);
+        report.quantities += 1;
+        let label = number_label(draft, n);
+        match support[k] {
+            Support::Derived => report.derived.push(match &how[k] {
+                Some(steps) => format!("{label} = {steps}"),
+                None => label,
+            }),
+            Support::Unknown
+                if !n.percent && whole_to(n, 2100.0) && n.values().any(|(v, _)| v >= 1000.0) =>
+            {
+                report.outside_years.push(label);
+            }
+            Support::Unknown => report.unsupported.push(label),
+            _ => {}
+        }
+    }
+}
+
+/// How far back a calculation may reach past its own paragraph, in characters. Worked solutions
+/// put each step in a paragraph of its own. Essay paragraphs are longer than this.
+const STEP_REACH: usize = 300;
+
+/// Looks for one calculation on two supported numbers near number `k` that gives it.
+fn worked_out(draft: &Draft, support: &[Support], k: usize) -> Option<String> {
+    let nums = &draft.numbers;
+    let target = &nums[k];
+    let text = &draft.norm.low;
+    let blank = |w: &[char]| w == ['\n', '\n'];
+    let own = text[..target.start]
+        .windows(2)
+        .rposition(blank)
+        .map_or(0, |p| p + 2);
+    let reach = target.start.saturating_sub(STEP_REACH);
+    let from = text[reach..own.max(reach)]
+        .windows(2)
+        .position(blank)
+        .map_or(own, |p| reach + p + 2);
+    let to = text[target.end..]
+        .windows(2)
+        .position(blank)
+        .map_or(text.len(), |p| target.end + p);
+    let usable: Vec<&Number> = nums
+        .iter()
+        .enumerate()
+        .filter(|(j, n)| {
+            *j != k
+                && n.start >= from
+                && n.end <= to
+                && !n.label
+                && matches!(support[*j], Support::Given | Support::Derived)
+        })
+        .map(|(_, n)| n)
+        .take(24)
+        .collect();
+    let fits = |value: f64| {
+        target
+            .values()
+            .any(|(v, d)| (v - value).abs() <= target.half_unit(d) * 1.02)
+    };
+    for a in &usable {
+        let (x, _) = a.values().next()?;
+        if target.percent && a.percent && fits(100.0 - x) {
+            return Some(format!("100 - {x}"));
+        }
+        for b in &usable {
+            let (y, _) = b.values().next()?;
+            if std::ptr::eq(*a, *b) {
+                continue;
+            }
+            let same_unit = a.percent == b.percent;
+            let options = [
+                (same_unit && a.percent == target.percent, x - y, "-"),
+                (same_unit && a.percent == target.percent, x + y, "+"),
+                (!target.percent && same_unit && y != 0.0, x / y, "/"),
+                (!target.percent && !same_unit, x * y / 100.0, "x"),
+                (
+                    target.percent && !a.percent && !b.percent && y != 0.0,
+                    x / y * 100.0,
+                    "/",
+                ),
+                (
+                    target.percent && !a.percent && !b.percent && y != 0.0,
+                    ((x - y) / y * 100.0).abs(),
+                    "change from",
+                ),
+            ];
+            if let Some((_, _, op)) = options.iter().find(|(ok, v, _)| *ok && fits(*v)) {
+                return Some(format!("{x} {op} {y}"));
+            }
+        }
+    }
+    None
+}
+
+/// Text between quotation marks, longest useful ones only, outside code blocks.
+fn quotations(text: &str) -> Vec<String> {
+    const PAIRS: &[(char, &[char])] = &[
+        ('\u{201c}', &['\u{201d}']),
+        ('\u{201e}', &['\u{201c}', '\u{201d}']),
+        ('\u{00ab}', &['\u{00bb}']),
+        ('\u{300c}', &['\u{300d}']),
+        ('\u{300e}', &['\u{300f}']),
+        ('"', &['"']),
+    ];
+    let mut out = Vec::new();
+    let mut fenced = false;
+    for paragraph in text.lines() {
+        if paragraph.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        if fenced {
+            continue;
+        }
+        let mut rest = paragraph;
+        while let Some((at, open)) = rest
+            .char_indices()
+            .find(|(_, c)| PAIRS.iter().any(|(o, _)| o == c))
+        {
+            let after = &rest[at + open.len_utf8()..];
+            let closers = PAIRS
+                .iter()
+                .find(|(o, _)| *o == open)
+                .map_or(&[][..], |(_, c)| *c);
+            let Some(end) = after.find(closers) else {
+                rest = after;
+                continue;
+            };
+            let inner = &after[..end];
+            let close_len = after[end..].chars().next().map_or(1, char::len_utf8);
+            rest = &after[end + close_len..];
+            let tokens = tokenize(&Norm::new(inner));
+            if tokens.len() >= MIN_QUOTE[Draft::script(&tokens)] {
+                out.push(inner.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn word_stream(text: &str) -> String {
+    let norm = Norm::new(text);
+    let mut out = String::from(" ");
+    out.push_str(&run_key(&norm, &tokenize(&norm)));
+    out
+}
+
+fn check_quotes(assignment: &str, sources: &[String], body: &str, report: &mut QualityReport) {
+    let known: Vec<String> = std::iter::once(assignment)
+        .chain(sources.iter().map(String::as_str))
+        .map(word_stream)
+        .collect();
+    let mut seen = HashSet::new();
+    for quote in quotations(body) {
+        if !seen.insert(word_stream(&quote)) {
+            continue;
+        }
+        // An ellipsis or a bracketed insertion splits a quotation into parts that must all exist.
+        let real = quote
+            .replace("...", "\u{2026}")
+            .split(['\u{2026}', '[', ']'])
+            .map(word_stream)
+            .filter(|part| part.split_whitespace().count() > 1)
+            .all(|part| known.iter().any(|k| k.contains(&part)));
+        if real {
+            report.quotes_found += 1;
+        } else if report.quotes_missing.len() < MAX_LISTED {
+            report.quotes_missing.push(quote);
+        }
+    }
+}
+
+/// One text prepared for the draft reviewer, which checks a model's claims against it.
+pub(crate) struct Evidence {
+    low: String,
+    norm: Norm,
+    words: HashSet<String>,
+    pool: Vec<(Number, bool)>,
+    runs: HashSet<String>,
+}
+
+impl Evidence {
+    pub(crate) fn new(text: &str) -> Self {
+        let norm = Norm::new(text);
+        let tokens = tokenize(&norm);
+        Self {
+            low: collapse(&norm),
+            words: stems(&norm, &tokens).collect(),
+            pool: number_pool(text),
+            runs: runs(&norm, &tokens),
+            norm,
+        }
+    }
+
+    /// Whether the text holds `quote`, whatever its formatting, case or math notation.
+    pub(crate) fn holds(&self, quote: &str, min_alphanumeric: usize) -> bool {
+        let quote = collapse(&Norm::new(quote)).replace('\u{2026}', "...");
+        // Readers shorten long quotations with dots. Every part has to be there.
+        quote.chars().filter(|c| c.is_alphanumeric()).count() >= min_alphanumeric
+            && quote
+                .split("...")
+                .map(|part| part.trim_matches(|c: char| matches!(c, '"' | '.' | ' ')))
+                .all(|part| self.low.contains(part))
+    }
+
+    /// Quantities of `part` as `(found here, not found here)`. Labels are left out.
+    pub(crate) fn quantities(&self, part: &str) -> (usize, usize) {
+        let norm = Norm::new(part);
+        let nums = numbers(&norm);
+        let all = nums.iter().filter(|n| !n.label);
+        let missing = all.clone().filter(|n| !stated(n, &self.pool)).count();
+        (all.count() - missing, missing)
+    }
+
+    /// Whether one of the quantities in `part` is here or follows from two that are.
+    pub(crate) fn supports_a_quantity(&self, part: &str) -> bool {
+        let nums = numbers(&Norm::new(part));
+        nums.iter().filter(|n| !n.label).any(|n| {
+            let fits = |v: f64| {
+                n.values()
+                    .any(|(x, d)| (x - v).abs() <= n.half_unit(d) * 1.02)
+            };
+            stated(n, &self.pool)
+                || self.pool.iter().take(60).any(|(a, _)| {
+                    self.pool.iter().take(60).any(|(b, _)| {
+                        a.values().any(|(x, _)| {
+                            b.values().any(|(y, _)| {
+                                fits(x + y)
+                                    || fits(x - y)
+                                    || fits(x * y)
+                                    || y != 0.0 && (fits(x / y) || fits(x / y * 100.0))
+                            })
+                        })
+                    })
+                })
+        })
+    }
+
+    /// Percent of the longer words of `part` that occur here.
+    pub(crate) fn word_overlap(&self, part: &str) -> usize {
+        let norm = Norm::new(part);
+        let wanted: HashSet<String> = stems(&norm, &tokenize(&norm)).collect();
+        let found = wanted.intersection(&self.words).count();
+        (found * 100).checked_div(wanted.len()).unwrap_or(0)
+    }
+
+    /// Percent of `part` that repeats this text in runs of several words.
+    pub(crate) fn repeated(&self, part: &str) -> usize {
+        let draft = Draft::new(part, &self.runs);
+        let copied = draft.tokens.iter().filter(|t| t.copied).count();
+        (copied * 100).checked_div(draft.tokens.len()).unwrap_or(0)
+    }
+
+    /// The sentence or line around `quote`, in normalized form.
+    pub(crate) fn sentence_with(&self, quote: &str) -> Option<String> {
+        let pattern: Vec<char> = Norm::new(quote)
+            .low
+            .into_iter()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let (start, end) = *find_loose(&self.norm.low, &pattern, true).first()?;
+        let tokens = tokenize(&self.norm);
+        let first = tokens.partition_point(|t| t.end <= start);
+        let last = tokens.partition_point(|t| t.start < end).max(first + 1);
+        let segments = segment(&self.norm, &tokens);
+        let from = segments.iter().find(|s| s.last > first)?;
+        let to = segments.iter().find(|s| s.last >= last)?;
+        let stop = (tokens.get(to.last - 1)?.end + 2).min(self.norm.low.len());
+        Some(self.norm.slice(tokens.get(from.first)?.start, stop))
+    }
+}
+
+fn collapse(norm: &Norm) -> String {
+    let text: String = norm.low.iter().collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Word beginnings long enough to carry meaning, or character pairs in unspaced scripts.
+fn stems<'a>(norm: &'a Norm, tokens: &'a [Token]) -> impl Iterator<Item = String> + 'a {
+    let word = |t: &Token| norm.low[t.start..t.end].iter().take(6).collect::<String>();
+    let long = tokens
+        .iter()
+        .filter(|t| !t.cjk && t.end - t.start >= 4)
+        .map(word);
+    let pairs = tokens
+        .windows(2)
+        .filter(|w| w[0].cjk && w[1].cjk && w[0].end == w[1].start)
+        .map(|w| norm.low[w[0].start..w[1].end].iter().collect::<String>());
+    long.chain(pairs)
+}
+
+/// Figures of the assignment that the draft never states, each with the words that follow it. Rubric
+/// weights, labels, length limits, small whole numbers and recent years are left out.
+pub(crate) fn unused_figures(assignment: &str, draft: &str) -> Vec<String> {
+    let task = without_rubric(assignment);
+    let norm = Norm::new(&task);
+    let drafted = number_pool(draft);
+    let limits = crate::helpers::extract_length_bounds(&task);
+    let mut out: Vec<String> = Vec::new();
+    for n in numbers(&norm) {
+        let limit = n.values().any(|(v, _)| {
+            [limits.word_min, limits.word_max]
+                .iter()
+                .flatten()
+                .any(|w| close(v, *w as f64))
+        });
+        // Small counts, and years, which mostly say when a source was published.
+        let plain = n.values().any(|(v, d)| {
+            d == 0 && (v <= 10.0 || !n.percent && n.scale <= 1.0 && (1900.0..2100.0).contains(&v))
+        });
+        if n.label || limit || plain || stated(&n, &drafted) {
+            continue;
+        }
+        let stop = (n.end + 30).min(norm.low.len());
+        let tail = norm.low[n.end..stop]
+            .iter()
+            .position(|c| matches!(c, '\n' | '"' | '|' | '`'))
+            .map_or(stop, |p| n.end + p);
+        let label = norm.slice(n.start, tail).trim().to_owned();
+        if !out.contains(&label) && out.len() < 8 {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// The draft with LaTeX math written as plain text.
+pub(crate) fn plain_math(text: &str) -> String {
+    text::plain_math(text)
+}
+
+/// Equations in `text` as `(all, wrong)`. Used by the draft reviewer.
+#[must_use]
+pub(crate) fn equation_counts(text: &str) -> (usize, usize) {
+    let norm = Norm::new(text);
+    let eqs = equations(&norm, &numbers(&norm));
+    (eqs.len(), eqs.iter().filter(|e| !e.holds).count())
+}
+
+#[cfg(test)]
+mod tests;
