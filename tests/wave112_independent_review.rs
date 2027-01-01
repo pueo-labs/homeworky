@@ -102,7 +102,11 @@ impl RouteAdapter for Scripted {
     fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
         self.seen_calls.lock().unwrap().push(req.clone());
         let text = if req.system.contains("independent reviewer") {
-            self.reviews.lock().unwrap().remove(0)
+            let next = self.reviews.lock().unwrap().remove(0);
+            if next == "ROUTE_DOWN" {
+                return Err(RouteError::Protocol("connection closed".into()));
+            }
+            next
         } else {
             "No fixes needed.".to_owned()
         };
@@ -393,4 +397,36 @@ fn unreadable_review_is_unavailable_and_never_a_pass() {
     assert!(report.unavailable.is_some());
     assert!(report.repair_note().is_none());
     assert!(report.summary_line().contains("unavailable"));
+}
+
+#[test]
+fn finished_draft_survives_a_failed_reviewer() {
+    for reviews in [
+        vec!["ROUTE_DOWN".to_owned()],
+        vec![
+            review_json("copper is 8.0 g/cm^3", Some("Should be 9.0."), "not_met"),
+            "ROUTE_DOWN".to_owned(),
+        ],
+    ] {
+        let j = job(&format!("down-{}", reviews.len()), pasted(LAB));
+        let route = Scripted {
+            chat: Mutex::new(vec![
+                section("The density of copper is 8.0 g/cm^3."),
+                finish(),
+                section("The density of copper is 9.0 g/cm^3."),
+                finish(),
+                finish(),
+            ]),
+            reviews: Mutex::new(reviews),
+            ..Scripted::default()
+        };
+        assert!(run_agent(&j, &route, true).contains("8.0 g/cm^3"));
+        assert!(
+            j.intake
+                .layout
+                .output_dir()
+                .join("deliverable.md")
+                .is_file()
+        );
+    }
 }

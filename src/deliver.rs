@@ -2162,8 +2162,18 @@ where
 
     note("Reviewing the draft against the assignment in a fresh context".into());
     let original = fs::read_to_string(&draft_path)?;
-    let first =
-        crate::review::run_independent_review(layout, reqs, &original, judge_adapter, judge_model)?;
+    let review = |draft: &str| {
+        crate::review::run_independent_review(layout, reqs, draft, judge_adapter, judge_model)
+    };
+    // A finished draft is never lost to a failed extra step. Policy refusals still stop the run.
+    let first = match review(&original) {
+        Ok(report) => report,
+        Err(DraftError::Route(err)) => {
+            note(format!("Independent review unavailable: {err}"));
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
     note(first.summary_line());
     let Some(feedback) = first.repair_note() else {
         return Ok(());
@@ -2173,20 +2183,28 @@ where
     cfg.branch = "review-01".into();
     cfg.max_turns = Some(6);
     cfg.retune_feedback = Some(feedback);
-    crate::harness::run_student_agent_harness(layout, reqs, profile, writer_adapter, &cfg, |_| {})?;
-    let repaired = fs::read_to_string(&draft_path)?;
-    if repaired == original {
-        note("The writer changed nothing after review".into());
-        return Ok(());
-    }
-    let second =
-        crate::review::run_independent_review(layout, reqs, &repaired, judge_adapter, judge_model)?;
-    if second.unavailable.is_none() && second.open_findings() < first.open_findings() {
-        note(format!("Kept the repair. {}", second.summary_line()));
-    } else {
-        write_atomic(&draft_path, original.as_bytes())?;
-        crate::review::write_review(layout, &first)?;
-        note("The repair did not reduce the findings, so the original draft was restored".into());
+    let second = crate::harness::run_student_agent_harness(
+        layout,
+        reqs,
+        profile,
+        writer_adapter,
+        &cfg,
+        |_| {},
+    )
+    .and_then(|_| Ok(fs::read_to_string(&draft_path)?))
+    .and_then(|repaired| review(&repaired));
+    match second {
+        Ok(report)
+            if report.unavailable.is_none() && report.open_findings() < first.open_findings() =>
+        {
+            note(format!("Kept the repair. {}", report.summary_line()));
+        }
+        Ok(_) | Err(DraftError::Route(_)) => {
+            write_atomic(&draft_path, original.as_bytes())?;
+            crate::review::write_review(layout, &first)?;
+            note("The repair did not reduce the findings, so the original draft was kept".into());
+        }
+        Err(err) => return Err(err),
     }
     Ok(())
 }
