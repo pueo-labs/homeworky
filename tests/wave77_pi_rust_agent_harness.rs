@@ -255,6 +255,7 @@ fn pi_agent_harness_self_corrects_via_external_checks_and_delivers_with_session_
             stage_policy: None,
             version_models: Vec::new(),
             max_turns: Some(8),
+            review: false,
         },
         |p| progress_steps.push(p.detail),
     )

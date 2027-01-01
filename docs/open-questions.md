@@ -1,6 +1,6 @@
 # Open questions
 
-In priority order, each with its current status and recommendation. Waves 0 through 40 resolved the core architectural, surface, free-text level, passage-retrieval/ALCE, typed authority-boundary, adaptive check, A+ student workflow, per-class context library, pure-Rust document format, isolated TLS route, local vision intake, and local neural TTS questions; remaining open items cover optional future capabilities (YouTube editor OAuth and crate sharing with devvy).
+In priority order, each with its current status and recommendation. Waves 0 through 112 resolved the core architectural, surface, free-text level, passage-retrieval/ALCE, typed authority-boundary, adaptive check, A+ student workflow, per-class context library, pure-Rust document format, isolated TLS route, local vision intake, and local neural TTS questions; remaining open items cover optional future capabilities (YouTube editor OAuth and crate sharing with devvy).
 
 ## 1. License
 

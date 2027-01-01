@@ -264,6 +264,7 @@ fn wave87_reading_and_plain_attach_auto_index_as_s2_without_unread_binary_gap() 
             force_full_pipeline: false,
             stage_policy: None,
             version_models: Vec::new(),
+            review: false,
         },
         |_| {},
     )
@@ -485,6 +486,7 @@ fn wave89_auto_mode_routes_zero_source_grade2_narrative_to_fast_path() {
             force_full_pipeline: false,
             stage_policy: None,
             version_models: Vec::new(),
+            review: false,
         },
         |_| {},
     )

@@ -1132,6 +1132,7 @@ pub fn run_eval_ablation(
                     stage_policy: Some(policy.clone()),
                     version_models: Vec::new(),
                     max_turns: None,
+                    review: false,
                 },
                 |_| {},
             )

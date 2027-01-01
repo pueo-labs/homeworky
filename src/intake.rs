@@ -327,6 +327,84 @@ pub struct IntakeResult {
 
 /// Executes Stage 1 intake deterministically with zero model calls and zero network requests.
 ///
+/// Reads the assignment exactly as supplied (`brief/source-*.txt`), with line breaks, tables and
+/// quoted documents intact. Prior examples (`example-*.txt`) and readings are never included.
+///
+/// Returns an empty string when the job has no readable assignment text.
+#[must_use]
+pub fn read_assignment_text(layout: &JobLayout) -> String {
+    let Ok(entries) = fs::read_dir(layout.brief_dir()) else {
+        return String::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension().and_then(|e| e.to_str()) == Some("txt")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("source-"))
+        })
+        .collect();
+    files.sort();
+    let parts: Vec<String> = files
+        .iter()
+        .filter_map(|p| fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect();
+    parts.join("\n\n---\n\n")
+}
+
+/// Assignment text fitted to a token budget for one model call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentPacket {
+    /// Assignment text, cut only at a line boundary.
+    pub text: String,
+    /// `true` when lines were left out to fit the budget.
+    pub truncated: bool,
+}
+
+/// Assignment text included in single-call prompts (outline, fast path, QA), in estimated tokens.
+/// Fixed so those stages make no extra probe call, and small enough to leave room in an 8K window.
+pub const ASSIGNMENT_PROMPT_TOKENS: u64 = 2_400;
+
+/// Keeps whole leading lines of `text` within `max_tokens` (estimated). The flag is `true` when
+/// anything was left out.
+#[must_use]
+pub fn fit_lines_to_tokens(text: &str, max_tokens: u64) -> (String, bool) {
+    if crate::routes::estimate_prompt_tokens(text) <= max_tokens {
+        return (text.to_owned(), false);
+    }
+    let mut out = String::new();
+    let mut used = 0u64;
+    for line in text.lines() {
+        let cost = crate::routes::estimate_prompt_tokens(line).saturating_add(1);
+        if used.saturating_add(cost) > max_tokens {
+            // A single oversized line still contributes its leading characters.
+            if out.is_empty() {
+                let keep = usize::try_from(max_tokens).unwrap_or(usize::MAX);
+                out = line.chars().take(keep).collect();
+            }
+            break;
+        }
+        used = used.saturating_add(cost);
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out.trim_end().to_owned(), true)
+}
+
+/// Fits [`read_assignment_text`] into `max_tokens` (estimated), keeping whole lines.
+#[must_use]
+pub fn read_assignment_packet(layout: &JobLayout, max_tokens: u64) -> AssignmentPacket {
+    // Windows files use CRLF. Quotations and table rows must match whatever the line ending.
+    let assignment = read_assignment_text(layout).replace("\r\n", "\n");
+    let (text, truncated) = fit_lines_to_tokens(&assignment, max_tokens);
+    AssignmentPacket { text, truncated }
+}
+
 /// Copies text and unread attachments into `brief/`, writes `framing-brief.md`,
 /// `requirements.json`, `profile-bind.json`, `questions.json`, and `meta.json`.
 ///

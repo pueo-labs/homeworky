@@ -82,4 +82,4 @@ cargo test -p homeworky-routes --locked
 cargo test -p homeworky-routes --no-default-features --locked
 ```
 
-Platform verification note: local verification ran on Windows x86_64; macOS arm64, Linux x86_64, and Linux arm64 runs execute through `.github/workflows/ci.yml` on PR CI, and installed macOS/Linux host checks remain tracked in Issue `#50`.
+Platform verification note: local verification ran on Windows x86_64, and on an installed Arch-based Linux x86_64 laptop on January 1, 2027 (kernel 7.3.10, Rust 1.101.0), where both commands above passed: 22 tests with the hybrid group and 18 without it. macOS arm64, Linux x86_64, and Linux arm64 runs execute through `.github/workflows/ci.yml` on PR CI. An installed macOS host check remains tracked in Issue `#50`.

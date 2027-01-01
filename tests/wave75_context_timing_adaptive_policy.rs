@@ -298,6 +298,7 @@ fn issue40_short_direct_question_uses_adaptive_fast_path_instead_of_13_calls() {
             stage_policy: None,
             version_models: Vec::new(),
             max_turns: None,
+            review: false,
         },
         |_| {},
     )
