@@ -1062,16 +1062,17 @@ impl Evidence {
                     .any(|(x, d)| (x - v).abs() <= n.half_unit(d) * 1.02)
             };
             stated(n, &self.pool)
-                || self.pool.iter().take(60).any(|(a, _)| {
-                    self.pool.iter().take(60).any(|(b, _)| {
-                        a.values().any(|(x, _)| {
-                            b.values().any(|(y, _)| {
-                                fits(x + y)
-                                    || fits(x - y)
-                                    || fits(x * y)
-                                    || y != 0.0 && (fits(x / y) || fits(x / y * 100.0))
+                || self.pool.iter().enumerate().take(60).any(|(i, (a, _))| {
+                    self.pool.iter().enumerate().take(60).any(|(j, (b, _))| {
+                        i != j
+                            && a.values().any(|(x, _)| {
+                                b.values().any(|(y, _)| {
+                                    fits(x + y)
+                                        || fits(x - y)
+                                        || fits(x * y)
+                                        || y != 0.0 && (fits(x / y) || fits(x / y * 100.0))
+                                })
                             })
-                        })
                     })
                 })
         })
@@ -1141,9 +1142,9 @@ pub(crate) fn unused_figures(assignment: &str, draft: &str) -> Vec<String> {
     for n in numbers(&norm) {
         let limit = n.values().any(|(v, _)| {
             [limits.word_min, limits.word_max]
-                .iter()
+                .into_iter()
                 .flatten()
-                .any(|w| close(v, *w as f64))
+                .any(|w| u32::try_from(w).is_ok_and(|w| close(v, f64::from(w))))
         });
         // Small counts, and years, which mostly say when a source was published.
         let plain = n.values().any(|(v, d)| {
@@ -1163,6 +1164,49 @@ pub(crate) fn unused_figures(assignment: &str, draft: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether the text says that one number is smaller or larger than another and has it backwards.
+pub(crate) fn compares_wrongly(text: &str) -> bool {
+    const SMALLER: [&str; 4] = [" less than ", " smaller than ", " lower than ", " < "];
+    const LARGER: [&str; 4] = [" greater than ", " larger than ", " higher than ", " > "];
+    let norm = Norm::new(text);
+    // A divisor such as the 2 in `n(HCl)/2 (0.04)` names the quantity. It is not its value.
+    let nums: Vec<Number> = numbers(&norm)
+        .into_iter()
+        .filter(|n| n.start == 0 || norm.low[n.start - 1] != '/')
+        .collect();
+    let at = |words: &str| {
+        let pattern: Vec<char> = words.chars().collect();
+        norm.low
+            .windows(pattern.len())
+            .enumerate()
+            .filter(|(_, w)| *w == pattern.as_slice())
+            .map(|(i, _)| (i, i + pattern.len()))
+            .collect::<Vec<_>>()
+    };
+    let backwards = |(start, end): (usize, usize), smaller: bool| {
+        let left = nums.iter().rfind(|n| n.end <= start);
+        let right = nums.iter().find(|n| n.start >= end);
+        let (Some(a), Some(b)) = (left, right) else {
+            return false;
+        };
+        start - a.end <= 8
+            && b.start - end <= 24
+            && a.percent == b.percent
+            && !a.values().any(|(x, _)| {
+                b.values()
+                    .any(|(y, _)| if smaller { x <= y } else { x >= y })
+            })
+    };
+    SMALLER
+        .iter()
+        .flat_map(|w| at(w))
+        .any(|p| backwards(p, true))
+        || LARGER
+            .iter()
+            .flat_map(|w| at(w))
+            .any(|p| backwards(p, false))
 }
 
 /// The draft with LaTeX math written as plain text.

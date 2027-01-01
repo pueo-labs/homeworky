@@ -29,7 +29,7 @@ use crate::json::{self, JsonValue};
 use crate::passages::{bounded_unicode_excerpt, sha256_hex};
 use crate::paths::{JobLayout, write_atomic};
 use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry_with_meta};
-use crate::quality::{Evidence, plain_math, score_draft, unused_figures};
+use crate::quality::{Evidence, compares_wrongly, plain_math, score_draft, unused_figures};
 use crate::retention::now_epoch_secs;
 use crate::routes::{ModelReply, ModelRequest, RouteAdapter, RouteError};
 use crate::schema::Requirements;
@@ -115,6 +115,15 @@ pub struct DroppedFinding {
     pub claim: String,
     /// Why it was dropped.
     pub reason: String,
+}
+
+impl DroppedFinding {
+    fn new(claim: &str, reason: &str) -> Self {
+        Self {
+            claim: bounded_unicode_excerpt(claim, 240),
+            reason: reason.to_owned(),
+        }
+    }
 }
 
 /// Result of one independent review.
@@ -506,6 +515,7 @@ const RETRACTIONS: &[&str] = &[
     "is correct",
     "are correct",
     "is accurate",
+    "is indeed",
     "not a factual error",
     "not an error",
     "not incorrect",
@@ -536,6 +546,8 @@ struct Claim<'a> {
 /// The texts a claim is checked against.
 struct Ground<'a> {
     text: &'a str,
+    /// Figures of the draft that neither the assignment nor a calculation supports.
+    invented: Evidence,
     draft: Evidence,
     assignment: Evidence,
 }
@@ -551,9 +563,17 @@ impl Ground<'_> {
         if c.conclusion == "draft_is_right" || speaks_of(RETRACTIONS) {
             return Err("the reviewer takes it back while explaining it");
         }
+        if compares_wrongly(c.problem) || compares_wrongly(c.expected) {
+            return Err("its explanation compares two numbers the wrong way round");
+        }
         let figures = score_draft(self.text, &[], &[], c.quote);
         let miscalculated = !figures.equations_wrong.is_empty();
-        let confirmed = miscalculated || !figures.unsupported.is_empty();
+        // Supported nowhere in the draft either, where the steps may stand in another paragraph.
+        let invented = figures
+            .unsupported
+            .iter()
+            .any(|n| self.invented.quantities(n).0 > 0);
+        let confirmed = miscalculated || invented;
         // A right sum can still be the wrong sum, so a reviewer with another answer is heard.
         let other_answer = self.assignment.supports_a_quantity(c.expected)
             && Evidence::new(c.quote).quantities(c.expected).1 > 0;
@@ -575,11 +595,16 @@ impl Ground<'_> {
             if cut_short {
                 return Err("the draft already says what the reviewer expects");
             }
-            if known + unknown > 0
-                && !self.assignment.supports_a_quantity(c.expected)
-                && !miscalculated
-            {
-                return Err("the value it expects does not follow from the assignment");
+            let cited = Evidence::new(c.evidence);
+            let source = if self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM) {
+                &cited
+            } else {
+                &self.assignment
+            };
+            if known + unknown > 0 && !miscalculated && !source.supports_a_quantity(c.expected) {
+                return Err(
+                    "the value it expects does not follow from the assignment text it cites",
+                );
             }
         }
         if speaks_of(LENGTH_WORDS) {
@@ -595,6 +620,20 @@ impl Ground<'_> {
             return Err("it names no assignment text that the passage contradicts");
         }
         Ok(confirmed)
+    }
+
+    /// The part of `quote` that the reviewer took from the assignment and the draft does not say.
+    /// Small models read an assignment and believe they read the draft.
+    fn read_in_assignment<'q>(&self, quote: &'q str) -> Option<&'q str> {
+        quote
+            .split("...")
+            .flat_map(|part| part.split('\u{2026}'))
+            .map(str::trim)
+            .find(|part| {
+                !self.draft.holds(part, MIN_QUOTE_ALNUM)
+                    && self.assignment.holds(part, 5 * MIN_QUOTE_ALNUM)
+                    && (self.draft.quantities(part).1 > 0 || self.draft.word_overlap(part) < 60)
+            })
     }
 
     /// Why a complaint about a requirement cannot stand.
@@ -632,18 +671,16 @@ fn check_reply(
 
     let ground = Ground {
         text: assignment,
+        invented: Evidence::new(
+            &score_draft(assignment, &[], &[], draft)
+                .unsupported
+                .join("; "),
+        ),
         draft: Evidence::new(draft),
         assignment: Evidence::new(assignment),
     };
     let doc = IndexedDocument::parse(draft);
     let mut dropped: Vec<DroppedFinding> = Vec::new();
-    let drop = |dropped: &mut Vec<DroppedFinding>, claim: &str, reason: &str| {
-        dropped.push(DroppedFinding {
-            claim: bounded_unicode_excerpt(claim, 240),
-            reason: reason.to_owned(),
-        });
-    };
-
     let mut issues: Vec<ReviewIssue> = Vec::new();
     let mut refuted: Vec<&str> = Vec::new();
     for r in val.get_array("issues").unwrap_or(&[]) {
@@ -660,7 +697,7 @@ fn check_reply(
             Ok(confirmed) => confirmed,
             Err(reason) => {
                 refuted.push(claim.quote);
-                drop(&mut dropped, claim.problem, reason);
+                dropped.push(DroppedFinding::new(claim.problem, reason));
                 continue;
             }
         };
@@ -678,6 +715,36 @@ fn check_reply(
         });
     }
 
+    let items = check_items(
+        replies,
+        reqs,
+        draft,
+        &ground,
+        &issues,
+        &refuted,
+        &mut dropped,
+    );
+    let nothing_backed = items.iter().all(|i| i.verdict == ReviewVerdict::Unverified);
+    if !items.is_empty() && issues.is_empty() && nothing_backed {
+        return Err("no verdict was backed by the draft".into());
+    }
+    Ok(CheckedReply {
+        items,
+        issues,
+        dropped,
+    })
+}
+
+/// Checks the verdict on every requirement. One that cannot be backed becomes unverified.
+fn check_items(
+    replies: &[JsonValue],
+    reqs: &Requirements,
+    draft: &str,
+    ground: &Ground<'_>,
+    issues: &[ReviewIssue],
+    refuted: &[&str],
+    dropped: &mut Vec<DroppedFinding>,
+) -> Vec<ReviewItem> {
     let limits = &reqs.format_rules;
     let words = crate::helpers::count_words(draft) as u64;
     let within_limit =
@@ -700,9 +767,20 @@ fn check_reply(
             missing
         }
         .to_owned();
+        if verdict == ReviewVerdict::Met
+            && !found
+            && let Some(part) = ground.read_in_assignment(quote)
+        {
+            verdict = ReviewVerdict::Partial;
+            note = format!("The assignment says this and the draft does not: \"{part}\"");
+        }
         let open = matches!(verdict, ReviewVerdict::NotMet | ReviewVerdict::Partial);
         // Issues that fell do not pull their requirement down with them.
-        let fell = refuted.contains(&quote) && !issues.iter().any(|i| i.quote == quote);
+        let stands = issues.iter().find(|i| i.quote == quote);
+        if let Some(issue) = stands.filter(|_| open && missing.is_empty()) {
+            note.clone_from(&issue.problem);
+        }
+        let fell = refuted.contains(&quote) && stands.is_none();
         let doubt = if verdict == ReviewVerdict::Met && !found {
             Some("the reviewer called this met but quoted nothing found in the draft")
         } else if !open {
@@ -715,11 +793,8 @@ fn check_reply(
             ground.disprove_gap(missing, within_limit)
         };
         if let Some(reason) = doubt {
-            drop(
-                &mut dropped,
-                &format!("{id} {}: {note}", verdict.as_str()),
-                reason,
-            );
+            let claim = format!("{id} {}: {note}", verdict.as_str());
+            dropped.push(DroppedFinding::new(&claim, reason));
             verdict = ReviewVerdict::Unverified;
             note = format!("Could not be confirmed: {reason}.");
         } else if reply.is_none() {
@@ -737,15 +812,7 @@ fn check_reply(
             note: bounded_unicode_excerpt(&note, 300),
         });
     }
-    let nothing_backed = items.iter().all(|i| i.verdict == ReviewVerdict::Unverified);
-    if !items.is_empty() && issues.is_empty() && nothing_backed {
-        return Err("no verdict was backed by the draft".into());
-    }
-    Ok(CheckedReply {
-        items,
-        issues,
-        dropped,
-    })
+    items
 }
 
 const REVIEW_SYSTEM: &str = "You are an independent reviewer. You did not write this draft. Compare it with the assignment and report what a careful reader would catch.\n\

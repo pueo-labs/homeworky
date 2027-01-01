@@ -2110,7 +2110,7 @@ where
         && crate::adaptive::is_short_worksheet(
             &reqs,
             &crate::intake::read_assignment_text(layout),
-            &profile.effective_level(),
+            profile.effective_level(),
         );
     let use_direct_fast_path = !policy_cfg.force_full_pipeline
         && policy_cfg.mode != ExecutionMode::Classic

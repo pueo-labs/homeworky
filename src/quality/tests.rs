@@ -44,7 +44,10 @@ fn one_quantity_reads_the_same_in_every_notation() {
     }
     assert!(close(read("$110 million")[0].0, 1.1e8));
     assert!(close(read("$14.4M")[0].0, 1.44e7));
-    assert!(read("MgCl2 and H2 on 2026-12-07 at 16:30 [S1]\n1. First\n### 2. Second").is_empty());
+    assert_eq!(
+        read("MgCl2 and H2 on 2026-12-07 at 16:30 [S1]\n1. First\n### 2. Second"),
+        Vec::<(f64, bool)>::new()
+    );
 }
 
 #[test]
@@ -205,7 +208,7 @@ fn an_essay_gets_credit_for_facts_and_loses_it_for_invented_figures() {
         &["A survey found 61% agreement.".into()],
         "The survey found 61% agreement.",
     );
-    assert!(cited.unsupported.is_empty());
+    assert_eq!(cited.unsupported, Vec::<String>::new());
 }
 
 #[test]
@@ -286,5 +289,24 @@ fn hostile_input_is_bounded() {
         assert_eq!(r.facts_used, 0);
         assert!(json::parse(&r.to_json().to_pretty_string()).is_ok());
         assert!(r.render_text().contains("not a grade"));
+    }
+}
+
+#[test]
+fn backwards_comparisons_are_noticed() {
+    for wrong in [
+        "since n(Mg)/1 (0.0494) is less than n(HCl)/2 (0.0400), Mg runs out",
+        "0,0494 < 0,0400",
+        "26% is greater than 29%",
+    ] {
+        assert!(compares_wrongly(wrong), "{wrong}");
+    }
+    for right in [
+        "0.0400 < 0.0494",
+        "The 400 is less than the 4,800 in Document B",
+        "29% is larger than 5",
+        "less than 400",
+    ] {
+        assert!(!compares_wrongly(right), "{right}");
     }
 }

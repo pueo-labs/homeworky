@@ -221,7 +221,6 @@ fn tidy(text: &[char]) -> Vec<char> {
         let (c, next) = (text[i], text.get(i + 1).copied().unwrap_or(' '));
         let prev = out.last().copied().unwrap_or(' ');
         match c {
-            '$' | '`' | '\r' | '\u{200b}' => {}
             '*' if next == '*' => i += 1,
             // A multiplication sign has the same spacing on both sides. Emphasis does not.
             '*' if prev == ' ' && next == ' '
@@ -229,7 +228,7 @@ fn tidy(text: &[char]) -> Vec<char> {
             {
                 out.push('\u{00d7}');
             }
-            '*' => {}
+            '$' | '`' | '\r' | '\u{200b}' | '*' => {}
             '_' if !(prev.is_alphanumeric() && next.is_alphanumeric()) => {}
             '\u{00b2}' => out.extend(['^', '2']),
             '\u{00b3}' => out.extend(['^', '3']),
@@ -389,7 +388,7 @@ pub(super) fn numbers(text: &Norm) -> Vec<Number> {
             continue;
         }
         let start = i;
-        let run = |from: usize| (from..).take_while(|k| digit(*k)).count();
+        let run = |from: usize| (from..low.len()).take_while(|k| digit(*k)).count();
         i += run(i);
         let mut spaced = i - start <= 3;
         while let Some(sep) = low.get(i) {
@@ -494,6 +493,7 @@ struct Placed {
     at: (usize, usize),
 }
 
+#[allow(clippy::too_many_lines)]
 fn pieces(text: &Norm, nums: &[Number], range: (usize, usize)) -> Vec<Vec<Placed>> {
     let low = &text.low;
     let mut sides = vec![Vec::new()];
@@ -529,7 +529,7 @@ fn pieces(text: &Norm, nums: &[Number], range: (usize, usize)) -> Vec<Vec<Placed
                 n.end
             };
             in_unit = false;
-            if low.get(i).is_some_and(|c| c.is_ascii_alphabetic())
+            if low.get(i).is_some_and(char::is_ascii_alphabetic)
                 && !low.get(i + 1).is_some_and(|c| c.is_alphabetic())
                 && !matches!(low[i], 'g' | 'm' | 's' | 'l' | 'j' | 'k' | 'h')
             {

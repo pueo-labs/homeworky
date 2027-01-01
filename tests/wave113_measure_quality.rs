@@ -308,6 +308,8 @@ fn a_right_calculation_and_a_change_of_mind_are_not_findings() {
 
 #[test]
 fn a_gap_is_kept_only_when_the_draft_really_lacks_it() {
+    use ReviewVerdict::{Met, NotMet, Partial, Unverified};
+
     let dir = temp("gaps");
     let job = intake(&dir, DBQ);
     let without_c = {
@@ -335,7 +337,6 @@ fn a_gap_is_kept_only_when_the_draft_really_lacks_it() {
         let (items, _, _) = parse_review_reply(&raw, &job.requirements, draft, DBQ).unwrap();
         ["T1", "T2", "T3", "R1", "R4"].map(|id| items.iter().find(|i| i.id == id).unwrap().verdict)
     };
-    use ReviewVerdict::{Met, NotMet, Partial, Unverified};
     assert_eq!(
         verdicts(DRAFT),
         [Met, Unverified, Unverified, Unverified, Unverified]
@@ -345,6 +346,31 @@ fn a_gap_is_kept_only_when_the_draft_really_lacks_it() {
         NotMet,
         "the real omission must survive"
     );
+    // The reviewer reads the assignment and takes it for the draft.
+    let mistaken = reply(
+        &[],
+        &[
+            THESIS,
+            [
+                "T3",
+                "counterargument... dedicated bus rapid transit corridors could serve lower-density outer neighborhoods sooner",
+                "",
+                "met",
+            ],
+        ],
+    );
+    let third = |draft: &str| {
+        let (items, _, _) = parse_review_reply(&mistaken, &job.requirements, draft, DBQ).unwrap();
+        items.into_iter().find(|i| i.id == "T3").unwrap()
+    };
+    assert_eq!(third(&without_c).verdict, Partial);
+    assert!(third(&without_c).note.contains("bus rapid transit"));
+    assert_eq!(
+        third(DRAFT).verdict,
+        Unverified,
+        "the draft says it in its own words"
+    );
+
     // Cut to a stub, the length complaint is true.
     let stub: String = DRAFT.lines().take(3).collect::<Vec<_>>().join("\n");
     assert_eq!(verdicts(&stub)[4], Partial);
@@ -383,7 +409,7 @@ fn saved_replies_are_checked_again_without_a_model() {
     }
     assert_eq!(first.cases.len(), 10);
     assert_eq!(first.cases[0].kind, "clean");
-    assert!(first.cases[0].false_alarms.is_empty());
+    assert_eq!(first.cases[0].false_alarms, Vec::<String>::new());
     assert_eq!(first.cases[1].caught, Some(true));
     assert!(first.cases[2].unavailable.is_some());
     assert!(first.render_markdown().contains("Caught 1 of 8"));
@@ -536,7 +562,10 @@ fn only_short_worksheets_skip_planning() {
 
     let dir = temp("parts");
     let job = intake(&dir, ALGEBRA);
-    assert!(unanswered_parts(&job.requirements, WORKSHEET_ANSWER).is_empty());
+    assert_eq!(
+        unanswered_parts(&job.requirements, WORKSHEET_ANSWER),
+        Vec::<u64>::new()
+    );
     assert_eq!(
         unanswered_parts(
             &job.requirements,

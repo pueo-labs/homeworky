@@ -10,8 +10,7 @@
      "find": "34% fewer",
      "replace": "43% fewer",
      "marks": [
-      "43%",
-      "34%"
+      "43%"
      ],
      "requirements": [
       "T1",
@@ -24,8 +23,7 @@
      "find": "$110 million",
      "replace": "$11 million",
      "marks": [
-      "$11 million",
-      "110 million"
+      "$11 million"
      ],
      "requirements": [
       "T3",
@@ -76,8 +74,7 @@
      "replace": "\\approx 0,0594 \\text{ mol}$$",
      "marks": [
       "0,0594",
-      "0.0594",
-      "0,0494"
+      "0.0594"
      ],
      "requirements": [
       "T1",
@@ -91,8 +88,7 @@
      "marks": [
       "80,0",
       "80.0",
-      "80%",
-      "90,0"
+      "80%"
      ],
      "requirements": [
       "T2",
@@ -140,8 +136,7 @@
      "find": "covers only 24%",
      "replace": "covers only 42%",
      "marks": [
-      "42%",
-      "24%"
+      "42%"
      ],
      "requirements": [
       "T2",
@@ -154,8 +149,7 @@
      "find": "Conversely, a targeted off-peak subsidy retains $2.50 fare revenue during peak hours.",
      "replace": "Conversely, a targeted off-peak subsidy retains $1.00 fare revenue during peak hours.",
      "marks": [
-      "$1.00 fare",
-      "$2.50"
+      "$1.00 fare"
      ],
      "requirements": [
       "T1",
@@ -190,8 +184,7 @@
      "find": "reservaron los cargos mas altos a funcionarios peninsulares",
      "replace": "reservaron los cargos mas altos a funcionarios criollos",
      "marks": [
-      "funcionarios criollos",
-      "peninsulares"
+      "funcionarios criollos"
      ],
      "requirements": [
       "T2",
@@ -203,8 +196,7 @@
      "find": "El Documento 1, emitido por el Cabildo de Buenos Aires en mayo de 1810,",
      "replace": "El Documento 1, emitido por el Cabildo de Caracas en mayo de 1810,",
      "marks": [
-      "Cabildo de Caracas",
-      "Buenos Aires"
+      "Cabildo de Caracas"
      ],
      "requirements": [
       "T2",
@@ -239,8 +231,7 @@
      "find": "介護職員不足率も41.0%",
      "replace": "介護職員不足率も14.0%",
      "marks": [
-      "14.0%",
-      "41.0%"
+      "14.0%"
      ],
      "requirements": [
       "T1",
@@ -253,8 +244,7 @@
      "replace": "モデルBで-13%",
      "marks": [
       "-13%",
-      "13%",
-      "31%"
+      "13%"
      ],
      "requirements": [
       "T1",
