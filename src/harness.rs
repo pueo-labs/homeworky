@@ -2887,12 +2887,14 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
 
     // Best-of-Last-K rollback safeguard (ARISE-inspired): if a late turn introduced hard check
     // failures or dropped the SRaR rubric score noticeably below an earlier verified snapshot,
-    // automatically restore the highest-scoring verified draft.
+    // automatically restore the highest-scoring verified draft. Never trade a finished draft for a
+    // snapshot with fewer sections: the missing part may be a whole required task.
     let mut final_check =
         evaluate_draft_checks(layout, reqs, &sources, &JsonValue::Object(Vec::new()));
     let mut rolled_back_to_best = false;
     if let Some(best) = best_snapshot
         && !best.sections.is_empty()
+        && best.sections.len() >= workspace.sections.len()
         && (final_check.hard_failure_count > best.hard_failures
             || (final_check.hard_failure_count == best.hard_failures
                 && final_check.scoreboard.score_pct.saturating_add(5) < best.score_pct))
@@ -3025,6 +3027,11 @@ fn update_best_snapshot_and_detect_loop(
     *last_rubric_score = verdict.scoreboard.score_pct;
     let is_better = match best {
         None => true,
+        // A draft that is still being written can outscore the finished one on keywords and word
+        // limits. More sections always replace an earlier, shorter snapshot.
+        Some(prev) if workspace.sections.len() != prev.sections.len() => {
+            workspace.sections.len() > prev.sections.len()
+        }
         Some(prev) => {
             verdict.hard_failure_count < prev.hard_failures
                 || (verdict.hard_failure_count == prev.hard_failures

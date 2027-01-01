@@ -80,10 +80,13 @@ fn pasted(text: &str) -> Vec<IntakeSource> {
     }]
 }
 
+/// One tool call the scripted writer makes: tool name, then named string arguments.
+type ScriptedCall = (&'static str, Vec<(&'static str, String)>);
+
 /// Scripted route: `chat` feeds the writer, `calls` feeds reviewer and QA. Records every prompt.
 #[derive(Default)]
 struct Scripted {
-    chat: Mutex<Vec<(&'static str, Vec<(&'static str, String)>)>>,
+    chat: Mutex<Vec<ScriptedCall>>,
     reviews: Mutex<Vec<String>>,
     seen_chat: Mutex<Vec<ChatRequest>>,
     seen_calls: Mutex<Vec<ModelRequest>>,
@@ -169,14 +172,14 @@ fn run_agent(j: &Job, route: &Scripted, review: bool) -> String {
     fs::read_to_string(j.intake.layout.draft_dir().join("full-draft.md")).unwrap()
 }
 
-fn section(body: &str) -> (&'static str, Vec<(&'static str, String)>) {
+fn section(body: &str) -> ScriptedCall {
     (
         "write_section",
         vec![("heading", "Density".into()), ("body", body.into())],
     )
 }
 
-fn finish() -> (&'static str, Vec<(&'static str, String)>) {
+fn finish() -> ScriptedCall {
     ("finish_draft", vec![("summary", "done".into())])
 }
 
@@ -429,4 +432,36 @@ fn finished_draft_survives_a_failed_reviewer() {
                 .is_file()
         );
     }
+}
+
+#[test]
+fn rollback_never_drops_a_finished_section() {
+    // From a live run: two sections passed every check, the third pushed the draft over the word
+    // limit, and the rollback delivered the draft without its counterargument.
+    let limited = LAB.replace("Tasks:", "Write 20 to 40 words.\n\nTasks:");
+    let j = job("rollback", pasted(&limited));
+    let part = |heading: &str, body: &str| {
+        (
+            "write_section",
+            vec![("heading", heading.to_owned()), ("body", body.to_owned())],
+        )
+    };
+    let route = Scripted {
+        chat: Mutex::new(vec![
+            part(
+                "Density",
+                "Calculate the density of copper in g/cm^3 by dividing mass by volume: 17.9 / 2.0 = 8.95, which rounds to 9.0 g/cm^3 for this copper sample.",
+            ),
+            part(
+                "Limits",
+                "COUNTERARGUMENT The volume reading has only two significant figures, so a small misreading of the water line would move the answer by several tenths, and a trapped bubble would lower it further still.",
+            ),
+            finish(),
+            finish(),
+            finish(),
+        ]),
+        ..Scripted::default()
+    };
+    let draft = run_agent(&j, &route, false);
+    assert!(draft.contains("COUNTERARGUMENT"), "{draft}");
 }
