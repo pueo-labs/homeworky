@@ -41,7 +41,7 @@ Homework is not only essays, and not everyone can type. A kindergartner talks, p
 | Draw a picture, graph or diagram | Tables only | Graphs, number lines, geometry figures, labeled diagrams and simple drawings as SVG and PNG, built from checked data so labels and values are right |
 | Slides or a poster | Not supported | A short deck or one-page poster from a finished draft |
 
-Build order: voice and the spoken path first, because without them the youngest learners cannot use the app at all. Then PDF forms, typeset math, figures, camera, slides and video. All of it stays local and optional, and the core keeps zero external dependencies.
+Tracked in [#75](https://github.com/pueo-labs/homeworky/issues/75) (voice and early learners) and [#76](https://github.com/pueo-labs/homeworky/issues/76) (everything else). Build order: voice and the spoken path first, because without them the youngest learners cannot use the app at all. Then PDF forms, typeset math, figures, camera, slides and video. All of it stays local and optional, and the core keeps zero external dependencies.
 
 Done when a test set with at least five real-looking assignments per row passes a check of the finished file, opened and rendered, from kindergarten through graduate level. For the spoken path, a child who cannot read finishes a worksheet with a grown-up nearby and no typing.
 
@@ -92,6 +92,7 @@ Done when a run can be started, left and collected from a second client without 
 | Item | What is left |
 | --- | --- |
 | Live appearance ([#57](https://github.com/pueo-labs/homeworky/issues/57)) | Real Windows and macOS sessions, and more Linux desktops |
+| Narrow windows ([#77](https://github.com/pueo-labs/homeworky/issues/77)) | Keep every control and the full draft reachable below 980 pixels |
 | Hybrid post-quantum TLS ([#50](https://github.com/pueo-labs/homeworky/issues/50)) | An installed macOS check, and a provider call the owner has approved |
 | Copied balances ([#55](https://github.com/pueo-labs/homeworky/issues/55)) | Time real readers finding a changed input, and count false alerts |
 | Installers | Signed Windows and macOS packages, Linux `.AppImage` and `.deb` |

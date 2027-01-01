@@ -106,4 +106,5 @@ macOS still need their own sessions.
 
 The same session showed a layout limit. A tiling desktop can make the
 window narrower than its 980 pixel minimum, and then the toolbar and the
-draft are cut off at the right edge.
+draft are cut off at the right edge
+([#77](https://github.com/pueo-labs/homeworky/issues/77)).
