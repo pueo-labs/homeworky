@@ -62,7 +62,7 @@ impl RecomputeReport {
         self.checked + self.not_checked.len()
     }
 
-    /// Counts of unchecked equations by reason, such as `2 has a variable`.
+    /// Counts of unchecked equations by reason, such as `has a variable: 2`.
     #[must_use]
     pub fn not_checked_summary(&self) -> String {
         let mut counts: BTreeMap<NotChecked, usize> = BTreeMap::new();
@@ -71,7 +71,7 @@ impl RecomputeReport {
         }
         counts
             .iter()
-            .map(|(reason, n)| format!("{n}: {}", reason.reason()))
+            .map(|(reason, n)| format!("{}: {n}", reason.reason()))
             .collect::<Vec<_>>()
             .join("; ")
     }

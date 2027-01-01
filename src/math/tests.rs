@@ -411,7 +411,7 @@ fn the_report_says_what_was_not_checked() {
     assert!(text.contains("Recomputed 2 of 4 equation(s)"), "{text}");
     assert!(text.contains("1 to check"), "{text}");
     assert!(text.contains("the left side works out to 6"), "{text}");
-    assert!(text.contains("2: has a variable"), "{text}");
+    assert!(text.contains("has a variable: 2"), "{text}");
     assert_eq!(recompute_markdown("no math").to_markdown(), None);
 }
 
