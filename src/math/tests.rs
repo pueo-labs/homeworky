@@ -424,3 +424,83 @@ fn other_tools_get_plain_dollar_delimiters() {
         "A $x^2$, $y = 1$, $$z = 3$$ and $\\weird{x}$."
     );
 }
+
+#[test]
+fn common_commands_show_their_symbol() {
+    for (source, want) in [
+        (r"a \neq b", "a ≠ b"),
+        (r"a \not= b", "a ≠ b"),
+        (r"a \leq b \geq c", "a ≤ b ≥ c"),
+        (r"a \approx b", "a ≈ b"),
+        (r"a \equiv b", "a ≡ b"),
+        (r"a \propto b", "a ∝ b"),
+        (r"a \in B", "a ∈ B"),
+        (r"a \not\in B", "a ∉ B"),
+        (r"A \subseteq B", "A ⊆ B"),
+        (r"A \cup B \cap C", "A ∪ B ∩ C"),
+        (r"a \pm b \mp c", "a ± b ∓ c"),
+        (r"a \div b \cdot c", "a ÷ b · c"),
+        (r"a \Rightarrow b", "a ⇒ b"),
+        (r"a \iff b", "a ⇔ b"),
+        (r"\infty", "∞"),
+        (r"\alpha + \beta = \Omega", "α + β = Ω"),
+        (r"\lfloor x \rfloor", "⌊x⌋"),
+        (r"\lceil x \rceil", "⌈x⌉"),
+        (r"\left\{ x \right\}", "{x}"),
+        (r"\sqrt[3]{8} = 2", "∛(8) = 2"),
+        (r"\ce{H2O}", "H₂O"),
+        (r"\ce{2H2 + O2 -> 2H2O}", "2H₂ + O₂ → 2H₂O"),
+    ] {
+        assert_eq!(show(source), want, "{source}");
+    }
+}
+
+#[test]
+fn symbols_are_spoken_as_words() {
+    for (source, want) in [
+        (r"a \neq b", "a does not equal b"),
+        ("a < b", "a is less than b"),
+        ("a > b", "a is greater than b"),
+        (r"a \leq b", "a is less than or equal to b"),
+        (r"a \geq b", "a is greater than or equal to b"),
+        (r"a \approx b", "a is approximately equal to b"),
+        (r"a \equiv b", "a is congruent to b"),
+        (r"a \sim b", "a is similar to b"),
+        (r"a \propto b", "a is proportional to b"),
+        (r"a \to b", "a goes to b"),
+        (r"a \Rightarrow b", "a implies b"),
+        (r"a \iff b", "a if and only if b"),
+        (r"a \in B", "a is in B"),
+        (r"a \notin B", "a is not in B"),
+        (r"A \subset B", "A is a subset of B"),
+        (r"A \cup B", "A union B"),
+        (r"A \cap B", "A intersect B"),
+        (r"a \pm b", "a plus or minus b"),
+        (r"a \div b", "a divided by b"),
+        (r"a \cdot b", "a times b"),
+        (r"\infty", "infinity"),
+        (r"\sin x", "sine x"),
+        (r"\ln x", "natural log x"),
+        (r"x^3", "x cubed"),
+        (r"x^{n+1}", "x to the power n plus 1, end power"),
+        (r"90^\circ", "90 degrees"),
+        (r"\sqrt[3]{8}", "the cube root of 8"),
+        (r"\sqrt[4]{8}", "the root with index 4 of 8"),
+        (r"\binom{5}{2}", "5 choose 2"),
+        (r"\vec{v}", "v vector"),
+        (r"\hat{y}", "y hat"),
+        (r"\bar{x}", "x bar"),
+        (r"\lfloor x \rfloor", "the floor of x end floor"),
+        (r"\lceil x \rceil", "the ceiling of x end ceiling"),
+        (
+            r"\begin{cases} 1 & x \\ 2 & y \end{cases}",
+            "by cases, case 1, 1, x; case 2, 2, y, end",
+        ),
+        (
+            r"\begin{aligned} x &= 1 \\ y &= 2 \end{aligned}",
+            "x equals 1; then y equals 2",
+        ),
+    ] {
+        assert_eq!(say(source), want, "{source}");
+    }
+}
