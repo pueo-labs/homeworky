@@ -644,7 +644,7 @@ impl Parser {
             self.skip_command(&name);
             name
         } else {
-            let c = self.peek().map(String::from).unwrap_or_default();
+            let c = self.peek().map_or_default(String::from);
             self.pos += 1;
             c
         };
@@ -716,8 +716,9 @@ impl Parser {
             let name = self.command_name().ok_or(bad.clone())?;
             self.skip_command(&name);
             return match command_symbol(&name) {
-                Some((text, SymbolClass::Open | SymbolClass::Close)) => Ok(text),
-                Some((text @ ("|" | "‖"), _)) => Ok(text),
+                Some((text, SymbolClass::Open | SymbolClass::Close) | (text @ ("|" | "‖"), _)) => {
+                    Ok(text)
+                }
                 _ => Err(bad),
             };
         }

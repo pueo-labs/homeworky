@@ -531,7 +531,7 @@ fn is_prose(body: &str) -> bool {
     };
     if words
         .iter()
-        .map(|w| clean(w))
+        .map(&clean)
         .any(|w| w.len() > 1 && COMMON.contains(&w.as_str()))
     {
         return true;

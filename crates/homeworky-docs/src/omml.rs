@@ -378,10 +378,9 @@ fn push_grid(out: &mut String, kind: GridKind, rows: &[Vec<MathNode>]) {
     for column in 0..columns {
         let side = match kind {
             GridKind::Matrix { .. } => "center",
-            GridKind::Cases => "left",
             GridKind::Aligned if columns == 1 => "center",
             GridKind::Aligned if column % 2 == 0 => "right",
-            GridKind::Aligned => "left",
+            GridKind::Cases | GridKind::Aligned => "left",
         };
         let _ = write!(
             out,

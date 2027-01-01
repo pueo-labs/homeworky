@@ -233,8 +233,7 @@ fn fraction_text(num: &MathNode, den: &MathNode) -> String {
 /// `d` or `dx`, so that a derivative reads `dy/dx`.
 fn is_differential(node: &MathNode) -> bool {
     match node.items() {
-        [MathNode::Ident(d)] => d == "d",
-        [MathNode::Ident(d), MathNode::Ident(_)] => d == "d",
+        [MathNode::Ident(d)] | [MathNode::Ident(d), MathNode::Ident(_)] => d == "d",
         _ => false,
     }
 }
@@ -251,13 +250,13 @@ fn grouped(node: &MathNode) -> String {
 
 fn is_unit(node: &MathNode) -> bool {
     match node {
+        MathNode::Accent(AccentKind::Boxed | AccentKind::Cancel, body) => is_unit(body),
         MathNode::Number(_)
         | MathNode::Ident(_)
         | MathNode::Bold(_)
         | MathNode::Root { .. }
-        | MathNode::Binomial(..) => true,
-        MathNode::Accent(AccentKind::Boxed | AccentKind::Cancel, body) => is_unit(body),
-        MathNode::Accent(..) => true,
+        | MathNode::Binomial(..)
+        | MathNode::Accent(..) => true,
         MathNode::Symbol { class, .. } => *class == SymbolClass::Ordinary,
         MathNode::Text(t) => !t.trim().contains([' ', '/', '+', '-']),
         MathNode::Fenced { open, close, .. } => !open.is_empty() && !close.is_empty(),

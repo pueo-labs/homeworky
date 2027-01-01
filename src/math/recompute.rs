@@ -413,11 +413,11 @@ impl Quantity {
         }
     }
 
-    fn times(self, rhs: Self) -> Result<Self, NotChecked> {
+    fn times(self, rhs: &Self) -> Result<Self, NotChecked> {
         self.product(rhs, Number::times, SiDimension::checked_mul, "")
     }
 
-    fn over(self, rhs: Self) -> Result<Self, NotChecked> {
+    fn over(self, rhs: &Self) -> Result<Self, NotChecked> {
         if rhs.plain.to_f64() == 0.0 {
             return Err(NotChecked::Notation);
         }
@@ -426,7 +426,7 @@ impl Quantity {
 
     fn product(
         mut self,
-        rhs: Self,
+        rhs: &Self,
         number: fn(Number, Number) -> Result<Number, NotChecked>,
         dimension: fn(SiDimension, SiDimension) -> Option<SiDimension>,
         prefix: &str,
@@ -446,7 +446,7 @@ impl Quantity {
         Ok(self)
     }
 
-    fn plus(mut self, rhs: Self) -> Result<Self, NotChecked> {
+    fn plus(mut self, rhs: &Self) -> Result<Self, NotChecked> {
         self.mixed |= rhs.mixed || self.units != rhs.units;
         self.plain = self.plain.plus(rhs.plain)?;
         self.si = match (self.si, rhs.si) {
@@ -597,7 +597,7 @@ impl Evaluator {
             };
             at += 1;
             let next = self.term(items, &mut at)?;
-            total = total.plus(if minus { next.negated()? } else { next })?;
+            total = total.plus(&if minus { next.negated()? } else { next })?;
         }
         if at < items.len() {
             return Err(NotChecked::Notation);
@@ -623,13 +623,13 @@ impl Evaluator {
                     ..
                 } => {
                     *at += 1;
-                    value = value.times(self.signed_factor(items, at)?)?;
+                    value = value.times(&self.signed_factor(items, at)?)?;
                 }
                 MathNode::Symbol {
                     text: "÷" | "/", ..
                 } => {
                     *at += 1;
-                    value = value.over(self.signed_factor(items, at)?)?;
+                    value = value.over(&self.signed_factor(items, at)?)?;
                     divided = true;
                 }
                 MathNode::Symbol { .. } => break,
@@ -642,7 +642,7 @@ impl Evaluator {
                     if (divided && !unit) || after_number {
                         return Err(NotChecked::Notation);
                     }
-                    value = value.times(self.factor(items, at)?)?;
+                    value = value.times(&self.factor(items, at)?)?;
                 }
             }
         }
@@ -681,7 +681,7 @@ impl Evaluator {
                 return Err(NotChecked::Notation);
             }
             let fraction = self.single(items[*at])?;
-            value = value.plus(fraction)?;
+            value = value.plus(&fraction)?;
             self.traits.mixed_number = true;
             *at += 1;
         }
@@ -737,7 +737,7 @@ impl Evaluator {
             MathNode::Ident(_) | MathNode::Bold(_) => Err(NotChecked::Variable),
             MathNode::Row(_) => self.nested(node),
             MathNode::Accent(super::AccentKind::Boxed, body) => self.nested(body),
-            MathNode::Fraction(num, den) => self.nested(num)?.over(self.nested(den)?),
+            MathNode::Fraction(num, den) => self.nested(num)?.over(&self.nested(den)?),
             MathNode::Root { index: None, body } => square_root(&self.nested(body)?),
             MathNode::Fenced { open, close, body } => match (*open, *close) {
                 ("(", ")") | ("[", "]") | ("{", "}") => self.nested(body),
@@ -831,10 +831,10 @@ fn raise(base: &Quantity, power: &Quantity) -> Result<Quantity, NotChecked> {
     };
     let mut result = Quantity::number(Number::integer(1));
     for _ in 0..whole.unsigned_abs() {
-        result = result.times(base.clone())?;
+        result = result.times(base)?;
     }
     if whole < 0 {
-        result = Quantity::number(Number::integer(1)).over(result)?;
+        result = Quantity::number(Number::integer(1)).over(&result)?;
     }
     Ok(result)
 }
