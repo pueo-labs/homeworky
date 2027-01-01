@@ -924,7 +924,9 @@ fn fill_header_date_blank(body: &str, date: &str) -> String {
             && tail.trim().len() >= 3
             && tail.trim().bytes().all(|b| b == b'_')
         {
-            let _ = write!(out, "{head}Date: {date}");
+            out.push_str(head);
+            out.push_str("Date: ");
+            out.push_str(date);
             out.push_str(&tail[tail.trim_end().len()..]);
         } else {
             out.push_str(line);
