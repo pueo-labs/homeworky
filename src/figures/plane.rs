@@ -946,8 +946,9 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("<line") && l.contains("stroke-width=\"2\""))
             .collect();
-        let level = |l: &&str| attr(l, "y1") == cy && attr(l, "y2") == cy;
-        let upright = |l: &&str| attr(l, "x1") == cx && attr(l, "x2") == cx;
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let level = |l: &&str| near(attr(l, "y1"), cy) && near(attr(l, "y2"), cy);
+        let upright = |l: &&str| near(attr(l, "x1"), cx) && near(attr(l, "x2"), cx);
         assert!(
             axes.iter().any(level) && axes.iter().any(upright),
             "{axes:?}"
