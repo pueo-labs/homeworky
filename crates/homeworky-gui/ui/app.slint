@@ -189,8 +189,21 @@ export component MainWindow inherits Window {
     title: "homeworky";
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 980px;
-    min-height: 660px;
+    // A tiling desktop can give any width. Below `compact` the sidebar moves behind a Menu button.
+    min-width: 480px;
+    min-height: 480px;
+    out property <bool> compact: self.width < 980px;
+    in-out property <bool> sidebar-open: false;
+    property <length> sidebar-width: 236px;
+    property <length> main-width: compact ? self.width : self.width - sidebar-width;
+    property <bool> narrow: main-width < 800px;
+    // Toolbar lines under the tabs: none when the buttons fit beside them.
+    property <int> toolbar-lines: main-width >= 960px || (workspace-mode == 0 && job-tab == 1) ? 0
+        : main-width < 600px && job-tab == 0 ? 2 : 1;
+    property <length> gutter: narrow ? 12px : 24px;
+    property <length> sheet-pad: narrow ? 18px : 34px;
+    // Widest a centered sheet may be without running past the window edge.
+    property <length> sheet-max: main-width - 2 * gutter;
 
     // Theme mode synced directly to StudioTheme global:
     // 0 = System, 1 = Light, 2 = Dark
@@ -453,6 +466,10 @@ export component MainWindow inherits Window {
         height: 100%;
         key-pressed(event) => {
             if event.text == Key.Escape {
+                if compact && sidebar-open {
+                    sidebar-open = false;
+                    return accept;
+                }
                 if show-buddy-picker-modal {
                     show-buddy-picker-modal = false;
                     return accept;
@@ -482,13 +499,19 @@ export component MainWindow inherits Window {
             reject
         }
 
-    HorizontalLayout {
-        spacing: 0px;
-
-        // Left Sidebar Rail
-        Rectangle {
-            width: 236px;
+    Rectangle {
+        // Left Sidebar Rail. In a compact window it opens over the page from the Menu button.
+        if compact && sidebar-open : Rectangle {
+            z: 1;
+            background: StudioTheme.scrim;
+            TouchArea { clicked => { sidebar-open = false; } }
+        }
+        if !compact || sidebar-open : Rectangle {
+            z: 2;
+            x: 0px;
+            width: sidebar-width;
             background: StudioTheme.bg-sidebar;
+            TouchArea {} // keeps clicks off the page behind
 
             HorizontalLayout {
                 spacing: 0px;
@@ -522,6 +545,7 @@ export component MainWindow inherits Window {
                         primary: true;
                         btn-height: 34px;
                         clicked => {
+                            sidebar-open = false;
                             workspace-mode = 1;
                             root.set-workspace-mode(1);
                         }
@@ -568,6 +592,7 @@ export component MainWindow inherits Window {
 
                                 job-touch := TouchArea {
                                     clicked => {
+                                        sidebar-open = false;
                                         workspace-mode = 0;
                                         selected-job-index = jidx;
                                         root.select-job(jidx);
@@ -641,7 +666,7 @@ export component MainWindow inherits Window {
                         reduced-motion: study-buddy-reduced-motion;
                         animation-tick => { root.tick-study-buddy(); }
                         poked => { root.poke-study-buddy(); }
-                        open-picker => { show-buddy-picker-modal = true; }
+                        open-picker => { sidebar-open = false; show-buddy-picker-modal = true; }
                         dismissed => { root.dismiss-study-buddy(); }
                     }
 
@@ -660,6 +685,7 @@ export component MainWindow inherits Window {
                             accessible-label: "Personal Profile";
                             prof-nav := TouchArea {
                                 clicked => {
+                                    sidebar-open = false;
                                     workspace-mode = 2;
                                     root.set-workspace-mode(2);
                                 }
@@ -694,6 +720,7 @@ export component MainWindow inherits Window {
                             accessible-label: "Classes";
                             cls-nav := TouchArea {
                                 clicked => {
+                                    sidebar-open = false;
                                     workspace-mode = 4;
                                     root.set-workspace-mode(4);
                                 }
@@ -727,6 +754,7 @@ export component MainWindow inherits Window {
                             accessible-label: "Routes";
                             route-nav := TouchArea {
                                 clicked => {
+                                    sidebar-open = false;
                                     workspace-mode = 3;
                                     root.set-workspace-mode(3);
                                 }
@@ -751,7 +779,7 @@ export component MainWindow inherits Window {
                             accessible-role: button;
                             accessible-label: "Choose optional Study Buddy";
                             buddy-nav := TouchArea {
-                                clicked => { show-buddy-picker-modal = true; }
+                                clicked => { sidebar-open = false; show-buddy-picker-modal = true; }
                             }
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -780,7 +808,7 @@ export component MainWindow inherits Window {
                             accessible-role: button;
                             accessible-label: "About homeworky";
                             about-nav := TouchArea {
-                                clicked => { show-about-modal = true; }
+                                clicked => { sidebar-open = false; show-about-modal = true; }
                             }
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -807,7 +835,9 @@ export component MainWindow inherits Window {
 
         // Main Right Workspace
         VerticalLayout {
-            horizontal-stretch: 1;
+            x: root.width - root.main-width;
+            width: root.main-width;
+            height: 100%;
             spacing: 0px;
 
             // Slim Top Bar
@@ -819,10 +849,18 @@ export component MainWindow inherits Window {
                     spacing: 0px;
                     HorizontalLayout {
                         vertical-stretch: 1;
-                        padding-left: 24px;
-                        padding-right: 20px;
-                        spacing: 16px;
-                        alignment: space-between;
+                        padding-left: narrow ? 12px : 24px;
+                        padding-right: narrow ? 12px : 20px;
+                        spacing: narrow ? 10px : 16px;
+
+                        if compact : VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: "Menu";
+                                btn-height: 30px;
+                                clicked => { sidebar-open = true; }
+                            }
+                        }
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -1077,202 +1115,206 @@ export component MainWindow inherits Window {
             }
 
             // Job Sub-Navigation Strip (only visible when viewing an assignment)
+            // In a narrow window the actions move to their own lines below the tabs.
             if workspace-mode == 0 : Rectangle {
-                height: 44px;
+                height: 44px + toolbar-lines * 36px;
                 background: StudioTheme.bg-root;
 
-                VerticalLayout {
-                    spacing: 0px;
-                    HorizontalLayout {
-                        vertical-stretch: 1;
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        alignment: space-between;
+                // Clean Underline Tabs
+                HorizontalLayout {
+                    x: gutter;
+                    y: 0px;
+                    width: self.preferred-width;
+                    height: 43px;
+                    spacing: 4px;
 
-                        // Clean Underline Tabs
-                        HorizontalLayout {
-                            spacing: 4px;
+                    for tab[tidx] in ["Document", "Handoff & QA", "Study Guide", "Quiz Me"] : Rectangle {
+                        background: transparent;
+                        accessible-role: AccessibleRole.tab;
+                        accessible-label: tab;
 
-                            for tab[tidx] in ["Document", "Handoff & QA", "Study Guide", "Quiz Me"] : Rectangle {
-                                background: transparent;
-                                accessible-role: AccessibleRole.tab;
-                                accessible-label: tab;
+                        TouchArea {
+                            clicked => {
+                                job-tab = tidx;
+                                root.set-job-tab(tidx);
+                            }
+                        }
 
-                                TouchArea {
-                                    clicked => {
-                                        job-tab = tidx;
-                                        root.set-job-tab(tidx);
-                                    }
+                        VerticalLayout {
+                            spacing: 0px;
+                            HorizontalLayout {
+                                vertical-stretch: 1;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: tab;
+                                    color: job-tab == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                    font-size: 13px;
+                                    font-weight: job-tab == tidx ? 600 : 500;
+                                    vertical-alignment: center;
                                 }
+                            }
+                            Rectangle {
+                                height: 2px;
+                                background: job-tab == tidx ? StudioTheme.accent : transparent;
+                            }
+                        }
+                    }
+                }
 
-                                VerticalLayout {
-                                    spacing: 0px;
-                                    HorizontalLayout {
-                                        vertical-stretch: 1;
-                                        padding-left: 10px;
-                                        padding-right: 10px;
-                                        Text {
-                                            text: tab;
-                                            color: job-tab == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
-                                            font-size: 13px;
-                                            font-weight: job-tab == tidx ? 600 : 500;
-                                            vertical-alignment: center;
+                // Contextual right-side actions per job tab
+                VerticalLayout {
+                    x: gutter;
+                    y: toolbar-lines == 0 ? 7px : 43px;
+                    width: parent.width - 2 * gutter;
+                    height: max(1, toolbar-lines) * 36px - 8px;
+
+                    if job-tab == 0 : FlexboxLayout {
+                        spacing: 8px;
+                        alignment: toolbar-lines == 0 ? end : start;
+                        VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: "Copy Markdown";
+                                btn-height: 28px;
+                                clicked => { root.copy-deliverable(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: "Export .docx";
+                                btn-height: 28px;
+                                clicked => { root.export-deliverable-docx(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: "Open Folder";
+                                btn-height: 28px;
+                                clicked => { root.open-output-folder(); }
+                            }
+                        }
+                        if jobs.length > 0 : VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: active-job-pinned ? "Pinned" : "Pin";
+                                btn-height: 28px;
+                                clicked => { root.toggle-pin-selected-job(); }
+                            }
+                        }
+                        if !active-job-complete && jobs.length > 0 : VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: active-job-refused ? "Refused" : "Run / Resume";
+                                primary: !active-job-refused;
+                                disabled: is-cooking || active-job-refused;
+                                btn-height: 28px;
+                                clicked => { root.resume-selected-job(); }
+                            }
+                        }
+                    }
+
+                    if job-tab == 2 : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: toolbar-lines == 0 ? end : start;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 7px;
+                                background: StudioTheme.bg-subtle;
+                                border-width: 1px;
+                                border-color: StudioTheme.border;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    for sl[sidx] in ["2 min", "15 min", "Full"] : Rectangle {
+                                        height: 22px;
+                                        border-radius: 5px;
+                                        background: guide-slice == sidx ? StudioTheme.bg-surface : transparent;
+                                        border-width: guide-slice == sidx ? 1px : 0px;
+                                        border-color: StudioTheme.border;
+                                        accessible-role: button;
+                                        accessible-label: "Guide length " + sl;
+                                        TouchArea {
+                                            clicked => {
+                                                guide-slice = sidx;
+                                                root.set-guide-slice(sidx);
+                                            }
                                         }
-                                    }
-                                    Rectangle {
-                                        height: 2px;
-                                        background: job-tab == tidx ? StudioTheme.accent : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            Text {
+                                                text: sl;
+                                                color: guide-slice == sidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                                font-size: 11.5px;
+                                                font-weight: guide-slice == sidx ? 600 : 500;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-
-                        // Contextual right-side actions per job tab
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: end;
-
-                            if job-tab == 0 : HorizontalLayout {
-                                spacing: 8px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: "Copy Markdown";
-                                        btn-height: 28px;
-                                        clicked => { root.copy-deliverable(); }
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: "Export .docx";
-                                        btn-height: 28px;
-                                        clicked => { root.export-deliverable-docx(); }
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: "Open Folder";
-                                        btn-height: 28px;
-                                        clicked => { root.open-output-folder(); }
-                                    }
-                                }
-                                if jobs.length > 0 : VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: active-job-pinned ? "Pinned" : "Pin";
-                                        btn-height: 28px;
-                                        clicked => { root.toggle-pin-selected-job(); }
-                                    }
-                                }
-                                if !active-job-complete && jobs.length > 0 : VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: active-job-refused ? "Refused" : "Run / Resume";
-                                        primary: !active-job-refused;
-                                        disabled: is-cooking || active-job-refused;
-                                        btn-height: 28px;
-                                        clicked => { root.resume-selected-job(); }
-                                    }
-                                }
+                        VerticalLayout {
+                            alignment: center;
+                            StudioButton {
+                                label: "Read Aloud";
+                                btn-height: 28px;
+                                clicked => { root.trigger-read-aloud(); }
                             }
+                        }
+                    }
 
-                            if job-tab == 2 : HorizontalLayout {
-                                spacing: 8px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        height: 28px;
-                                        border-radius: 7px;
-                                        background: StudioTheme.bg-subtle;
-                                        border-width: 1px;
-                                        border-color: StudioTheme.border;
-                                        HorizontalLayout {
-                                            padding: 2px;
-                                            spacing: 2px;
-                                            for sl[sidx] in ["2 min", "15 min", "Full"] : Rectangle {
-                                                height: 22px;
-                                                border-radius: 5px;
-                                                background: guide-slice == sidx ? StudioTheme.bg-surface : transparent;
-                                                border-width: guide-slice == sidx ? 1px : 0px;
-                                                border-color: StudioTheme.border;
-                                                accessible-role: button;
-                                                accessible-label: "Guide length " + sl;
-                                                TouchArea {
-                                                    clicked => {
-                                                        guide-slice = sidx;
-                                                        root.set-guide-slice(sidx);
-                                                    }
-                                                }
-                                                HorizontalLayout {
-                                                    padding-left: 9px;
-                                                    padding-right: 9px;
-                                                    Text {
-                                                        text: sl;
-                                                        color: guide-slice == sidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
-                                                        font-size: 11.5px;
-                                                        font-weight: guide-slice == sidx ? 600 : 500;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
+                    if job-tab == 3 : HorizontalLayout {
+                        alignment: toolbar-lines == 0 ? end : start;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: 7px;
+                            background: StudioTheme.bg-subtle;
+                            border-width: 1px;
+                            border-color: StudioTheme.border;
+                            HorizontalLayout {
+                                padding: 2px;
+                                spacing: 2px;
+                                for tn[tidx] in ["Plain", "Chill", "Hype", "Unhinged"] : Rectangle {
+                                    height: 22px;
+                                    border-radius: 5px;
+                                    background: tone-mode == tidx ? StudioTheme.bg-surface : transparent;
+                                    border-width: tone-mode == tidx ? 1px : 0px;
+                                    border-color: StudioTheme.border;
+                                    accessible-role: button;
+                                    accessible-label: "Quiz tone " + tn;
+                                    TouchArea {
+                                        clicked => {
+                                            tone-mode = tidx;
+                                            root.set-tone(tidx);
                                         }
                                     }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    StudioButton {
-                                        label: "Read Aloud";
-                                        btn-height: 28px;
-                                        clicked => { root.trigger-read-aloud(); }
-                                    }
-                                }
-                            }
-
-                            if job-tab == 3 : VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    height: 28px;
-                                    border-radius: 7px;
-                                    background: StudioTheme.bg-subtle;
-                                    border-width: 1px;
-                                    border-color: StudioTheme.border;
                                     HorizontalLayout {
-                                        padding: 2px;
-                                        spacing: 2px;
-                                        for tn[tidx] in ["Plain", "Chill", "Hype", "Unhinged"] : Rectangle {
-                                            height: 22px;
-                                            border-radius: 5px;
-                                            background: tone-mode == tidx ? StudioTheme.bg-surface : transparent;
-                                            border-width: tone-mode == tidx ? 1px : 0px;
-                                            border-color: StudioTheme.border;
-                                            accessible-role: button;
-                                            accessible-label: "Quiz tone " + tn;
-                                            TouchArea {
-                                                clicked => {
-                                                    tone-mode = tidx;
-                                                    root.set-tone(tidx);
-                                                }
-                                            }
-                                            HorizontalLayout {
-                                                padding-left: 9px;
-                                                padding-right: 9px;
-                                                Text {
-                                                    text: tn;
-                                                    color: tone-mode == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
-                                                    font-size: 11.5px;
-                                                    font-weight: tone-mode == tidx ? 600 : 500;
-                                                    vertical-alignment: center;
-                                                }
-                                            }
+                                        padding-left: 9px;
+                                        padding-right: 9px;
+                                        Text {
+                                            text: tn;
+                                            color: tone-mode == tidx ? StudioTheme.fg-primary : StudioTheme.fg-muted;
+                                            font-size: 11.5px;
+                                            font-weight: tone-mode == tidx ? 600 : 500;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    Rectangle { height: 1px; background: StudioTheme.border; }
+                }
+
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 1px;
+                    background: StudioTheme.border;
                 }
             }
 
@@ -1284,19 +1326,19 @@ export component MainWindow inherits Window {
             if workspace-mode == 0 && job-tab == 0 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 24px;
+                    padding: gutter;
                     alignment: center;
 
                     Rectangle {
-                        width: 780px;
+                        width: min(780px, sheet-max);
                         border-radius: 10px;
                         background: StudioTheme.bg-surface;
                         border-width: 1px;
                         border-color: StudioTheme.border;
 
                         VerticalLayout {
-                            padding-left: 34px;
-                            padding-right: 34px;
+                            padding-left: sheet-pad;
+                            padding-right: sheet-pad;
                             padding-top: 28px;
                             padding-bottom: 30px;
                             spacing: 10px;
@@ -1311,14 +1353,17 @@ export component MainWindow inherits Window {
             }
 
             // MODE 0 / TAB 1: HANDOFF & QA
-            if workspace-mode == 0 && job-tab == 1 : HorizontalLayout {
+            if workspace-mode == 0 && job-tab == 1 : GridLayout {
                 vertical-stretch: 1;
-                padding: 20px;
-                spacing: 16px;
+                padding: min(20px, gutter);
+                spacing: min(16px, gutter);
 
-                // Left: Rendered Handoff Note + One-Line Retune
+                // Left (above when narrow): Rendered Handoff Note + One-Line Retune
                 Rectangle {
+                    row: 0;
+                    col: 0;
                     horizontal-stretch: 3;
+                    vertical-stretch: 1;
                     border-radius: 10px;
                     background: StudioTheme.bg-surface;
                     border-width: 1px;
@@ -1361,9 +1406,12 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Right: Structured QA Checks + Open Questions
+                // Right (below when narrow): Structured QA Checks + Open Questions
                 ScrollView {
+                    row: narrow ? 1 : 0;
+                    col: narrow ? 0 : 1;
                     horizontal-stretch: 2;
+                    vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 14px;
                         alignment: start;
@@ -1658,19 +1706,19 @@ export component MainWindow inherits Window {
             if workspace-mode == 0 && job-tab == 2 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 24px;
+                    padding: gutter;
                     alignment: center;
 
                     Rectangle {
-                        width: 780px;
+                        width: min(780px, sheet-max);
                         border-radius: 10px;
                         background: StudioTheme.bg-surface;
                         border-width: 1px;
                         border-color: StudioTheme.border;
 
                         VerticalLayout {
-                            padding-left: 34px;
-                            padding-right: 34px;
+                            padding-left: sheet-pad;
+                            padding-right: sheet-pad;
                             padding-top: 26px;
                             padding-bottom: 30px;
                             spacing: 10px;
@@ -1685,8 +1733,9 @@ export component MainWindow inherits Window {
 
                             HorizontalLayout {
                                 spacing: 10px;
-                                alignment: space-between;
                                 Text {
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
                                     text: "Optional study helper on these key lessons (never affects deliverable output/).";
                                     color: StudioTheme.fg-muted;
                                     font-size: 12px;
@@ -1771,9 +1820,8 @@ export component MainWindow inherits Window {
                                         wrap: word-wrap;
                                     }
 
-                                    HorizontalLayout {
+                                    FlexboxLayout {
                                         spacing: 8px;
-                                        alignment: start;
                                         StudioButton {
                                             label: "Hint";
                                             btn-height: 30px;
@@ -1871,11 +1919,11 @@ export component MainWindow inherits Window {
             if workspace-mode == 0 && job-tab == 3 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 24px;
+                    padding: gutter;
                     alignment: center;
 
                     Rectangle {
-                        width: 740px;
+                        width: min(740px, sheet-max);
                         border-radius: 10px;
                         background: StudioTheme.bg-surface;
                         border-width: 1px;
@@ -1988,11 +2036,11 @@ export component MainWindow inherits Window {
             if workspace-mode == 1 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 16px;
+                    padding: min(16px, gutter);
                     alignment: center;
 
                     VerticalLayout {
-                        width: 820px;
+                        width: min(820px, sheet-max);
                         spacing: 12px;
                         alignment: start;
 
@@ -2208,9 +2256,8 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if available-courses.length > 0 : HorizontalLayout {
+                                if available-courses.length > 0 : FlexboxLayout {
                                     spacing: 6px;
-                                    alignment: start;
                                     Text {
                                         text: "Class context:";
                                         color: StudioTheme.fg-muted;
@@ -2265,9 +2312,8 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if profiles.length > 0 : HorizontalLayout {
+                                if profiles.length > 0 : FlexboxLayout {
                                     spacing: 6px;
-                                    alignment: start;
                                     Text {
                                         text: "Use profile:";
                                         color: StudioTheme.fg-muted;
@@ -2308,7 +2354,7 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         spacing: 4px;
                                         Text { text: "Route"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
-                                        HorizontalLayout {
+                                        FlexboxLayout {
                                             spacing: 6px;
                                             for r in available-routes : Rectangle {
                                                 height: 32px;
@@ -2363,12 +2409,13 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
+                                GridLayout {
                                     spacing: 10px;
-                                    alignment: space-between;
                                     padding-top: 2px;
 
                                     Text {
+                                        row: 0;
+                                        col: 0;
                                         horizontal-stretch: 1;
                                         text: available-models-hint;
                                         color: StudioTheme.fg-muted;
@@ -2377,8 +2424,11 @@ export component MainWindow inherits Window {
                                         overflow: elide;
                                     }
 
-                                    HorizontalLayout {
+                                    FlexboxLayout {
+                                        row: 1;
+                                        col: 0;
                                         spacing: 8px;
+                                        alignment: end;
                                         VerticalLayout {
                                             alignment: center;
                                             StudioButton {
@@ -2441,14 +2491,17 @@ export component MainWindow inherits Window {
             // ================================================================
             // MODE 2: PERSONAL PROFILE & STYLE STUDIO
             // ================================================================
-            if workspace-mode == 2 : HorizontalLayout {
+            if workspace-mode == 2 : GridLayout {
                 vertical-stretch: 1;
-                padding: 20px;
-                spacing: 16px;
+                padding: min(20px, gutter);
+                spacing: min(16px, gutter);
 
-                // Saved Profiles Column
+                // Saved Profiles Column (a short strip on top when narrow)
                 Rectangle {
-                    width: 224px;
+                    row: 0;
+                    col: 0;
+                    width: narrow ? sheet-max : 224px;
+                    max-height: narrow ? 150px : 100000px;
                     border-radius: 10px;
                     background: StudioTheme.bg-surface;
                     border-width: 1px;
@@ -2517,11 +2570,14 @@ export component MainWindow inherits Window {
 
                 // Personal Profile Editor Form
                 ScrollView {
+                    row: narrow ? 1 : 0;
+                    col: narrow ? 0 : 1;
                     horizontal-stretch: 1;
+                    vertical-stretch: 1;
                     HorizontalLayout {
                         alignment: start;
                         Rectangle {
-                            width: 730px;
+                            width: min(730px, narrow ? sheet-max : main-width - 280px);
                             border-radius: 10px;
                             background: StudioTheme.bg-surface;
                             border-width: 1px;
@@ -2646,14 +2702,13 @@ export component MainWindow inherits Window {
                                         VerticalLayout {
                                             horizontal-stretch: 2;
                                             spacing: 3px;
-                                            Text { text: "Location (sets local dates, units, and regional context)"; color: StudioTheme.fg-secondary; font-size: 11.5px; }
+                                            Text { text: "Location (sets local dates, units, and regional context)"; color: StudioTheme.fg-secondary; font-size: 11.5px; overflow: elide; }
                                             StudioInput { box-height: 32px; text <=> prof-location; placeholder: "Houston, TX, USA"; a11y-label: "Location"; }
                                         }
                                     }
 
-                                    HorizontalLayout {
+                                    FlexboxLayout {
                                         spacing: 6px;
-                                        alignment: start;
                                         Text {
                                             text: "Examples:";
                                             color: StudioTheme.fg-muted;
@@ -2868,17 +2923,18 @@ export component MainWindow inherits Window {
             if workspace-mode == 3 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 24px;
+                    padding: gutter;
                     alignment: center;
 
                     VerticalLayout {
-                        width: 820px;
+                        width: min(820px, sheet-max);
                         spacing: 14px;
                         alignment: start;
 
                         HorizontalLayout {
-                            alignment: space-between;
+                            spacing: 10px;
                             VerticalLayout {
+                                horizontal-stretch: 1;
                                 spacing: 2px;
                                 Text {
                                     text: "Configured Routes";
@@ -2890,6 +2946,7 @@ export component MainWindow inherits Window {
                                     text: "Local endpoint: " + local-endpoint-label + " (loopback probe only; hosted routes require explicit opt-in)";
                                     color: StudioTheme.fg-muted;
                                     font-size: 12px;
+                                    wrap: word-wrap;
                                 }
                             }
                             VerticalLayout {
@@ -2963,8 +3020,8 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    alignment: space-between;
                                     VerticalLayout {
+                                        horizontal-stretch: 1;
                                         spacing: 2px;
                                         Text {
                                             text: "Optional Study Buddy";
@@ -2976,6 +3033,7 @@ export component MainWindow inherits Window {
                                             text: "Animated sidebar companion that reacts to stages (saved locally, off by default).";
                                             color: StudioTheme.fg-muted;
                                             font-size: 11px;
+                                            wrap: word-wrap;
                                         }
                                     }
                                     HorizontalLayout {
@@ -3134,17 +3192,18 @@ export component MainWindow inherits Window {
             if workspace-mode == 4 : ScrollView {
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    padding: 24px;
+                    padding: gutter;
                     alignment: center;
 
-                    HorizontalLayout {
-                        width: 880px;
+                    GridLayout {
+                        width: min(880px, sheet-max);
                         spacing: 16px;
-                        alignment: start;
 
                         // Saved Classes Sidebar Card
                         Rectangle {
-                            width: 240px;
+                            row: 0;
+                            col: 0;
+                            width: narrow ? sheet-max : 240px;
                             border-radius: 10px;
                             background: StudioTheme.bg-surface;
                             border-width: 1px;
@@ -3205,6 +3264,8 @@ export component MainWindow inherits Window {
 
                         // Class Editor + Documents Card
                         Rectangle {
+                            row: narrow ? 1 : 0;
+                            col: narrow ? 0 : 1;
                             horizontal-stretch: 1;
                             border-radius: 10px;
                             background: StudioTheme.bg-surface;
@@ -3400,6 +3461,7 @@ export component MainWindow inherits Window {
                         }
                         if active-job-output-hint != "" && workspace-mode == 0 : Text {
                             text: active-job-output-hint;
+                            overflow: elide;
                             color: StudioTheme.fg-muted;
                             font-size: 11px;
                             vertical-alignment: center;
@@ -3421,7 +3483,7 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 440px;
+                    width: min(440px, root.width - 24px);
                     height: 168px;
                     border-radius: 12px;
                     background: StudioTheme.bg-surface;
@@ -3492,7 +3554,7 @@ export component MainWindow inherits Window {
                 alignment: center;
 
                 Rectangle {
-                    width: 420px;
+                    width: min(420px, root.width - 24px);
                     border-radius: 12px;
                     background: StudioTheme.bg-surface;
                     border-width: 1px;
