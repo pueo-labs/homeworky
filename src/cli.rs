@@ -126,6 +126,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("status") => run_status_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("check") => run_check_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("workflow") => run_workflow_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("review") => run_review_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("steer") => run_steer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("research") => run_research_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("intake") => run_intake_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
@@ -1720,6 +1721,7 @@ struct ParsedPipelineArgs {
     num_ctx: Option<u64>,
     think: Option<bool>,
     max_turns: Option<usize>,
+    review: bool,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1738,6 +1740,7 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     let mut tone = FunTone::Chill;
     let mut mode = ExecutionMode::Auto;
     let mut force_full_pipeline = false;
+    let mut review = false;
     let mut num_ctx: Option<u64> = None;
     let mut think: Option<bool> = None;
     let mut max_turns: Option<usize> = None;
@@ -1751,6 +1754,10 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
             }
             "--full-pipeline" => {
                 force_full_pipeline = true;
+                idx += 1;
+            }
+            "--review" => {
+                review = true;
                 idx += 1;
             }
             flag @ ("--job" | "--local-url" | "--route" | "--judge-route" | "--model"
@@ -1841,6 +1848,9 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     })?;
     let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
     let effective_versions = versions.max(version_models.len().max(1));
+    if review && mode != ExecutionMode::Agent {
+        return Err("--review needs --mode agent; after any other run use `homeworky review <job-id> --model <model>`".into());
+    }
 
     Ok(ParsedPipelineArgs {
         job_id,
@@ -1860,6 +1870,7 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
         num_ctx,
         think,
         max_turns,
+        review,
     })
 }
 
@@ -1960,6 +1971,7 @@ fn run_pipeline_cmd<W: Write, E: Write>(
         stage_policy: None,
         version_models: parsed.version_models,
         max_turns: parsed.max_turns,
+        review: parsed.review,
     };
 
     match run_pipeline_with_policy_and_progress(data_dir, &layout, &opts, &policy_cfg, |progress| {
@@ -2893,6 +2905,9 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             Some("usage: homeworky workflow <job-id> [--write-notes] [--session] [--json]")
         }
         "steer" => Some("usage: homeworky steer <job-id> <instruction>"),
+        "review" => Some(
+            "usage: homeworky review <job-id> --model <model> [--route <id>] [--local-url <url>] [--num-ctx <n>] [--think auto|on|off] [--json]",
+        ),
         "intake" => Some(
             "usage: homeworky intake --job <id> --profile <id> [--course <id>] (--file <path>... | --stdin | --reading <path>... | --attach <path>... | --link <url>...) [--date <str>] [--level <override>] [--vision-model <model> --local-url <url>]",
         ),
@@ -2900,7 +2915,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky research --job <id> [--preview] [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
-            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--review] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
         ),
         "retune" => Some(
             "usage: homeworky retune <job-id> --feedback <text> [--source-changed <S<n>>...] [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
@@ -4191,6 +4206,70 @@ fn run_workflow_cmd<W: Write, E: Write>(
         }
     }
     0
+}
+
+fn run_review_cmd<W: Write, E: Write>(
+    data_dir: &DataDir,
+    args: &[String],
+    stdout: &mut W,
+    stderr: &mut E,
+) -> u8 {
+    let as_json = args.iter().any(|a| a == "--json");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
+    let parsed = match parse_pipeline_args(&rest) {
+        Ok(p) => p,
+        Err(msg) => {
+            let msg = if msg.starts_with("usage:") {
+                subcommand_help("review").unwrap_or_default().to_owned()
+            } else {
+                msg
+            };
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
+    let outcome = (|| -> Result<crate::review::ReviewReport, String> {
+        let layout = require_existing_job(data_dir, &parsed.job_id)?;
+        let reqs =
+            Requirements::read_from_file(&layout.requirements_path()).map_err(|e| e.to_string())?;
+        let config = Config::load_or_default(data_dir).map_err(|e| e.to_string())?;
+        let adapter = resolve_cli_route_adapter(
+            &parsed.route_id,
+            &config,
+            parsed.local_url.as_deref(),
+            parsed.num_ctx,
+            parsed.think,
+        )?;
+        let draft = std::fs::read_to_string(layout.output_dir().join("deliverable.md"))
+            .or_else(|_| std::fs::read_to_string(layout.draft_dir().join("full-draft.md")))
+            .map_err(|_| format!("job '{}' has no draft to review yet", parsed.job_id))?;
+        crate::review::run_independent_review(
+            &layout,
+            &reqs,
+            &draft,
+            adapter.as_ref(),
+            &parsed.model,
+        )
+        .map_err(|e| e.to_string())
+    })();
+    match outcome {
+        Ok(report) => {
+            if as_json {
+                let _ = writeln!(stdout, "{}", report.to_json().to_pretty_string());
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    sanitize_terminal_text(&crate::review::render_review_markdown(&report))
+                );
+            }
+            u8::from(report.unavailable.is_some())
+        }
+        Err(err) => {
+            let _ = writeln!(stderr, "error: {err}");
+            1
+        }
+    }
 }
 
 fn run_steer_cmd<W: Write, E: Write>(
