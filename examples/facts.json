@@ -1,0 +1,214 @@
+{
+  "schema": "homeworky.example-facts.v1",
+  "examples": {
+    "01": [
+      {"kind": "answer", "any": ["7"], "near": ["number", "count"]},
+      {"kind": "answer", "any": ["10"], "near": ["total", "3 more", "add"]},
+      {"kind": "answer", "any": ["mitten"], "near": ["moon"]},
+      {"kind": "answer", "any": ["non-living"], "near": ["rock"]},
+      {"kind": "answer", "any": ["non-living"], "near": ["truck"]}
+    ],
+    "02": [
+      {"kind": "answer", "any": ["26"], "near": ["feet", "ft", "perimeter"]},
+      {"kind": "choice", "any": ["B"], "near": ["pollen"]},
+      {"kind": "choice", "any": ["C"], "near": ["seed", "fruit"]}
+    ],
+    "03": [
+      {"kind": "answer", "any": ["evaporation"], "near": ["vapor", "1"]},
+      {"kind": "answer", "any": ["condensation"], "near": ["cloud", "2"]},
+      {"kind": "answer", "any": ["precipitation"], "near": ["rain", "3"]},
+      {"kind": "answer", "any": ["collection"], "near": ["river", "runoff", "4"]},
+      {"kind": "answer", "any": ["9/4"], "near": ["cup", "3/4", "oat", "batch"]},
+      {"kind": "answer", "any": ["2 1/4", "2 and 1/4"], "near": ["cup", "9/4", "oat", "mixed"]}
+    ],
+    "04": [
+      {"kind": "answer", "any": ["x = -16"], "near": []},
+      {"kind": "answer", "any": ["-43"], "near": ["-16", "both", "side", "check", "verif"]},
+      {"kind": "answer", "any": ["y = 2x + 4"], "near": []},
+      {"kind": "answer", "any": ["1/4"], "near": ["bb", "blue", "probab"]},
+      {"kind": "answer", "any": ["25%"], "near": ["bb", "blue", "probab", "1/4"]}
+    ],
+    "05": [
+      {"kind": "answer", "any": ["2.7"], "near": ["alumin"]},
+      {"kind": "answer", "any": ["9.0"], "near": ["copper"]},
+      {"kind": "choice", "any": ["B"], "near": ["2.7"]},
+      {"kind": "given", "any": ["3.2"], "near": ["section", "guide"]},
+      {"kind": "given", "any": ["26.98", "face-centered", "atomic mass"], "near": ["alumin", "density", "pack"]}
+    ],
+    "06": [
+      {"kind": "choice", "any": ["B"], "near": ["x + 2"]},
+      {"kind": "answer", "any": ["(n+1)(n+2)/2", "(n+1)((n+1)+1)/2"], "near": []},
+      {"kind": "answer", "any": ["def compte_occurrences("], "near": []}
+    ],
+    "07": [
+      {"kind": "choice", "any": ["C"], "near": ["1/6"]},
+      {"kind": "answer", "any": ["5x^4 + 1"], "near": []},
+      {"kind": "answer", "any": ["f(0) = -1"], "near": []},
+      {"kind": "answer", "any": ["f(1) = 1"], "near": []},
+      {"kind": "answer", "any": ["def es_palindromo("], "near": []}
+    ],
+    "08": [
+      {"kind": "choice", "any": ["C"], "near": ["e^x"]},
+      {"kind": "choice", "any": ["C"], "near": ["n^2"]},
+      {"kind": "answer", "any": ["(k+1)(k+2)(2k+3)/6", "(k+1)(k+2)(2k+3)"], "near": []}
+    ],
+    "09": [
+      {"kind": "answer", "any": ["n log n"], "near": ["theta", "merge", "sort"]},
+      {"kind": "answer", "any": ["n = 1"], "near": ["base"]},
+      {"kind": "answer", "any": ["def merge_sort("], "near": []}
+    ],
+    "10": [],
+    "11": [
+      {"kind": "answer", "any": ["37"], "near": ["23", "14"]},
+      {"kind": "answer", "any": ["76"], "near": ["41", "35"]},
+      {"kind": "answer", "any": ["78"], "near": ["52", "26"]},
+      {"kind": "answer", "any": ["window"], "near": ["pot", "put"]},
+      {"kind": "answer", "any": ["2", "two"], "near": ["sprout"]},
+      {"kind": "choice", "any": ["B"], "near": ["water"]}
+    ],
+    "12": [
+      {"kind": "given", "any": ["the wild robot"], "near": ["roz", "book", "theme"]},
+      {"kind": "given", "any": ["monster"], "near": ["animal", "roz", "hid", "metal"]},
+      {"kind": "given", "any": ["gosling"], "near": ["roz", "shelter", "built", "care"]},
+      {"kind": "given", "any": ["neighbor"], "near": ["roz", "island", "treat"]}
+    ],
+    "13": [
+      {"kind": "answer", "any": ["6"], "near": ["per hour", "/hour", "/ hour", "/hr"]},
+      {"kind": "answer", "any": ["30"], "near": ["5 hour", "bracket"]},
+      {"kind": "answer", "any": ["48"], "near": ["8 hour", "bracket"]},
+      {"kind": "answer", "any": ["1.50"], "near": ["store a", "9.00", "/ 6"]},
+      {"kind": "choice", "any": ["B"], "near": ["1.40"]}
+    ],
+    "14": [
+      {"kind": "given", "any": ["34%"], "near": ["fewer", "less", "driv", "drove", "reduc", "vehicle"]},
+      {"kind": "given", "any": ["800"], "near": ["meter", "metre", "m of"]},
+      {"kind": "given", "any": ["400"], "near": ["home", "unit", "single-family", "hous"]},
+      {"kind": "given", "any": ["4,800"], "near": ["apartment", "home", "unit", "hous"]},
+      {"kind": "given", "any": ["29%"], "near": ["board", "rider"]},
+      {"kind": "given", "any": ["110 million", "110M"], "near": ["kilom", "km", "rail"]},
+      {"kind": "given", "any": ["bus rapid transit", "brt"], "near": ["outer", "lower-density", "low-density", "sooner", "neighborhood"]}
+    ],
+    "15": [
+      {"kind": "choice", "any": ["C"], "near": ["25"]},
+      {"kind": "answer", "any": ["24.5"], "near": ["j", "energie"]},
+      {"kind": "answer", "any": ["9.9", "9.90", "9.899"], "near": ["m/s"]},
+      {"kind": "given", "any": ["1924"], "near": ["industriezeitung", "quelle"]},
+      {"kind": "given", "any": ["kleine sparer", "kleinen sparer", "kleiner sparer", "kleinsparer"], "near": ["verlust", "ersparnis", "klag", "perspektiv"]}
+    ],
+    "16": [
+      {"kind": "given", "any": ["80"], "near": ["missing", "unmeasured", "not recorded", "no data", "sensor"]},
+      {"kind": "given", "any": ["0.90"], "near": ["37", "peak", "rate"]},
+      {"kind": "given", "any": ["0.05"], "near": ["65", "rate", "drop"]},
+      {"kind": "answer", "any": ["denatur*"], "near": ["active site", "active-site", "hydrogen bond", "tertiary", "shape"]},
+      {"kind": "choice", "any": ["B"], "near": ["denatur"]}
+    ],
+    "17": [
+      {"kind": "choice", "any": ["B"], "near": ["log"]},
+      {"kind": "answer", "any": ["na", "n*a", "an", "a*n"], "near": ["r = 1"]},
+      {"kind": "answer", "any": ["def binary_search("], "near": []}
+    ],
+    "18": [
+      {"kind": "given", "any": ["24%"], "near": ["fare", "revenue", "cover", "budget"]},
+      {"kind": "given", "any": ["14.4M", "14.4 million"], "near": ["fare", "revenue", "tax", "fund", "replac"]},
+      {"kind": "given", "any": ["60.0M", "60 million"], "near": ["budget", "operating"]},
+      {"kind": "given", "any": ["94%"], "near": ["peak", "capacity"]},
+      {"kind": "given", "any": ["31%"], "near": ["off-peak", "midday", "capacity"]},
+      {"kind": "given", "any": ["28%"], "near": ["rider"]}
+    ],
+    "19": [
+      {"kind": "given", "any": ["4,200"], "near": ["visit", "row"]},
+      {"kind": "given", "any": ["1,650"], "near": ["patient"]},
+      {"kind": "given", "any": ["0.94"], "near": ["auroc"]},
+      {"kind": "given", "any": ["median*"], "near": ["imput", "leak"]},
+      {"kind": "given", "any": ["80/20"], "near": ["split", "random", "visit"]},
+      {"kind": "given", "any": ["hospital*"], "near": ["holdout", "hold-out", "held-out", "external", "leave-one"]}
+    ],
+    "20": [
+      {"kind": "given", "any": ["42"], "near": ["service"]},
+      {"kind": "given", "any": ["180"], "near": ["day", "rotat"]},
+      {"kind": "given", "any": ["three services", "3 services", "three regulated", "three microservices"], "near": []},
+      {"kind": "given", "any": ["2-quarter", "two-quarter", "two quarters", "2 quarters"], "near": []}
+    ],
+    "21": [
+      {"kind": "answer", "any": ["mateo"], "near": ["encontr"]},
+      {"kind": "answer", "any": ["regres*"], "near": ["abuela", "estanque"]},
+      {"kind": "choice", "any": ["B"], "near": ["tortugas"]},
+      {"kind": "answer", "any": ["26"], "near": ["tortuga", "14"]},
+      {"kind": "answer", "any": ["17"], "near": ["pato", "25"]}
+    ],
+    "22": [
+      {"kind": "choice", "any": ["B"], "near": ["水"]},
+      {"kind": "answer", "any": ["温度"], "near": ["ちが", "違", "くらべ", "比べ"]},
+      {"kind": "given", "any": ["20度"], "near": ["カップ", "発芽"]},
+      {"kind": "given", "any": ["5度"], "near": ["カップ", "発芽", "冷"]}
+    ],
+    "23": [
+      {"kind": "answer", "any": ["695"], "near": ["mm", "difference"]},
+      {"kind": "choice", "any": ["C"], "near": ["strasbourg", "18"]},
+      {"kind": "given", "any": ["atlantique"], "near": ["brest", "ocean"]},
+      {"kind": "given", "any": ["10.9", "18.4"], "near": ["strasbourg"]},
+      {"kind": "given", "any": ["11.5", "10.2"], "near": ["brest"]}
+    ],
+    "24": [
+      {"kind": "answer", "any": ["3600"], "near": ["60"]},
+      {"kind": "answer", "any": ["6400"], "near": ["80"]},
+      {"kind": "answer", "any": ["100 cm"], "near": ["c", "hypot"]},
+      {"kind": "answer", "any": ["1 m", "1.00 m", "1.0 m"], "near": ["100", "cm"]},
+      {"kind": "answer", "any": ["2ab"], "near": ["c^2"]},
+      {"kind": "choice", "any": ["B"], "near": ["10"]}
+    ],
+    "25": [
+      {"kind": "given", "any": ["ausente el monarca", "ausencia del monarca"], "near": []},
+      {"kind": "given", "any": ["revierte", "reversion", "revertia"], "near": ["sobera", "pueblo", "cabildo"]},
+      {"kind": "given", "any": ["cabildos locales", "cabildo local"], "near": []},
+      {"kind": "given", "any": ["reformas borbonicas"], "near": []},
+      {"kind": "given", "any": ["funcionarios peninsulares"], "near": []},
+      {"kind": "given", "any": ["cargos mas altos", "altos cargos"], "near": []},
+      {"kind": "given", "any": ["1808"], "near": ["crisis", "invasion", "napole", "monar"]}
+    ],
+    "26": [
+      {"kind": "given", "any": ["26.5%"], "near": ["都市部", "モデルA"]},
+      {"kind": "given", "any": ["14.0%"], "near": ["都市部", "モデルA"]},
+      {"kind": "given", "any": ["22%"], "near": ["都市部", "モデルA"]},
+      {"kind": "given", "any": ["38.2%"], "near": ["地方都市", "モデルB"]},
+      {"kind": "given", "any": ["29.5%"], "near": ["地方都市", "モデルB"]},
+      {"kind": "given", "any": ["31%"], "near": ["地方都市", "モデルB"]},
+      {"kind": "given", "any": ["47.8%"], "near": ["過疎", "モデルC"]},
+      {"kind": "given", "any": ["41.0%"], "near": ["過疎", "モデルC"]},
+      {"kind": "given", "any": ["28%"], "near": ["過疎", "モデルC"]}
+    ],
+    "27": [
+      {"kind": "answer", "any": ["0.0494"], "near": ["mg", "1.20", "1,20", "magnes"]},
+      {"kind": "given", "any": ["0.0800"], "near": ["hcl", "chlorhydrique"]},
+      {"kind": "answer", "any": ["0.0400"], "near": ["h2", "hcl", "h_2", "theo"]},
+      {"kind": "given", "any": ["0.0360"], "near": ["h2", "h_2", "exp", "dihydrogene", "0.04", "0,04"]},
+      {"kind": "answer", "any": ["90%"], "near": ["rendement"]},
+      {"kind": "answer", "any": ["0.0094"], "near": ["mg", "magnes", "0,0494", "0.0494"]},
+      {"kind": "answer", "any": ["hcl", "acide chlorhydrique"], "near": ["limitant"]},
+      {"kind": "given", "any": ["mgo", "oxyde"], "near": ["ruban", "surface", "couche", "magnes"]}
+    ],
+    "28": [
+      {"kind": "answer", "any": ["86"], "near": ["retrieval", "mean"]},
+      {"kind": "answer", "any": ["72"], "near": ["reread", "mean"]},
+      {"kind": "answer", "any": ["14"], "near": ["difference", "higher", "gap"]},
+      {"kind": "given", "any": ["n = 4", "four students", "four per", "4 per", "4 students"], "near": []},
+      {"kind": "given", "any": ["7-day", "seven-day", "7 days", "seven days"], "near": []}
+    ],
+    "29": [
+      {"kind": "given", "any": ["93%"], "near": ["sensib", "estudio a"]},
+      {"kind": "given", "any": ["89%"], "near": ["especific", "estudio a"]},
+      {"kind": "given", "any": ["74%"], "near": ["sensib", "estudio b", "v-vi", "v y vi"]},
+      {"kind": "given", "any": ["12 400"], "near": ["imagen", "estudio a"]},
+      {"kind": "given", "any": ["4 800"], "near": ["pacient", "estudio b"]},
+      {"kind": "given", "any": ["sesgo de automatizacion", "sesgos de automatizacion"], "near": []}
+    ],
+    "30": [
+      {"kind": "given", "any": ["96"], "near": ["departement"]},
+      {"kind": "given", "any": ["6.4%"], "near": ["frequent", "effet", "subvention"]},
+      {"kind": "given", "any": ["poids negatifs"], "near": []},
+      {"kind": "given", "any": ["callaway", "sun-abraham", "sun et abraham"], "near": []},
+      {"kind": "given", "any": ["rambachan"], "near": []},
+      {"kind": "given", "any": ["deux annees", "2 annees", "2 ans", "deux ans"], "near": ["tend"]}
+    ]
+  }
+}
