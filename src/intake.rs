@@ -366,6 +366,10 @@ pub struct AssignmentPacket {
     pub truncated: bool,
 }
 
+/// Assignment text included in single-call prompts (outline, fast path, QA), in estimated tokens.
+/// Fixed so those stages make no extra probe call, and small enough to leave room in an 8K window.
+pub const ASSIGNMENT_PROMPT_TOKENS: u64 = 2_400;
+
 /// Keeps whole leading lines of `text` within `max_tokens` (estimated). The flag is `true` when
 /// anything was left out.
 #[must_use]

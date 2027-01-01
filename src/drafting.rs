@@ -309,10 +309,8 @@ pub fn run_outline_stage(
 
     let sources = read_source_records(&layout.sources_path())?;
     let framing_brief = fs::read_to_string(layout.framing_brief_path()).unwrap_or_default();
-    let packet = crate::intake::read_assignment_packet(
-        layout,
-        adapter.probed_context_window(model).unwrap_or(8_192) * 30 / 100,
-    );
+    let packet =
+        crate::intake::read_assignment_packet(layout, crate::intake::ASSIGNMENT_PROMPT_TOKENS);
 
     let matrix_ctx = if sources.is_empty() {
         String::new()

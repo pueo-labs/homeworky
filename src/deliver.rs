@@ -2387,10 +2387,8 @@ where
     let brief_text = fs::read_to_string(layout.framing_brief_path()).unwrap_or_default();
     // The framing brief only summarizes the assignment; tables, passages and quoted documents
     // exist nowhere else on this path.
-    let window = writer_adapter
-        .probed_context_window(writer_model)
-        .unwrap_or(8_192);
-    let packet = crate::intake::read_assignment_packet(layout, window * 35 / 100);
+    let packet =
+        crate::intake::read_assignment_packet(layout, crate::intake::ASSIGNMENT_PROMPT_TOKENS);
     let tasks_block = if reqs.tasks.is_empty() {
         String::new()
     } else {
