@@ -9,14 +9,14 @@ use homeworky::deliver::{
     run_pipeline_with_policy_and_progress,
 };
 use homeworky::fun::FunTone;
-use homeworky::harness::evaluate_rubric_scoreboard;
+use homeworky::harness::{HarnessConfig, evaluate_rubric_scoreboard, run_student_agent_harness};
 use homeworky::intake::{
     IntakeRequest, IntakeResult, IntakeSource, read_assignment_packet, read_assignment_text,
     run_intake,
 };
 use homeworky::json::JsonValue;
 use homeworky::paths::DataDir;
-use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::review::{
     ReviewReport, ReviewVerdict, parse_review_reply, review_path, run_independent_review,
 };
@@ -216,7 +216,9 @@ fn agent_writer_receives_embedded_documents_and_tables_verbatim() {
             .contains("34% fewer")
     );
 
-    let lab = job("table", pasted(DENSITY));
+    // Same result for a file saved on Windows, on every platform.
+    let crlf = DENSITY.replace("\r\n", "\n").replace('\n', "\r\n");
+    let lab = job("table", pasted(&crlf));
     assert!(
         read_assignment_packet(&lab.intake.layout, 2_000)
             .text
@@ -454,14 +456,33 @@ fn rollback_never_drops_a_finished_section() {
             ),
             part(
                 "Limits",
-                "COUNTERARGUMENT The volume reading has only two significant figures, so a small misreading of the water line would move the answer by several tenths, and a trapped bubble would lower it further still.",
+                "COUNTERARGUMENT The volume reading has only two significant figures, so a small misreading of the water line would move the answer by several tenths, and a trapped bubble would lower it further still. Repeating the reading three times, drying the sample before weighing it, and recording each trial in the table would show how much of the difference from the accepted value comes from the method and how much comes from chance.",
             ),
-            finish(),
-            finish(),
-            finish(),
         ]),
         ..Scripted::default()
     };
-    let draft = run_agent(&j, &route, false);
+    assert_eq!(
+        j.intake.requirements.format_rules.word_count_max,
+        Some(40),
+        "the finished draft must break this limit for the rollback to trigger"
+    );
+    let bind = ProfileBind::read_from_job(&j.intake.layout).unwrap();
+    let mut cfg = HarnessConfig::for_model("writer");
+    cfg.max_turns = Some(2);
+    let res = run_student_agent_harness(
+        &j.intake.layout,
+        &j.intake.requirements,
+        &bind,
+        &route,
+        &cfg,
+        |_| {},
+    )
+    .unwrap();
+    assert!(
+        !res.checks_passed,
+        "the over-long draft is reported, not hidden: {}",
+        res.summary
+    );
+    let draft = fs::read_to_string(&res.draft_path).unwrap();
     assert!(draft.contains("COUNTERARGUMENT"), "{draft}");
 }

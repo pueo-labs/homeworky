@@ -84,3 +84,26 @@ focus, spend limits and buddy stay intact. Repeat with a fixed choice and
 restart, then return to System. Record the selected option and observed
 palette for each step. Include a missing-portal session to exercise the
 fallback.
+
+## Native check on Wayland (January 1, 2027)
+
+| Item | Recorded |
+| --- | --- |
+| Build | Published `v0.19.0` Linux x64 download, checksum matched |
+| Desktop | Arch-based Linux, kernel 7.3.10, Hyprland 0.57.2, Wayland, scale 2 |
+| Portal | `xdg-desktop-portal` 1.22.1 with the GTK backend 1.15.3 |
+| Option | System selected, one window left open throughout |
+
+The desktop setting went light, dark, light, dark. After each change the
+portal reported the new value, and a screenshot two seconds later showed
+the matching Studio palette. The sidebar measured `#EEEEEB` in both light
+steps and `#161619` in both dark steps. The draft file was unchanged.
+
+The check ran in a private settings session on a virtual monitor. It did
+not cover a fixed choice across a restart, a missing portal, keyboard
+focus or spend limits in a live window. GNOME, KDE, X11, Windows and
+macOS still need their own sessions.
+
+The same session showed a layout limit. A tiling desktop can make the
+window narrower than its 980 pixel minimum, and then the toolbar and the
+draft are cut off at the right edge.

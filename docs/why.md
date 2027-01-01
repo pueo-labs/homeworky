@@ -44,14 +44,12 @@ homeworky does not add, remove, or claim anything about hidden marks in text, an
 
 Homework is the flagship example. The same pipeline fits reports, proposals, briefs, and research. If the work has a brief, requirements, and sources, the tool is the same.
 
-## Concerns, responsibility, and disclaimer
+## Your responsibility
 
-Schools, instructors, and employers often have strict policies about AI-assisted work, and generating responses with AI may not align with those policies. homeworky builds in good-faith safeguards: a study guide and self-check are there if you want to learn, the output is explicitly framed as a draft to consider rather than finished work, and sources are kept so you can inspect where every claim came from.
+homeworky does not check what you plan to do with a draft, and it does not lecture you about it.
 
-Those design choices do not decide the rules for you, and the project author assumes no responsibility for how anyone uses the software.
-
-- Don't use homeworky for anything illegal.
-- If your school, instructor, employer, or any policy restricts AI-assisted work, using generated output as a submission may violate those rules. Use homeworky only within the rules that apply to you (for example, as private study or research notes only, or not at all where prohibited).
-- You are solely responsible for checking accuracy, sources, and citations, and for every decision you make with the output.
-- No grade, score, or correctness guarantee is offered. Rubric checks guide draft revision only.
+- We recommend following the policies that apply to you. Schools, instructors and employers often have rules about AI-assisted work, and handing in generated output may break them.
+- Follow the law.
+- Check accuracy, sources and citations yourself. You own every decision you make with the output.
+- No grade, score or correctness guarantee is offered. Rubric checks guide revision only.
 - Provided "AS IS" under the Apache-2.0 License without warranties or liability of any kind. This is not legal advice.

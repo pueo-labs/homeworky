@@ -4,6 +4,10 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+- Fix agent mode, the fast path and outline perspectives working from a short excerpt instead of the assignment. Documents and tables embedded in an assignment now reach the model, and QA sees them too. This affected every agent run since 0.9.0.
+- Add `homeworky review` and `run --mode agent --review`. A reviewer in a fresh context checks the draft against the assignment, its findings must quote the draft, and one repair is kept only when a second review finds less.
+- Extend Learning Studio with a local agent harness, source revocation, resume and comparison receipts (#51, #73).
+- Rewrite the roadmap as a forward wave plan and move finished waves to `docs/wave-history.md`.
 - Bump the pinned Rust toolchain from 1.100.1 to 1.101.0. Leave workspace `rust-version` (MSRV) at 1.100.1.
 
 ## [0.19.0] - 2026-12-29

@@ -399,7 +399,9 @@ pub fn fit_lines_to_tokens(text: &str, max_tokens: u64) -> (String, bool) {
 /// Fits [`read_assignment_text`] into `max_tokens` (estimated), keeping whole lines.
 #[must_use]
 pub fn read_assignment_packet(layout: &JobLayout, max_tokens: u64) -> AssignmentPacket {
-    let (text, truncated) = fit_lines_to_tokens(&read_assignment_text(layout), max_tokens);
+    // Windows files use CRLF. Quotations and table rows must match whatever the line ending.
+    let assignment = read_assignment_text(layout).replace("\r\n", "\n");
+    let (text, truncated) = fit_lines_to_tokens(&assignment, max_tokens);
     AssignmentPacket { text, truncated }
 }
 

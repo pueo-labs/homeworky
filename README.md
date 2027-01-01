@@ -4,15 +4,17 @@
 
 <h1 align="center">homeworky</h1>
 
-Local-first, quota-aware multi-route Rust drafting pipeline that turns an assignment, worksheet, or long-form brief and a local profile into one reviewed draft to consider, plus a study guide and handoff note.
+The homework tool you wish you had. Give it an assignment and it hands back a finished draft to consider, a note on what to check, and a study guide if you want one. It runs on your own computer, with your own models, for $0.
 
-Drop a PDF, Word document (`.docx`), OpenDocument (`.odt`), Markdown, text, or screenshot. Intake builds a framing brief, asks only for gaps it cannot infer, studies your readings and per-class materials, plans from multiple perspectives, drafts, verifies against the rubric and citations, and writes the deliverable first to permanent `output/<job-id>/`. Everything stays on your machine unless you enable a route.
+Drop in a PDF, Word or OpenDocument file, Markdown, text or a screenshot. homeworky reads the whole assignment, asks only about gaps it cannot fill, uses your readings and class materials, drafts at your level and in your language, and checks the result against the assignment. It works from kindergarten worksheets to PhD papers, and for reports and proposals too.
 
-The level adapts to your free-text profile from Kindergarten worksheets through PhD research papers and engineering RFCs, in your language and conventions. Optional extras (Quick lessons, Quiz me, local read-aloud, and animated Study Buddies) come strictly after the deliverable and never gate or delay it.
+**Finishing the work comes first.** The draft is written before anything else, and nothing optional delays it.
 
-The output is an exceptional draft. What you do with it is your choice and your responsibility: review it, refine it, redo it, or use it. People can decide for themselves. That choice belongs to you, not to a provider that thinks it knows better. The maker of this project is not in school anymore, built the tool they would want if facing that crunch, and chose to share it. Obviously, if you are in school, using AI to generate responses may not align with your school's or instructor's policy; knowing and following those rules is entirely up to you. See [docs/why.md](docs/why.md) and the [origin story](docs/origin.md).
+**Learning it fast is there when you want it.** Quick lessons take 2 or 15 minutes. Quiz me, read-aloud, a Study Buddy tutor and [Learning Studio](docs/learning-studio.md) go further. Skip all of them and lose nothing.
 
-> **Responsibility and disclaimer:** Don't use homeworky for anything illegal. Follow the rules of your school, instructor, or employer. You are solely responsible for verifying every claim, calculation, citation, and final deliverable. Rubric checks rank revisions only and are never predicted grades. Provided "AS IS" under the [Apache-2.0 License](LICENSE) with no warranties or liability. This is not legal advice.
+**Your words and your choices stay yours.** No account, telemetry or hosted service. Nothing leaves your machine unless you turn on a route. homeworky does not judge what you ask about or how you use the draft. See [why](docs/why.md) and the [origin story](docs/origin.md).
+
+> **Your responsibility:** We recommend following the policies of your school, instructor or employer, and you must follow the law. Check claims, calculations and citations before you rely on them. Rubric checks guide revision and are never predicted grades. Provided "AS IS" under the [Apache-2.0 License](LICENSE), without warranties or liability. This is not legal advice.
 
 ## Interface
 
@@ -25,6 +27,17 @@ One Rust engine powers every surface: CLI, native TUI, pure native Windows/Linux
 System follows live appearance changes reported by the desktop. [Appearance and readability](docs/appearance.md) covers the fallback and scaled examples.
 
 See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
+
+## A second opinion on the draft
+
+Add `--review` to an agent run, or review any finished draft:
+
+```console
+homeworky run lab-1 --mode agent --model <model> --judge-model <other-model> --review
+homeworky review lab-1 --model <other-model>
+```
+
+The reviewer starts fresh, with only the assignment and the draft. Each finding has to quote the draft, and made-up quotations are thrown out. With `--review`, the writer gets one chance to fix what was found, and the fix is kept only when a second review finds less. The reviewer can still be wrong, so read its notes as suggestions. A model from a different family gives a more independent view. [See what we measured](docs/eval/wave112-assignment-text-and-review.md).
 
 ## Checking inventory tables
 
@@ -78,7 +91,7 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 
 ## Highlights
 
-- **Native Pi-style Rust A+ Student agent harness & adaptive fast path**: Choose `--mode auto` (fast 2-3 call path for short or zero-source tasks, full verification for complex work), `--mode agent` (minimalist zero-dependency 6-tool workspace harness with KV-cache-stable static XML prompts, 3-tier disk offloading & rolling observation masking, doom-loop circuit breaker, programmatic tool-arg self-healing, live `0-100` `SRaR` rubric scoring with `NEXT:` directives, Best-of-Last-K rollback, instant citation / math / SI-unit / code-fence checks, mid-flight `homeworky steer`, and branched `retune --mode agent`), or `--mode classic` across CLI, Desktop GUI, and MCP ([A+ Student Workflow](docs/design/a-plus-student-workflow.md)).
+- **Native Pi-style Rust A+ Student agent harness & adaptive fast path**: Choose `--mode auto` (fast 2-3 call path for short or zero-source tasks, full verification for complex work), `--mode agent` (minimalist zero-dependency 6-tool workspace harness with KV-cache-stable static XML prompts, 3-tier disk offloading & rolling observation masking, doom-loop circuit breaker, programmatic tool-arg self-healing, live `0-100` requirement keyword coverage (a steering signal, not a quality score) with `NEXT:` directives, Best-of-Last-K rollback, instant citation / math / SI-unit / code-fence checks, mid-flight `homeworky steer`, and branched `retune --mode agent`), or `--mode classic` across CLI, Desktop GUI, and MCP ([A+ Student Workflow](docs/design/a-plus-student-workflow.md)).
 - **Local-first and private (`$0` by default)**: Runs 100% offline with Ollama, LM Studio, Apple Silicon MLX (`mlx-lm`), `llama.cpp`, vLLM, or `mistral.rs`, including automatic served context-window probing and `--think off` controls ([docs/local-models.md](docs/local-models.md)). Zero telemetry, zero phone-home, and hosted/metered routes stay off until opted in with strict per-run and per-week USD caps ([docs/security.md](docs/security.md)).
 - **Human profiles, class libraries, & multi-year continuity**: Set a free-text Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`), plain location (`"Houston, TX, USA"`), and permanent per-class libraries (`<data-dir>/courses/`) for syllabi, readings, and formula sheets ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
 - **Worksheets, readings, scans, & long-form papers**: Auto-ingests `--reading` and plain-text `--attach` sources into `[S2..Sn]`, supports Fill-in-place `.docx`/`.odt` worksheets and `.docx` export, strictly local vision transcription for handwritten scans (`--vision-model`), and opt-in local `Docling`/`Marker` PDF layout extraction. Long-form drafts (`> 1,200` words) use exact-ID paragraph edits so papers scale cleanly without truncation.
@@ -116,13 +129,14 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Security, privacy, spend caps, and isolation | [docs/security.md](docs/security.md) |
 | Profiles, free-text levels, and locale rules | [docs/profiles.md](docs/profiles.md) |
 | Output modes, `courses/`, and 180-day `work/` retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
+| Learning Studio for your own interests and goals | [docs/learning-studio.md](docs/learning-studio.md) |
 | Quick lessons, Quiz me, fun mode, and Study Buddies | [docs/design/quick-lessons.md](docs/design/quick-lessons.md) |
 | Why homeworky & origin story | [docs/why.md](docs/why.md), [docs/origin.md](docs/origin.md) |
 | Boundaries and non-goals | [docs/non-goals.md](docs/non-goals.md) |
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
-| Roadmap (Waves 0 through 106 + future waves) | [ROADMAP.md](ROADMAP.md) |
+| What comes next, and what each wave shipped | [ROADMAP.md](ROADMAP.md), [docs/wave-history.md](docs/wave-history.md) |
 | Retrieval, factuality, psychometrics, and tutoring methodology | [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) |
-| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](docs/eval/wave100-nemalo-and-harness2-eval.md) |
+| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](docs/eval/wave100-nemalo-and-harness2-eval.md), [Wave 112](docs/eval/wave112-assignment-text-and-review.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |
 | Release changelog & contributor rules | [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md) |
 
