@@ -58,6 +58,8 @@ pub struct Figure {
     pub alt: String,
     /// The SVG document.
     pub svg: String,
+    /// How far down the title reaches, in SVG units. The drawing itself is below.
+    pub content_top: u32,
 }
 
 /// What a kind draws: the canvas, where its content ends, and the alt text.
@@ -207,6 +209,9 @@ pub fn render(spec: &str) -> Result<Figure, String> {
         return Err("\"title\" is missing; every figure needs one".into());
     }
     let drawn = (kind.draw)(&value, &title)?;
+    // Small and positive: a title has a few lines at most.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let content_top = Canvas::new(&title).top as u32;
     let mut alt = format!("{title}. {}", drawn.alt);
     if alt.chars().count() > MAX_ALT_CHARS {
         alt = alt.chars().take(MAX_ALT_CHARS - 40).collect();
@@ -218,6 +223,7 @@ pub fn render(spec: &str) -> Result<Figure, String> {
         title,
         alt,
         svg,
+        content_top,
     })
 }
 

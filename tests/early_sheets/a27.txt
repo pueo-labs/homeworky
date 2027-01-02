@@ -1,0 +1,17 @@
+| Number | Sentence | True | False |
+|---|---|---|---|
+| 1 | 5 + 5 = 10 | | |
+| 2 | 7 - 3 = 5 | | |
+| 3 | 6 is an even number. | | |
+
+Our Class Pets
+
+| Pet | How many |
+|---|---|
+| Dogs | 8 |
+| Cats | 5 |
+| Fish | 3 |
+
+4. How many cats are there? ____
+5. How many more dogs than fish? ____
+6. Which pet has the fewest? ____

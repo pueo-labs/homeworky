@@ -1,0 +1,5 @@
+Pets
+
+1. Which animal can fly?   bird   fish   Circle it.
+2. Which animal can swim?   duck   hen   (Hint: it has webbed feet)
+3. Which one is a fruit?   apple   shoe   2 points

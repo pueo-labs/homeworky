@@ -1,0 +1,8 @@
+Weather Review
+
+Write T for true or F for false.
+
+____ 1. The sun is hot.
+____ 2. Snow is warm.
+____ 3. Rain falls from clouds.
+____ 4. Wind is not air that moves.

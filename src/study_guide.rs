@@ -188,11 +188,9 @@ pub fn generate_study_guide(
     qa: Option<&QaReport>,
     tone: FunTone,
 ) -> String {
-    use std::fmt::Write as _;
-
     let genre = WorkGenre::detect(reqs);
     let level = profile.effective_level();
-    let is_early = matches!(level, EducationLevel::Grade(0..=3));
+    let is_early = crate::early::school_grade(level).is_some_and(|g| g <= 3);
     let is_fr = profile.locale.to_ascii_lowercase().starts_with("fr");
     let first_source_id = sources.first().map_or("brief", |s| s.id.as_str());
     let first_section = extract_first_section_title(draft).unwrap_or_else(|| "Section 1".into());
@@ -203,36 +201,29 @@ pub fn generate_study_guide(
         .and_then(|q| q.rubric_assessments.iter().find(|r| r.critique.is_some()))
         .and_then(|r| r.critique.clone());
 
+    let early = crate::early::is_early(level);
     let (l1_title, l1_concept, l1_why, l1_slip, l1_short_ex, l1_full_ex, l1_check_q, l1_check_a) =
-        build_lesson_one(
-            genre,
-            reqs,
-            first_source_id,
-            first_criterion,
-            &first_section,
-            qa_slip.as_deref(),
-            is_fr,
-        );
-    let (l2_title, l2_concept, l2_why, l2_slip, l2_short_ex, l2_full_ex) =
-        build_lesson_two(genre, reqs, first_source_id, &second_section, is_fr);
+        if early {
+            early_lesson_one(reqs)
+        } else {
+            build_lesson_one(
+                genre,
+                reqs,
+                first_source_id,
+                first_criterion,
+                &first_section,
+                qa_slip.as_deref(),
+                is_fr,
+            )
+        };
+    let (l2_title, l2_concept, l2_why, l2_slip, l2_short_ex, l2_full_ex) = if early {
+        early_lesson_two()
+    } else {
+        build_lesson_two(genre, reqs, first_source_id, &second_section, is_fr)
+    };
 
     let mut out = String::new();
-    let _ = writeln!(out, "# Study Guide: {}", escape_html_inline(&reqs.title));
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "_Pitched to {} ({}, {}). Optional learning aid written after the deliverable._",
-        level.as_canonical(),
-        profile.language,
-        profile.locale
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Quick lessons");
-    let _ = writeln!(out, "(Skip this any time. Nothing here is required.)");
-    if let Some(opener) = quick_lessons_opener(tone, level) {
-        let _ = writeln!(out, "{opener}");
-    }
-    let _ = writeln!(out);
+    write_header(&mut out, reqs, profile, tone);
 
     // --- 2-minute size (kept strictly inside 200-280 words for adults / 140-200 for grades 1-3) ---
     write_two_min_section(
@@ -275,6 +266,10 @@ pub fn generate_study_guide(
         &l2_full_ex,
     );
 
+    if early {
+        write_early_full_section(&mut out, reqs);
+        return out;
+    }
     write_full_study_guide_section(
         &mut out,
         reqs,
@@ -363,6 +358,14 @@ fn write_fifteen_min_section(
 ) {
     use std::fmt::Write as _;
 
+    if crate::early::is_early(level) {
+        let _ = writeln!(
+            out,
+            "### 15 minutes\n\n1. {l1_title}\n   - {l1_concept}\n   - {l1_why}\n   - Watch for this: {l1_slip}\n   - Try it: {l1_full_ex}\n   - Ask this if you like (skip any time): {l1_check_q}\n   <details><summary>Show answer</summary>{}</details>\n\n2. {l2_title}\n   - {l2_concept}\n   - {l2_why}\n   - Watch for this: {l2_slip}\n   - Try it: {l2_full_ex}\n",
+            escape_html_inline(l1_check_a)
+        );
+        return;
+    }
     let _ = writeln!(out, "### 15 minutes");
     let _ = writeln!(out);
     let _ = writeln!(out, "1. {l1_title}");
@@ -402,6 +405,26 @@ fn write_fifteen_min_section(
     let _ = writeln!(out, "   - Worked example: {l2_full_ex}");
     let _ = writeln!(out, "   - In your draft: Applied under {second_section}.");
     let _ = writeln!(out);
+}
+
+/// The long part for Kindergarten to grade 2 is for the grown-up.
+fn write_early_full_section(out: &mut String, reqs: &Requirements) {
+    use std::fmt::Write as _;
+
+    let _ = writeln!(out, "## Full study guide\n\n### For the grown-up\n");
+    let _ = writeln!(out, "This page asks for:\n");
+    for task in &reqs.tasks {
+        let _ = writeln!(
+            out,
+            "- [{}] {}",
+            escape_html_inline(&task.id),
+            escape_html_inline(&task.description)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nRead one question at a time and let your child answer before you say anything. If an answer is different from yours, do it together with real things, such as spoons or blocks. Stop while it is still fun [judgment]."
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -524,6 +547,82 @@ fn has_cjk_or_thai_script(text: &str) -> bool {
         })
         .count();
     cjk >= 10
+}
+
+fn write_header(out: &mut String, reqs: &Requirements, profile: &ProfileBind, tone: FunTone) {
+    use std::fmt::Write as _;
+
+    let level = profile.effective_level();
+    let _ = writeln!(out, "# Study Guide: {}", escape_html_inline(&reqs.title));
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "_Pitched to {} ({}, {}). Optional learning aid written after the deliverable._",
+        level.as_canonical(),
+        profile.language,
+        profile.locale
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Quick lessons");
+    let _ = writeln!(out, "(Skip this any time. Nothing here is required.)");
+    if let Some(opener) = quick_lessons_opener(tone, level) {
+        let _ = writeln!(out, "{opener}");
+    }
+    let _ = writeln!(out);
+}
+
+type LessonOne = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
+/// Kindergarten to grade 2: one idea to do together, without algebra or essay terms.
+fn early_lesson_one(reqs: &Requirements) -> LessonOne {
+    let text: String = reqs.tasks.iter().map(|t| t.description.as_str()).collect();
+    let numbers = text.to_lowercase();
+    let counting = ["count", "how many", "add", "number", "+"]
+        .iter()
+        .any(|w| numbers.contains(w));
+    if counting {
+        (
+            "Touch each thing once when you count".into(),
+            "Point to one thing and say one number. Then go to the next thing. The last number you say tells how many there are.".into(),
+            "One touch for one number keeps the count right.".into(),
+            "It is easy to skip one or to count one twice.".into(),
+            "Put four spoons on the table. Touch each one and count. Then add one more spoon and count again.".into(),
+            "Put four spoons on the table. Touch each spoon and say one, two, three, four. Put down one more and say five.".into(),
+            "Count three toys, then get two more. How many toys are there now?".into(),
+            "There are five toys.".into(),
+        )
+    } else {
+        (
+            "Listen to the whole question first".into(),
+            "Hear the question to the end. Then say it back in your own words. Now you know what to look for.".into(),
+            "You can only answer what you have heard.".into(),
+            "It is easy to start before the question is finished.".into(),
+            "A grown-up asks: which one is a fruit, a shoe or a pear? Say the question back, then pick.".into(),
+            "A grown-up asks: which one is a fruit, a shoe or a pear? Say the question back. A pear grows on a tree and you can eat it, so you pick the pear.".into(),
+            "Which one can fly, a bird or a chair?".into(),
+            "A bird can fly.".into(),
+        )
+    }
+}
+
+fn early_lesson_two() -> (String, String, String, String, String, String) {
+    (
+        "Say how you know".into(),
+        "After you pick an answer, tell someone why you picked it. Use the word because.".into(),
+        "Telling someone helps you see if you want to change it.".into(),
+        "It is easy to guess fast and go on.".into(),
+        "I picked the dog because a dog eats and grows.".into(),
+        "Say it out loud: I picked the dog because a dog eats and grows. If it sounds wrong, you can pick again.".into(),
+    )
 }
 
 #[allow(clippy::type_complexity)]

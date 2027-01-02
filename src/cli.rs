@@ -4904,7 +4904,7 @@ fn print_help<W: Write>(out: &mut W) {
     );
     let _ = writeln!(
         out,
-        "  quiz                   Opt-in 20+ question Quiz me study sheet or interactive session"
+        "  quiz                   Opt-in Quiz me study sheet or interactive session (20+ questions, fewer up to grade 5)"
     );
     let _ = writeln!(
         out,

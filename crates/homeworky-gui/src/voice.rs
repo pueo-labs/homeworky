@@ -15,7 +15,7 @@ use homeworky::listen::{
     Audio, ListenError, MAX_RECORD_SECONDS, Recording, SpeechTool, Transcript,
 };
 use homeworky::paths::DataDir;
-use homeworky::read_aloud::{LocalTtsBackend, SpeechSegment, detect_local_tts, speak_local};
+use homeworky::read_aloud::{LocalTtsBackend, SpeechSegment, detect_local_tts, speak_local_until};
 use homeworky::retention::Config;
 use slint::{ComponentHandle, SharedString};
 
@@ -47,6 +47,8 @@ pub mod target {
     pub const CHANGE: i32 = 3;
     /// A Quiz Me answer.
     pub const QUIZ: i32 = 4;
+    /// The question on screen in the child view.
+    pub const CHILD: i32 = 5;
 }
 
 /// Holding the button at least this long means "stop when I let go". A shorter press leaves
@@ -154,6 +156,10 @@ struct Place {
 impl Place {
     /// The place `for_box` stands for right now, or `None` when that box is not on screen.
     fn on_screen(guard: &GuiState, win: &MainWindow, for_box: i32) -> Option<Self> {
+        let child_mode = win.global::<crate::ChildPage>().get_mode();
+        if (for_box == target::CHILD) != (child_mode == crate::early::mode::CHILD) {
+            return None;
+        }
         let job = guard.jobs.get(guard.selected_job);
         let (key, name) = match (for_box, win.get_workspace_mode(), win.get_job_tab()) {
             (target::ASSIGNMENT, 1, _) => (
@@ -179,6 +185,7 @@ impl Place {
                     format!("quiz question {} of '{}'", guard.quiz_index + 1, job.title),
                 )
             }
+            (target::CHILD, _, _) => guard.child.place()?,
             _ => return None,
         };
         Some(Self { for_box, key, name })
@@ -384,7 +391,7 @@ fn save_setup(data_dir: &DataDir, tool: &str, model: &str) -> Result<(), ListenE
 }
 
 /// Language spoken by the person whose profile is in use.
-fn spoken_language(guard: &GuiState, win: &MainWindow) -> String {
+pub(crate) fn spoken_language(guard: &GuiState, win: &MainWindow) -> String {
     let id = win.get_draft_profile_id();
     guard
         .profiles
@@ -444,6 +451,26 @@ fn use_transcript(guard: &GuiState, win: &MainWindow) {
     win.set_status_message(next.into());
 }
 
+/// A press of a Talk button: starts listening, or stops when it is listening already.
+pub(crate) fn press_or_finish(guard: &GuiState, win: &MainWindow, for_box: i32) {
+    if win.get_voice_phase() == phase::LISTENING {
+        guard.voice.finish(win, "");
+    } else {
+        press(guard, win, for_box);
+    }
+}
+
+/// Letting go of a Talk button that was held down stops listening.
+pub(crate) fn release(guard: &GuiState, win: &MainWindow) {
+    let held = matches!(
+        &guard.voice.session().recording,
+        Some((_, _, pressed)) if pressed.elapsed() >= HOLD
+    );
+    if held {
+        guard.voice.finish(win, "");
+    }
+}
+
 /// Starts listening for a box that is on screen.
 fn press(guard: &GuiState, win: &MainWindow, for_box: i32) {
     if for_box == target::ANSWER
@@ -473,13 +500,15 @@ pub(crate) fn say(guard: &GuiState, win: &MainWindow, text: &str) -> Result<(), 
     if busy.swap(true, Ordering::AcqRel) {
         return Err("Already reading. Wait for it to finish.");
     }
+    let stop = Arc::clone(&guard.tts_stop);
+    stop.store(false, Ordering::Release);
     let segment = SpeechSegment {
         text: text.to_owned(),
         pause_after_ms: 0,
     };
     let weak = win.as_weak();
     std::thread::spawn(move || {
-        let result = speak_local(&[segment], backend);
+        let result = speak_local_until(&[segment], backend, &stop);
         busy.store(false, Ordering::Release);
         if let Err(err) = result {
             let _ = weak.upgrade_in_event_loop(move |w| {
@@ -505,24 +534,21 @@ pub(crate) fn wire_voice_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>
     }
 
     wire!(on_voice_press, |guard, w, for_box| {
-        if w.get_voice_phase() == phase::LISTENING {
-            guard.voice.finish(&w, "");
-        } else {
-            press(&guard, &w, for_box);
-        }
+        press_or_finish(&guard, &w, for_box);
     });
-    wire!(on_voice_release, |guard, w| {
-        let held = matches!(
-            &guard.voice.session().recording,
-            Some((_, _, pressed)) if pressed.elapsed() >= HOLD
-        );
-        if held {
-            guard.voice.finish(&w, "");
-        }
-    });
+    wire!(on_voice_release, |guard, w| release(&guard, &w));
     wire!(on_voice_stop, |guard, w| guard.voice.finish(&w, ""));
     wire!(on_voice_cancel, |guard, w| guard.voice.cancel(&w));
-    wire!(on_voice_tick, |guard, w| guard.voice.tick(&w, &guard));
+    {
+        let (st, weak) = (Arc::clone(state), win.as_weak());
+        win.on_voice_tick(move || {
+            if let Some(w) = weak.upgrade() {
+                let guard = &mut *lock_state(&st);
+                guard.voice.tick(&w, guard);
+                crate::early::after_voice_tick(guard, &w);
+            }
+        });
+    }
     {
         // Runs inside a window event, which can arrive while another callback holds the state.
         let (desk, weak) = (lock_state(state).voice.clone(), win.as_weak());

@@ -2300,6 +2300,7 @@ dependencies = [
  "homeworky",
  "homeworky-docs",
  "homeworky-routes",
+ "i-slint-backend-testing",
  "png",
  "rfd",
  "slint",

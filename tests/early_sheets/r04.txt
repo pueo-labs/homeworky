@@ -1,0 +1,14 @@
+Math Review
+
+Choose the correct answer.
+
+1. Which color has the most votes?
+   A. red   B. blue   C. green
+2. Which pencil is the longest?
+   A. red   B. blue   C. yellow
+3. Which animal is first?
+   A. cat   B. dog   C. pig
+4. Which one is a triangle?
+   A. 1   B. 2   C. 3
+5. Which month has the most birthdays?
+   A. May   B. June   C. July

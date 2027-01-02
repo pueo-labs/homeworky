@@ -5,6 +5,7 @@
 
 pub mod appearance;
 pub mod buddies;
+pub mod early;
 pub mod markdown;
 pub mod voice;
 pub mod workspace;
@@ -27,7 +28,9 @@ use homeworky::intake::{IntakeRequest, run_intake};
 use homeworky::paths::{DataDir, write_atomic};
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
 use homeworky::quiz::{AnswerGrade, grade_response};
-use homeworky::read_aloud::{ReadSlice, build_read_aloud_script, detect_local_tts, speak_local};
+use homeworky::read_aloud::{
+    ReadSlice, build_read_aloud_script, detect_local_tts, speak_local_until,
+};
 use homeworky::retention::Config;
 use homeworky::schema::Requirements;
 use homeworky::tutor::{
@@ -91,8 +94,8 @@ mod slint_ui {
 }
 
 pub use slint_ui::{
-    CourseOptionRow, JobRow, MainWindow, MdBlock, OpenQuestionRow, ProfileRow, RouteRow,
-    StagedFileRow, StudioTheme,
+    ChildChoice, ChildGroup, ChildPage, ChildRow, CourseOptionRow, JobRow, MainWindow, MdBlock,
+    OpenQuestionRow, ProfileRow, RouteRow, StagedFileRow, StudioTheme,
 };
 
 /// Mutable controller state backing the Slint `MainWindow`.
@@ -160,6 +163,10 @@ pub struct GuiState {
     pub tutor_pending_preview: Option<TutorNotePreview>,
     /// Push to talk: microphone, speech tool and the transcript being checked.
     pub voice: voice::VoiceDesk,
+    /// Silences the read-aloud that `tts_busy` stands for.
+    pub tts_stop: Arc<AtomicBool>,
+    /// The child view: one question on a page.
+    pub child: early::ChildDesk,
 }
 
 impl GuiState {
@@ -218,6 +225,8 @@ impl GuiState {
             tutor_transcript: Vec::new(),
             tutor_pending_preview: None,
             voice: voice::VoiceDesk::default(),
+            tts_stop: Arc::default(),
+            child: early::ChildDesk::default(),
         }
     }
 
@@ -521,6 +530,7 @@ impl GuiState {
             Self::sync_empty_job_state(win);
         }
         self.sync_tutor_to_window(win);
+        early::sync_offer(self, win);
     }
 
     fn sync_selected_job_details(&self, win: &MainWindow, job: &GuiJob) {
@@ -940,6 +950,7 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_tutor_callbacks(win, state);
     wire_course_studio_callbacks(win, state);
     voice::wire_voice_callbacks(win, state);
+    early::wire_child_callbacks(win, state);
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -1371,6 +1382,8 @@ fn wire_read_aloud_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             )));
         }
         let weak_bg = weak.clone();
+        let stop = Arc::clone(&guard.tts_stop);
+        stop.store(false, Ordering::Release);
         std::thread::spawn(move || {
             struct ResetFlag(Arc<AtomicBool>);
             impl Drop for ResetFlag {
@@ -1379,7 +1392,7 @@ fn wire_read_aloud_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                 }
             }
             let _reset = ResetFlag(tts_busy);
-            let msg = match speak_local(&segs, backend) {
+            let msg = match speak_local_until(&segs, backend, &stop) {
                 Ok(()) => format!("Spoke {count} segment(s) via {}.", backend.as_str()),
                 Err(err) => format!("Read-aloud: {err}"),
             };
@@ -3086,6 +3099,10 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
             WindowEvent::DroppedFile(path) => {
                 if let Some(w) = weak_dnd.upgrade() {
                     w.set_drag_active(false);
+                    // A file dropped on the child view must not open another page behind it.
+                    if w.global::<ChildPage>().get_mode() != early::mode::CLOSED {
+                        return EventResult::Propagate;
+                    }
                     w.set_workspace_mode(1);
                     stage_paths_into_window(&st_dnd, &w, std::slice::from_ref(path));
                 }
@@ -3108,6 +3125,7 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
     let result = win.run();
     let voice = lock_state(&state).voice.clone();
     voice.shut_down();
+    lock_state(&state).child.shut_down();
     result
 }
 

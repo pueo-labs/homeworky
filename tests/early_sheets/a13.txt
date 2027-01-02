@@ -1,0 +1,10 @@
+Shapes
+
+Draw a line to match each shape to its name.
+
+1. 3 sides            circle
+2. 4 equal sides      triangle
+3. 0 corners          square
+
+4. How many sides does a rectangle have? ____
+5. Color the circle blue.

@@ -1,0 +1,15 @@
+Nombre ____________
+
+Escribe Sí o No.
+
+1. ¿El sol es caliente? ____
+2. ¿Los perros pueden volar? ____
+
+Cierto o falso
+3. La nieve es fría.    Cierto   Falso
+4. Un triángulo tiene cuatro lados.   Cierto   Falso
+
+Completa la oración con una palabra de la caja.
+Palabras: casa   sol   gato
+5. El ______ dice miau.
+6. Yo vivo en una ______.

@@ -1,0 +1,3 @@
+1. There are 5 frogs on a log. How many frogs are on the log?
+2. Then 2 frogs hop away and 1 frog comes back. How many frogs are there now?
+3. Next 3 frogs and 2 toads come. How many animals are on the log now?

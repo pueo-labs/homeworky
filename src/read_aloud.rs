@@ -9,10 +9,12 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use crate::routes::{find_in_path, strip_api_key_env};
+use crate::tool_group::ToolGroup;
 
 /// Section slice to read aloud from `study-guide.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,11 +348,28 @@ pub fn speak_local(
     segments: &[SpeechSegment],
     backend: LocalTtsBackend,
 ) -> Result<(), ReadAloudError> {
+    speak_local_until(segments, backend, &AtomicBool::new(false))
+}
+
+/// Like [`speak_local`], and falls silent soon after `stop` is set.
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError`] if no local TTS backend is installed or the OS command fails.
+/// Being stopped is not an error.
+pub fn speak_local_until(
+    segments: &[SpeechSegment],
+    backend: LocalTtsBackend,
+    stop: &AtomicBool,
+) -> Result<(), ReadAloudError> {
     if backend == LocalTtsBackend::Unavailable {
         return Err(ReadAloudError::NoLocalEngine);
     }
 
     for seg in segments {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let clean: String = seg
             .text
             .chars()
@@ -358,16 +377,28 @@ pub fn speak_local(
             .collect();
         let trimmed = clean.trim();
         if !trimmed.is_empty() {
-            speak_one_segment(trimmed, backend)?;
+            speak_one_segment(trimmed, backend, stop)?;
         }
         if seg.pause_after_ms > 0 {
-            thread::sleep(Duration::from_millis(seg.pause_after_ms.min(10_000)));
+            let pause = Duration::from_millis(seg.pause_after_ms.min(10_000));
+            crate::tool_group::wait_for(pause, || stop.load(Ordering::Acquire));
         }
+    }
+    // spd-say hands the text to a speech service, which goes on without it.
+    if backend == LocalTtsBackend::LinuxSpdSay && stop.load(Ordering::Acquire) {
+        let mut cmd = Command::new("spd-say");
+        strip_api_key_env(&mut cmd);
+        cmd.arg("--stop").stdin(Stdio::null());
+        let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     Ok(())
 }
 
-fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAloudError> {
+fn speak_one_segment(
+    text: &str,
+    backend: LocalTtsBackend,
+    stop: &AtomicBool,
+) -> Result<(), ReadAloudError> {
     match backend {
         // Text goes in on standard input. Arguments are visible to every user of the computer.
         LocalTtsBackend::MacOsSay | LocalTtsBackend::LinuxSpdSay => {
@@ -378,7 +409,7 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
             };
             let mut cmd = Command::new(program);
             cmd.args(args);
-            if !speak_on_stdin(cmd, text)? {
+            if !speak_on_stdin_until(cmd, text, stop)? {
                 return Err(ReadAloudError::CommandFailed(program));
             }
         }
@@ -394,7 +425,7 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
             let script = "Add-Type -AssemblyName System.Speech; $t = [Console]::In.ReadToEnd(); $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($t)";
             let mut cmd = Command::new(shell);
             cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-            if !speak_on_stdin(cmd, text)? {
+            if !speak_on_stdin_until(cmd, text, stop)? {
                 return Err(ReadAloudError::CommandFailed("powershell SAPI"));
             }
         }
@@ -417,24 +448,44 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
 /// # Errors
 ///
 /// Returns [`ReadAloudError`] when the program cannot be started.
-pub fn speak_on_stdin(mut cmd: Command, text: &str) -> Result<bool, ReadAloudError> {
+pub fn speak_on_stdin(cmd: Command, text: &str) -> Result<bool, ReadAloudError> {
+    speak_on_stdin_until(cmd, text, &AtomicBool::new(false))
+}
+
+/// Like [`speak_on_stdin`], and ends the program soon after `stop` is set. Being stopped counts
+/// as success.
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError`] when the program cannot be started.
+pub fn speak_on_stdin_until(
+    mut cmd: Command,
+    text: &str,
+    stop: &AtomicBool,
+) -> Result<bool, ReadAloudError> {
     strip_api_key_env(&mut cmd);
-    let mut child = cmd
-        .stdin(Stdio::piped())
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let writer = child.stdin.take().map(|mut stdin| {
+        .stderr(Stdio::null());
+    crate::listen::hide_console(&mut cmd);
+    let mut group = ToolGroup::spawn(&mut cmd)?;
+    if let Some(mut stdin) = group.child().and_then(|c| c.stdin.take()) {
         let lines = speech_lines(text);
+        // Ends by itself: the pipe breaks when the program is gone.
         thread::spawn(move || {
             let _ = stdin.write_all(lines.as_bytes());
-        })
-    });
-    let status = child.wait()?;
-    if let Some(writer) = writer {
-        let _ = writer.join();
+        });
     }
-    Ok(status.success())
+    loop {
+        if let Some(status) = group.status()? {
+            return Ok(status.success());
+        }
+        if stop.load(Ordering::Acquire) {
+            group.end();
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn speech_lines(text: &str) -> String {

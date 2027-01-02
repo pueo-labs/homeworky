@@ -1,0 +1,8 @@
+Ten More, Ten Less
+
+Example: 10 more than 24 is 34.
+
+1. 10 more than 35 is ____.
+2. 10 less than 62 is ____.
+3. 1 more than 49 is ____.
+4. 1 less than 70 is ____.

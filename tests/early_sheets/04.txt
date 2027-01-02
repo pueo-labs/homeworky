@@ -1,0 +1,15 @@
+COUNTING TO 20
+
+Count the objects. Write the number on the line.
+
+1. ☀☀☀☀☀☀  ______
+2. ● ● ● ● ● ● ● ● ● ● ● ●  ______
+3. ▲▲▲  ▲▲▲  ______
+4. ★★★★★ ★★★★★ ★  ______
+
+Fill in the missing numbers.
+5. 1, 2, ___, 4, 5
+6. 11, ___, 13, 14, ___
+
+7. How many fingers do you have on one hand? ____
+8. Color 8 stars.  ☆☆☆☆☆☆☆☆☆☆
