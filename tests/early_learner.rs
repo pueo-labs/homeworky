@@ -326,6 +326,8 @@ fn what_a_rule_does_not_account_for_goes_to_the_grown_up() {
         "How many more to make 10? \u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}",
         "Cross out 2. How many are left? \u{2605}\u{2605}\u{2605}\u{2605}\u{2605}",
         "\u{2605} How many?",
+        "How many triangles do you see? \u{2605}\u{2605}\u{2605}",
+        "How many legs are there? \u{1f431}\u{1f431}",
         "\u{25a0}\u{25a0}\u{25a1} How many squares?",
         "5 + 2 = ___ + 3",
         "4 + 4 = ___ - 1",

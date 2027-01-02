@@ -937,9 +937,6 @@ fn first_sum(parts: &[Part]) -> Option<(Sum, usize)> {
         at += 2;
     }
     gaps(&mut at);
-    if matches!(parts.get(at), Some(Part::Sign(_))) {
-        return None;
-    }
     let missing = [a, b, c].iter().filter(|n| n.is_none()).count();
     (missing == 1).then_some((Sum { a, plus, b, c }, at))
 }
