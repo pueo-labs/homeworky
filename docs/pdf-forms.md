@@ -53,6 +53,7 @@ If the draft has no answer for a question, its box stays empty, the file is call
 - **Questions without a printed number** are filled only when the form itself describes the box with the same words.
 - **Answers with several lines** are not squeezed into a box for one line.
 - **Letters.** Western and Central European letters, Greek and common math signs are drawn. Japanese, Chinese, Korean, Arabic, Hebrew, Cyrillic and emoji are not. Such an answer is left out of the PDF and listed in the notes. Raised digits other than 1, 2 and 3 are written like `x^4`, and lowered digits like `log_2 8`, except in chemical formulas such as `H2O`.
+- **Formulas** are written as plain text, such as `1/2` or `√x`. An answer with a formula that [homeworky cannot read](math.md) is left out of the PDF and listed in the notes.
 - **Boxes that already hold text or a choice**, read-only boxes and signature boxes are left alone.
 - **Form scripts** do not run, so a total that the form calculates does not update until a viewer recalculates it.
 

@@ -928,3 +928,28 @@ fn a_drawing_that_contains_itself_many_times_does_not_hang() {
         assert_eq!(report.answers_in_place(), 0, "{report:?}");
     }
 }
+
+#[test]
+fn formulas_are_written_as_a_person_would_or_not_at_all() {
+    for (answer, written) in [
+        ("$x = \\frac{1}{2}$", Some("x = 1/2")),
+        ("$\\log_2 8$", Some("log_2 8")),
+        ("It is $5.", Some("It is $5.")),
+        ("$\\underbrace{a+b}_{c}$", None),
+    ] {
+        let list = [("Name a mammal.", answer), ("Name a bird.", "Owl")];
+        let mut s = one_box();
+        s.text(72, 600, 12, "2. Name a bird.");
+        s.text_field([90, 570, 300, 590], "Text2");
+        let (doc, report, _) = fill("math", s, &answers(&list));
+        assert_eq!(value(&doc, "Text2"), "Owl");
+        if let Some(text) = written {
+            assert_eq!(value(&doc, "Text1"), text);
+        } else {
+            assert!(
+                report.not_placed[0].reason.contains("formula"),
+                "{report:?}"
+            );
+        }
+    }
+}

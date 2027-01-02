@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use homeworky::json::{self, JsonValue};
+use homeworky::math::MathDocument;
 use homeworky::paths::{MAX_TEXT_FILE_BYTES, read_bounded_text_file, write_atomic};
 use lopdf::xref::XrefRecovery;
 use lopdf::{Document, LoadOptions, ObjectId};
@@ -527,10 +528,26 @@ fn prepare_all(
     map: &Map,
     report: &mut PdfFillReport,
 ) -> (Vec<Item>, BTreeSet<usize>) {
-    let raw: Vec<(&str, &str)> = answers
+    let formulas: Vec<MathDocument> = answers
         .answers
         .iter()
-        .map(|a| (a.answer.as_str(), a.prompt.as_str()))
+        .map(|a| MathDocument::parse(&a.answer))
+        .collect();
+    let readable: Vec<String> = formulas
+        .iter()
+        .zip(&answers.answers)
+        .map(|(doc, answer)| {
+            if doc.spans.is_empty() {
+                answer.answer.clone()
+            } else {
+                doc.render(&doc.text, |span| span.unicode_lines().join("\n"))
+            }
+        })
+        .collect();
+    let raw: Vec<(&str, &str)> = readable
+        .iter()
+        .zip(&answers.answers)
+        .map(|(text, a)| (text.as_str(), a.prompt.as_str()))
         .collect();
     let numbers: Vec<Option<u32>> = map
         .matched
@@ -548,6 +565,8 @@ fn prepare_all(
             Some("The draft has no answer for it.")
         } else if item.text.chars().count() > MAX_ANSWER_CHARS {
             Some("The answer is too long for a PDF.")
+        } else if formulas[index].spans.iter().any(|s| s.math.is_none()) {
+            Some("It has a formula this tool cannot draw. Copy it from the draft.")
         } else if answer.answer.ends_with("...") && answer.answer.chars().count() >= CUT_SHORT {
             Some("The saved answer was cut short. Copy it from the draft.")
         } else {
