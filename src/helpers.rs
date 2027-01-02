@@ -96,7 +96,9 @@ pub struct LengthBounds {
 /// Counts whitespace-delimited words containing at least one alphanumeric character.
 #[must_use]
 pub fn count_words(text: &str) -> usize {
-    text.split_whitespace()
+    // The JSON of a figure block is a drawing, not prose.
+    crate::figures::prose_only(text)
+        .split_whitespace()
         .filter(|token| token.chars().any(char::is_alphanumeric))
         .count()
 }
