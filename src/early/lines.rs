@@ -57,6 +57,14 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
     ),
     ("do your best", &[Direction::Any]),
     (
+        "you~ may|can~ use your|a|the~ counters|fingers|cubes|blocks|number~ line~ if|when you need help|it|them|to",
+        &[Direction::Any],
+    ),
+    (
+        "explain|tell|show ( to )~ someone|a|your friend|partner|family~ ( at home )~ how you found|got|solved your|the|each answer|answers|problem|problems",
+        &[Direction::Any],
+    ),
+    (
         "show your work|thinking ( with|using pictures|numbers|words|drawings ,~ or|and|numbers~ pictures|numbers|words|drawings~ )~ ( on the back )~",
         &[Direction::Any],
     ),
@@ -65,7 +73,7 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         &[Direction::Any],
     ),
     (
-        "read each|every|the sentence|question|problem|word ( carefully )~",
+        "read each|every|the sentence|question|problem|word|words ( carefully )~",
         &[Direction::Any],
     ),
     ("turn the page over~ ( for more )~", &[Direction::Any]),
@@ -108,7 +116,7 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         &[Direction::Add, Direction::Subtract],
     ),
     (
-        "write|find|fill in~ the missing number|numbers|part|parts",
+        "write|find|fill in~ the missing number|numbers|part|parts|addend|addends",
         &[Direction::Missing],
     ),
     (
@@ -263,7 +271,7 @@ pub(super) fn is_title(line: &str) -> bool {
             SMALL.contains(&w) || !w.starts_with(char::is_lowercase)
         });
         let sentence = part.ends_with(['.', ':']) || part.contains(". ");
-        !is_task(part)
+        (!is_task(part) || fits("color words", &tokens(part)).is_some())
             && (words.len() <= 3 && (!part.ends_with('.') || part.ends_with(".."))
                 || words.len() <= 14 && capital && !sentence)
     };
@@ -294,12 +302,10 @@ pub(super) fn is_own_task(line: &str) -> bool {
         "ring",
     ];
     let all = words(line);
+    let start = tokens(&all[..all.len().min(3)].join(" "));
     sentences(line).len() == 1
-        && fits(
-            "draw a|an|your {x}",
-            &tokens(&all[..all.len().min(3)].join(" ")),
-        )
-        .is_some()
+        && (fits("draw a|an|your {x}", &start).is_some()
+            || fits("draw|color the {x}", &start).is_some() && line.contains("on the back"))
         && !all.iter().any(|w| BACK.contains(&w.as_str()))
 }
 
@@ -396,13 +402,8 @@ pub(super) fn only_asks(line: &str, question: &str) -> bool {
     agrees && is_answered(line) && all.iter().all(calm)
 }
 
-/// Whether a line that is not understood only tells a fact, such as "A noun is a person, place
-/// or thing." It is no proof, so the grown-up sees it beside the questions.
-pub(super) fn is_fact(line: &str) -> bool {
-    const START: [&str; 9] = [
-        "a", "an", "the", "some", "all", "most", "we", "they", "people",
-    ];
-    /// Words about the sheet itself.
+/// Whether `text` has words about the sheet itself, and not about the world.
+pub(super) fn is_about_the_sheet(text: &str) -> bool {
     const SHEET: [&str; 40] = [
         "answer",
         "answers",
@@ -445,6 +446,15 @@ pub(super) fn is_fact(line: &str) -> bool {
         "no",
         "today",
     ];
+    words(text).iter().any(|w| SHEET.contains(&w.as_str()))
+}
+
+/// Whether a line that is not understood only tells a fact, such as "A noun is a person, place
+/// or thing." It is no proof, so the grown-up sees it beside the questions.
+pub(super) fn is_fact(line: &str) -> bool {
+    const START: [&str; 9] = [
+        "a", "an", "the", "some", "all", "most", "we", "they", "people",
+    ];
     sentences(line).iter().all(|s| {
         let all = words(s);
         let [first, second, _, ..] = &all[..] else {
@@ -455,7 +465,7 @@ pub(super) fn is_fact(line: &str) -> bool {
             && !is_task(s)
             && !s.contains(['=', '_', ':'])
             && !s.contains(|c: char| c.is_ascii_digit())
-            && !all.iter().any(|w| is(&SHEET, w))
+            && !is_about_the_sheet(s)
             && (is(&START, first)
                 || is_plural(first)
                 || first.ends_with("ing") && is_plural(second))

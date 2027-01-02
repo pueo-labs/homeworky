@@ -376,6 +376,11 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
     if new || missing || choices.len() > MAX_OPTIONS || choices.iter().any(too_long) {
         return None;
     }
+    // "Write the time: half past three" has no button for 3:30.
+    let clock = |w: &String| matches!(w.as_str(), "time" | "past" | "quarter" | "oclock");
+    if way == "number" && words(&ask).iter().any(clock) {
+        return None;
+    }
     let highest = HIGHEST_NUMBER;
     let made = match way {
         "number" => card(quote, ask.clone(), &ask, Task::Number { highest }),

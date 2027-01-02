@@ -10,8 +10,8 @@ use super::forms::{
 };
 use super::hear::words;
 use super::lines::{
-    Direction, Kind, direction, fits_under, for_one_row, in_front, is_fact, is_own_task, is_title,
-    kind, only_asks, segments, without_fields, without_label,
+    Direction, Kind, direction, fits_under, for_one_row, in_front, is_about_the_sheet, is_fact,
+    is_own_task, is_title, kind, only_asks, segments, without_fields, without_label,
 };
 use super::{Card, Stand, Task, Worksheet};
 use crate::language::{Detected, Lang, detect};
@@ -379,9 +379,16 @@ fn is_short_story(lines: &[String]) -> bool {
     let text = lines.join(" ");
     let all = sentences(&text);
     all.len() >= 2
-        && words(&text).len() >= 8
+        && words(&text).len() >= 6
         && all.iter().all(|s| s.ends_with('.') && !is_task(s))
         && !text.contains(['_', '=', '|', '!'])
+}
+
+/// "Rosa had 12 balloons. 5 balloons popped." needs no label to be a story.
+fn tells_of_someone(lines: &[String]) -> bool {
+    // "3 friends could not come." is not about the sheet.
+    let text = lines.join(" ").replace(" not ", " ");
+    text.starts_with(char::is_uppercase) && !is_about_the_sheet(&text) && !text.contains(['+', '-'])
 }
 
 fn story_start(line: &str) -> Option<&str> {
@@ -649,7 +656,9 @@ impl Walk {
             .lines
             .iter()
             .any(|(l, _)| kind(l) == Kind::Known(vec![Direction::Read]));
-        let told = label.is_some() || is_story(&story) || announced && is_short_story(&story);
+        let told = label.is_some()
+            || is_story(&story)
+            || is_short_story(&story) && (announced || tells_of_someone(&story));
         let mut asked = None;
         for (i, line) in lines.iter().enumerate() {
             if told && (start..end).contains(&i) {
@@ -859,6 +868,13 @@ impl Page {
         let section = &self.sections[block.section];
         if block.doubt.is_some() {
             return block.doubt.clone();
+        }
+        // "Ann gives 2 extra. Ben takes 1 away." above a sum may be about the sum.
+        if let Some(story) = &section.story
+            && card.answer.is_some()
+            && !is_story(std::slice::from_ref(story))
+        {
+            return Some(not_understood(story));
         }
         // A line after the last question is for the questions above it.
         let late = self.sections.last().filter(|s| !s.used);

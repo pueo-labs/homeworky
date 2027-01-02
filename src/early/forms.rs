@@ -745,6 +745,10 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
 /// "1. cat   dog   hat   sun" under "Circle the word that rhymes with the first word."
 fn row_to_pick_from(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
     let row: Vec<String> = segments(text).map(str::to_owned).collect();
+    // "Read the words." asks for nothing more.
+    let all = sentences(told);
+    let ready = |s: &&String| direction(s) == Some(vec![Direction::Any]);
+    let told = &all[all.iter().take_while(ready).count()..].join(" ");
     if row.len() < 2 || !picks_or_asks(told) || row.iter().any(|i| words(i).len() > 3) {
         return None;
     }
@@ -815,8 +819,9 @@ fn in_words(text: &str, source: &str) -> Option<Vec<Card>> {
 /// A word or a number under "Write even or odd.", "Write L for living or N for nonliving." and
 /// "Write the number that comes before."
 fn named_in_direction(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
-    const TWO: [&str; 2] = [
+    const TWO: [&str; 3] = [
         "write|circle|choose {a} or {b} ( for each|every {x} )~",
+        "write|circle|choose {a} or {b} for each|every {n}",
         "write|circle {a} for {x} {x}~ or|and {b} for {x} {x}~",
     ];
     if direction(told).is_some() || !text.contains("___") {
@@ -1876,8 +1881,8 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
             let known = fits(PARTS, &toks).is_some()
                 || fits("what number comes before|after {n} ?", &toks).is_some();
             let amounts = amounts(&toks);
-            let too_big = amounts.iter().any(|n| *n > HIGHEST_NUMBER)
-                || has_word(&toks, &["than"]) && amounts.iter().sum::<u32>() > HIGHEST_NUMBER;
+            let too_big =
+                has_word(&toks, &["than"]) && amounts.iter().sum::<u32>() > HIGHEST_NUMBER;
             too_big
                 || !(enough || known)
                 || has_word(&toks, &["your"])

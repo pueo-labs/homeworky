@@ -2,15 +2,15 @@
 
 ## 01
 
-x 1 number 10 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: 6 + 3 = ? circle[6, 3]-0 frame
-x 2 number 10 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: 9 - 2 = ? circle[9]-2
-x 3 number 10 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: 10 - 5 = ? circle[10]-5
-x 4 number 20 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: 7 + 7 = ? circle[7, 7]-0 frame
-x 5 number 10 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: ? + 4 = 10
-x 6 number 10 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: 8 - ? = 3
-x 7 number 99 = - (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: Sophie made 4 snowmen. Her brother made 3 snowmen. How many snowmen did they make in all?
-x 8 paper (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: Write the number that comes after 19. ___
-x 9 one [14|41] (I do not understand this line of the page, and it may change the answer: "Solve. Use your number line if you need help.") :: Tap the number that is greater.
+? 1 number 10 = 9 :: 6 + 3 = ? circle[6, 3]-0 frame
+? 2 number 10 = 7 :: 9 - 2 = ? circle[9]-2
+? 3 number 10 = 5 :: 10 - 5 = ? circle[10]-5
+? 4 number 20 = 14 :: 7 + 7 = ? circle[7, 7]-0 frame
+? 5 number 10 = 6 :: ? + 4 = 10
+? 6 number 10 = 5 :: 8 - ? = 3
+? 7 number 99 = - :: Sophie made 4 snowmen. Her brother made 3 snowmen. How many snowmen did they make in all?
+x 8 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Write the number that comes after 19. ___
+x 9 one [14|41] (The direction above and the question do not fit together.) :: Tap the number that is greater.
 
 ## 02
 
@@ -675,13 +675,13 @@ x 3 number 10 = - (I do not understand this line of the page, and it may change 
 
 ## p18
 
-x 1 one [red|blue] (I do not understand this line of the page, and it may change the answer: "Tim has a red hat. He lost it at the beach.") :: What color is the hat?
-x 2 one [beach|school] (I do not understand this line of the page, and it may change the answer: "Tim has a red hat. He lost it at the beach.") :: Where did Tim lose the hat?
+? 1 one [red|blue] :: What color is the hat? {story of 43}
+? 2 one [beach|school] :: Where did Tim lose the hat? {story of 43}
 
 ## p19
 
-x 1 one [brown|white] (I do not understand this line of the page, and it may change the answer: "Pam has a pet hen. The hen is brown.") :: What color is the hen?
-x 2 one [den|nest] (I do not understand this line of the page, and it may change the answer: "A fox is red. He lives in a den.") :: Where does the fox live?
+? 1 one [brown|white] :: What color is the hen? {story of 36}
+? 2 one [den|nest] :: Where does the fox live? {story of 40}
 
 ## p20
 

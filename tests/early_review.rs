@@ -472,6 +472,11 @@ fn a_model_cannot_answer_for_a_line_by_saying_it_again() {
     let ask = "Color by number. 1 = red, 2 = blue. 1 + 1 = ___";
     let sheet = written(text, "1 + 1 = ___", ask, "number", &[]);
     assert!(KEEP(&sheet.cards[0]), "the color is the answer");
+    let text = "1. Write the time: half past three ____\n";
+    let quote = "Write the time: half past three ___";
+    let ask = "Write the time: half past three.";
+    let sheet = written(text, quote, ask, "number", &[]);
+    assert_eq!(sheet.cards[0].task, Task::Paper, "no button says 3:30");
     let text = "Say it with a friend please.\n\n1. 3 + 4 = ___\n";
     let ask = "Say it with a friend please. 3 + 4 = ___";
     let sheet = written(text, "3 + 4 = ___", ask, "number", &[]);
@@ -509,6 +514,7 @@ fn other_words_for_the_same_task_block_nothing() {
         "Solve these in order from smallest to biggest.",
         "Find each sum, then double it.",
         "Write a story for each sum.",
+        "Solve and color each sum.",
     ] {
         let text = format!("{line}\n\n1. 7 + 6 = ___\n");
         assert_eq!(offered(&text).len(), 0, "{text}");
@@ -525,7 +531,7 @@ fn other_words_for_the_same_task_block_nothing() {
     let same =
         &cards("big   small   tall\n\nWrite a word that means the same.\n\n1. large ____\n")[0];
     assert_eq!(same.show, "Tap a word that means the same. Large.");
-    let more = "cat   dog\n\nUse each word in a sentence.\n\n1. cat ____\n2. dog ____\n";
+    let more = "cat   dog   pig\n\nUse each word in a sentence.\n\n1. cat ____\n2. dog ____\n";
     assert_eq!(offered(more).len(), 0);
     assert!(
         clue.say
@@ -551,6 +557,7 @@ fn sums_beside_each_other_are_read_downwards() {
         "  45    63\n+ 12\n----\n",
         "  45    63\n x 2   + 1\n",
         "  4    6    8\n+ 1  + 2\n---  ---\n",
+        "  4    6\n+ 1  + 2  + 3\n---  ---\n",
     ] {
         assert_eq!(offered(odd).len(), 0, "{odd}");
     }
@@ -581,6 +588,7 @@ fn a_question_under_true_or_false_is_not_true_or_false() {
     for card in &all[1..] {
         assert!(options(card).is_empty() || KEEP(card), "{card:#?}");
     }
+    assert!(options(&all[1]).is_empty(), "{:#?}", all[1]);
 }
 
 #[test]
@@ -639,4 +647,59 @@ fn more_directions_that_teachers_write() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn optional_help_and_talk_at_home_block_nothing() {
+    for line in [
+        "Use counters if you need help.",
+        "Subtract. Use a number line if you need it.",
+        "Find the missing addend.",
+    ] {
+        let text = format!("{line}\n\n1. 9 - ____ = 4\n");
+        assert_eq!(offered(&text), ["9 - ? = 4"], "{line}");
+    }
+    for last in [
+        "Explain to someone at home how you found your answers.",
+        "Color the rainbow on the back of this page.",
+    ] {
+        let text = format!("1. 4 + ____ = 9\n\n{last}\n");
+        assert_eq!(offered(&text), ["4 + ? = 9"], "{last}");
+    }
+    for last in [
+        "Explain to someone at home why you added one to your answers.",
+        "Color the answers on the back of this page.",
+        "Use the opposite sign if you need help.",
+    ] {
+        let text = format!("1. 4 + ____ = 9\n\n{last}\n");
+        assert_eq!(offered(&text).len(), 0, "{last}");
+    }
+}
+
+#[test]
+fn two_sentences_that_tell_something_are_a_story() {
+    let text = "Rosa invited 8 friends to her party. 3 friends could not come.\n\n1. How many friends came to the party? ____\n\nRosa had 12 balloons. 5 balloons popped.\n\n2. How many balloons are left? ____\n";
+    let all = cards(text);
+    let story = |i: usize| all[i].story.clone().unwrap_or_default();
+    assert!(all.iter().all(|c| c.stand == Stand::Check), "{all:#?}");
+    assert!(story(0).contains("3 friends could not come."));
+    assert!(story(1).contains("5 balloons popped.") && !story(1).contains("party"));
+    // The sum does not need it, so it may change the sum.
+    let text = "Ann gives 2 extra for luck. Ben takes 1 away from it.\n\n1. 3 + 4 = ____\n";
+    assert_eq!(offered(text).len(), 0);
+    // These are about the sheet, and not a story.
+    let text = "Every answer grows by 1 today. 3 plus 4 makes 8 here.\n\n1. 3 + 4 = ____\n";
+    assert_eq!(offered(text).len(), 0);
+}
+
+#[test]
+fn rows_and_pairs_of_words_under_one_direction() {
+    let odd = "Read the words. Circle the word that does not belong.\n\n1. cat   hat   dog   bat\n";
+    assert_eq!(offered(odd), ["Tap the word that does not belong."]);
+    let season = "Write winter or summer for each one.\n\n1. making a snowman ______\n";
+    let card = &cards(season)[0];
+    assert_eq!(options(card), ["winter", "summer"]);
+    assert_eq!(card.stand, Stand::Check);
+    let color = "Color Words\n\n1. What color is a banana?   red   yellow   blue\n";
+    assert_eq!(offered(color), ["What color is a banana?"]);
 }
