@@ -838,6 +838,10 @@ fn task_answers(reqs: &Requirements, draft: &str) -> Vec<String> {
     if tasks.len() > 1 && !paired.unknown.is_empty() {
         return vec![String::new(); tasks.len()];
     }
+    if tasks.len() > 1 && paired.unclear {
+        let answers = paired.answers.into_iter();
+        return answers.map(Option::unwrap_or_default).collect();
+    }
     let sections = parse_markdown_h2_sections(draft);
     tasks
         .iter()
