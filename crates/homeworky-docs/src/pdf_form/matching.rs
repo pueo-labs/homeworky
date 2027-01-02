@@ -797,6 +797,22 @@ pub(super) fn asks_why(question: &str) -> bool {
     tokens(question).iter().any(|w| WORDS.contains(&w.as_str()))
 }
 
+/// Whether an instruction or question says that one letter is the whole answer.
+pub(super) fn asks_for_a_letter(text: &str) -> bool {
+    let words = tokens(text);
+    let has = |word: &str| words.iter().any(|w| w == word);
+    has("letter") || (has("t") && has("f")) || (has("true") && has("false"))
+}
+
+/// The letter of an answer such as `C. a dog` or `T. Sound is a wave.`, as it was written.
+pub(super) fn leading_letter(answer: &str) -> Option<String> {
+    let (letter, rest) = strip_letter(answer);
+    let letter = letter.filter(|_| !rest.is_empty() && is_short_reason(answer))?;
+    let mut all = answer.chars();
+    all.find(|c| c.to_ascii_lowercase() == letter)
+        .map(String::from)
+}
+
 /// Whether an instruction asks for words on the sheet to be marked or connected.
 pub(super) fn asks_for_marks(instruction: &str) -> bool {
     const WORDS: [&str; 9] = [

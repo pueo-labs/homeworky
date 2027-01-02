@@ -5,7 +5,7 @@
 //! nothing is left over. Otherwise all of its answers go on the answer page.
 
 use super::super::layout::{PageLayout, Rect};
-use super::super::matching::{is_answer_word, is_header_word, strip_letter};
+use super::super::matching::{asks_for_a_letter, is_answer_word, is_header_word, strip_letter};
 use super::{COLUMN, Map, NEAR, Numbers, PageMap, Seg, Spot, body, last_sentence};
 
 impl Map {
@@ -97,6 +97,12 @@ impl Map {
             .on_page(page)
             .map(|(_, a)| a.y)
             .fold(f64::MIN, f64::max);
+        // "1. ____ What is 3 + 4?" with room below it, or with a heading, may be for points.
+        let margin = (0..map.slots.len()).any(|i| map.starts_a_question(i))
+            && self.has_margin_column(map, page);
+        if margin {
+            return true;
+        }
         for (index, slot) in map.slots.iter().enumerate() {
             let (spot, header) = &map.found[index];
             if header.is_some() || slot.rect.y0 > first + 4.0 {
@@ -125,7 +131,10 @@ impl Map {
                 .filter(|s| s.x0 < slot.rect.x1 && s.x1 > slot.rect.x0)
                 .min_by(|a, b| a.y.total_cmp(&b.y));
             above.is_some_and(|s| {
-                s.x1 < slot.rect.x1 + 30.0 && s.y - slot.rect.y1 < 90.0 && !is_answer_word(&s.text)
+                s.x1 < slot.rect.x1 + 30.0
+                    && s.y - slot.rect.y1 < 90.0
+                    && !is_answer_word(&s.text)
+                    && !asks_for_a_letter(&s.text)
             })
         });
         let roomy = self.on_page(page).any(|(index, a)| {
@@ -252,6 +261,16 @@ impl PageMap {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether a blank stands between the number of a question and its first word.
+    fn starts_a_question(&self, index: usize) -> bool {
+        let bare = |s: &Seg| s.anchor.is_some() && body(s).trim().is_empty();
+        self.left(index)
+            .is_some_and(|(s, gap)| gap < NEAR && bare(s))
+            && self
+                .right(index)
+                .is_some_and(|(s, gap)| gap < NEAR && s.text.starts_with(char::is_uppercase))
     }
 
     /// Whether a place has a short label on its row, as in `Title: ____`.

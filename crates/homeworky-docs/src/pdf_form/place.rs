@@ -23,6 +23,8 @@ pub(super) enum Outcome {
     Final(String),
     /// The choice is marked, without the reason that the answer gives.
     Marked,
+    /// The same with a letter in a blank.
+    Letter(String),
     NoRoom,
     NoBlank,
     Unclear,
@@ -85,6 +87,7 @@ impl<'a> Board<'a> {
     /// Tries to put one answer at its question.
     pub(super) fn answer(&mut self, index: usize, prompt: &str, text: &str) -> Outcome {
         let map = self.map;
+        self.written = None;
         let anchor = &map.anchors[index];
         let page = anchor.page;
         let (left, top) = (anchor.x0, anchor.y);
@@ -111,6 +114,15 @@ impl<'a> Board<'a> {
                 && self.write_all(page, &mine, std::slice::from_ref(&last)) == Outcome::Placed
             {
                 return Outcome::Final(last);
+            }
+            let asked = matching::asks_for_a_letter(prompt) || map.wants_a_letter(index);
+            if whole == Outcome::NoRoom
+                && keys == [None]
+                && asked
+                && let Some(letter) = matching::leading_letter(text)
+                && self.write_all(page, &mine, std::slice::from_ref(&letter)) == Outcome::Placed
+            {
+                return Outcome::Letter(letter);
             }
             return whole;
         }

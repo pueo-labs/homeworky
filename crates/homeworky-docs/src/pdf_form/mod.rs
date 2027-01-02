@@ -1099,8 +1099,12 @@ impl Filler<'_> {
                     self.record(PdfItem::Answer(index), &last, board.take_marks());
                     STEPS
                 }
-                Outcome::Marked => {
-                    self.record(PdfItem::Answer(index), &item.drawn, board.take_marks());
+                outcome @ (Outcome::Marked | Outcome::Letter(_)) => {
+                    let text = match outcome {
+                        Outcome::Letter(letter) => letter,
+                        _ => item.drawn.clone(),
+                    };
+                    self.record(PdfItem::Answer(index), &text, board.take_marks());
                     let sheet_asks = map.matched[index].is_some_and(|a| map.wants_reasons(a));
                     if self.keep_reason(index, sheet_asks) {
                         continue;

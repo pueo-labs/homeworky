@@ -311,6 +311,11 @@ impl Map {
         self.instructions(anchor).any(asks_for_marks)
     }
 
+    /// Whether an instruction above a question asks for a letter only, such as T or F.
+    pub(super) fn wants_a_letter(&self, anchor: usize) -> bool {
+        self.instructions(anchor).any(matching::asks_for_a_letter)
+    }
+
     /// Whether an instruction above a question asks for reasons.
     pub(super) fn wants_reasons(&self, anchor: usize) -> bool {
         self.instructions(anchor).any(matching::asks_why)
@@ -652,7 +657,9 @@ impl Map {
                 .next(index)
                 .is_some_and(|n| n.rect.x0 >= seg.x1 - 3.0 && n.rect.x0 - seg.x1 < NEAR);
             let first_word = seg.text.split_whitespace().next().unwrap_or_default();
-            let foreign = is_foreign(&seg.text) || seg.text.starts_with('/');
+            // "We ____ (be) late." goes on after the word to change.
+            let cue = seg.owner.is_some() && has_word_cue(&seg.text);
+            let foreign = !cue && (is_foreign(&seg.text) || seg.text.starts_with('/'));
             // "Score:" in "____ Score: ____" is about the next blank. In "____ points Total:
             // ____" the first word is about this one.
             let for_next = next
@@ -1409,6 +1416,17 @@ fn named(seg: &Seg) -> Spot {
         text: compact(tail),
         strict: true,
     }))
+}
+
+/// Whether `text` starts with one word in brackets and goes on after it.
+fn has_word_cue(text: &str) -> bool {
+    let inside = text.strip_prefix('(').and_then(|t| t.split_once(')'));
+    inside.is_some_and(|(word, rest)| {
+        !word.is_empty()
+            && word.chars().all(char::is_alphabetic)
+            && !is_foreign(word)
+            && rest.chars().any(char::is_alphabetic)
+    })
 }
 
 /// Whether `text` is printed in `prompt`. Short texts have to match whole words.

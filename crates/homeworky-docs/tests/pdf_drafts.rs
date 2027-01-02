@@ -235,6 +235,36 @@ fn a_choice_with_a_short_reason_is_circled() {
 }
 
 #[test]
+fn a_blank_for_a_letter_takes_only_the_letter() {
+    let sheet = |task: &str| {
+        let mut s = lines(&[(740, task)]);
+        s.text(72, 700, 12, "1. ______ Sound is a wave.").text(
+            72,
+            676,
+            12,
+            "2. ______ Light is slower than sound.",
+        );
+        s
+    };
+    let list = [
+        (
+            "Sound is a wave.",
+            "T. Sound moves in waves through the air.",
+        ),
+        (
+            "Light is slower than sound.",
+            "F. Light is the fastest thing there is.",
+        ),
+    ];
+    let filled = fill(sheet("Write T or F."), &list);
+    assert_eq!(filled.answers(), ["T", "F"]);
+    assert_eq!(filled.report.left_out.len(), 2);
+    // Nothing here says that one letter is enough.
+    let filled = fill(sheet("Waves"), &list);
+    assert_eq!(filled.answers(), [""; 0]);
+}
+
+#[test]
 fn only_the_last_step_goes_into_a_short_blank() {
     let sheet = lines(&[
         (700, "1. 3x + 5 = 20     x = ____"),
@@ -321,6 +351,34 @@ fn a_sentence_may_start_with_its_blank() {
         fill(sheet, &list).answers(),
         ["gravity", "Friction", "velocity"]
     );
+}
+
+#[test]
+fn a_blank_before_a_whole_question_may_be_for_points() {
+    let list = [("What is 3 + 4?", "7"), ("What is 5 + 1?", "6")];
+    for rows in [
+        // Room to answer below each question.
+        [
+            (700, "1. ____ What is 3 + 4?"),
+            (600, "2. ____ What is 5 + 1?"),
+        ],
+        // A heading over the blanks.
+        [
+            (700, "1. ____ What is 3 + 4?"),
+            (676, "2. ____ What is 5 + 1?"),
+        ],
+    ] {
+        let mut sheet = lines(&rows);
+        if rows[1].0 == 676 {
+            sheet.text(90, 720, 12, "Points");
+        }
+        assert_eq!(fill(sheet, &list).answers(), [""; 0], "{rows:?}");
+    }
+    let tight = lines(&[
+        (700, "1. ____ What is 3 + 4?"),
+        (676, "2. ____ What is 5 + 1?"),
+    ]);
+    assert_eq!(fill(tight, &list).answers(), ["7", "6"]);
 }
 
 /// A table with questions in the left column and `cells` on the right.
@@ -431,6 +489,26 @@ fn words_to_mark_or_connect_are_not_written_below() {
     ]);
     let list = [("What is 3 + 4?", "7"), ("What is 5 + 1?", "6")];
     assert_eq!(fill(sheet, &list).answers(), ["7", "6"]);
+}
+
+#[test]
+fn a_verb_in_brackets_after_a_blank_is_part_of_the_sentence() {
+    let sheet = lines(&[
+        (700, "1. The cat ____ (sit) on the mat."),
+        (660, "2. We ____ (be) late."),
+    ]);
+    let list = [
+        ("The cat ______ (sit) on the mat.", "sits"),
+        ("We ______ (be) late.", "are"),
+    ];
+    assert_eq!(fill(sheet, &list).answers(), ["sits", "are"]);
+    // Points in brackets are not.
+    let sheet = lines(&[
+        (700, "1. Name a cat. ____ (points) late"),
+        (660, "2. Name a dog. ____ (points) late"),
+    ]);
+    let list = [("Name a cat.", "lion"), ("Name a dog.", "wolf")];
+    assert_eq!(fill(sheet, &list).answers(), [""; 0]);
 }
 
 /// Three questions with boxes to the right of them, below `heading`.
