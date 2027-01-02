@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 
+use homeworky::math::{MathDocument, Piece};
 use slint::{ModelRc, SharedString, StyledText, VecModel};
 
 use crate::MdBlock;
@@ -45,7 +46,8 @@ pub fn parse_markdown_blocks<S: BuildHasher>(
     md: &str,
     expanded_disclosures: &HashSet<i32, S>,
 ) -> Vec<MdBlock> {
-    let lines: Vec<&str> = md.lines().collect();
+    let doc = MathDocument::parse(md);
+    let lines: Vec<&str> = doc.text.lines().collect();
     let mut blocks = Vec::new();
     let mut idx = 0;
     let mut disclosure_seq: i32 = 0;
@@ -62,7 +64,15 @@ pub fn parse_markdown_blocks<S: BuildHasher>(
             idx = next_idx;
             continue;
         }
-        if let Some(next_idx) = try_parse_header_meta(&lines, idx, &mut blocks) {
+        if let Some(span) = doc.display_line(trimmed) {
+            // One block for each step, so aligned work stays on separate lines.
+            for step in span.unicode_lines() {
+                blocks.push(make_math_block(&step));
+            }
+            idx += 1;
+            continue;
+        }
+        if let Some(next_idx) = try_parse_header_meta(&lines, idx, &mut blocks, &doc) {
             idx = next_idx;
             continue;
         }
@@ -72,22 +82,25 @@ pub fn parse_markdown_blocks<S: BuildHasher>(
             &mut disclosure_seq,
             expanded_disclosures,
             &mut blocks,
+            &doc,
         ) {
             idx = next_idx;
             continue;
         }
-        if let Some(next_idx) = try_parse_table(&lines, idx, &mut blocks) {
+        if let Some(next_idx) = try_parse_table(&lines, idx, &mut blocks, &doc) {
             idx = next_idx;
             continue;
         }
-        if let Some(next_idx) = try_parse_single_line_block(raw_line, trimmed, idx, &mut blocks) {
+        if let Some(next_idx) =
+            try_parse_single_line_block(raw_line, trimmed, idx, &mut blocks, &doc)
+        {
             idx = next_idx;
             continue;
         }
 
         // Accumulate contiguous paragraph lines until a block boundary.
-        let (para, next_idx) = collect_paragraph(&lines, idx);
-        blocks.push(make_styled_block(KIND_PARAGRAPH, &para, "", 0));
+        let (para, next_idx) = collect_paragraph(&lines, idx, &doc);
+        blocks.push(make_styled_block(KIND_PARAGRAPH, &para, "", 0, &doc));
         idx = next_idx;
     }
 
@@ -116,10 +129,27 @@ fn make_plain_block(kind: i32, text: &str) -> MdBlock {
     b
 }
 
-fn make_styled_block(kind: i32, inline_md: &str, prefix: &str, indent: i32) -> MdBlock {
+/// Plain block with its formulas as readable text.
+fn make_text_block(kind: i32, text: &str, doc: &MathDocument) -> MdBlock {
+    make_plain_block(kind, &plain_math(text, doc))
+}
+
+fn make_math_block(text: &str) -> MdBlock {
+    let mut b = make_plain_block(KIND_PARAGRAPH, text);
+    b.styled = StyledText::from_plain_text(text);
+    b
+}
+
+fn make_styled_block(
+    kind: i32,
+    inline_md: &str,
+    prefix: &str,
+    indent: i32,
+    doc: &MathDocument,
+) -> MdBlock {
     let mut b = empty_block(kind);
-    b.plain = SharedString::from(inline_md);
-    b.styled = parse_inline_styled(inline_md);
+    b.plain = SharedString::from(plain_math(inline_md, doc));
+    b.styled = parse_inline_with_math(inline_md, doc);
     b.prefix = SharedString::from(prefix);
     b.indent = indent;
     b
@@ -134,6 +164,42 @@ pub fn parse_inline_styled(raw: &str) -> StyledText {
         return StyledText::default();
     }
     StyledText::from_markdown(trimmed).unwrap_or_else(|_| StyledText::from_plain_text(trimmed))
+}
+
+fn plain_math(text: &str, doc: &MathDocument) -> String {
+    doc.render(text, |span| span.unicode_lines().join("\n"))
+}
+
+/// Styles inline Markdown around formulas. Formula text is escaped first, so `a < b` or `a_b`
+/// in a formula is never read as HTML or emphasis.
+fn parse_inline_with_math(raw: &str, doc: &MathDocument) -> StyledText {
+    let has_math = doc
+        .pieces(raw)
+        .iter()
+        .any(|piece| matches!(piece, Piece::Math(_)));
+    if !has_math {
+        return parse_inline_styled(raw);
+    }
+    let escaped = doc.render(raw.trim(), |span| {
+        span.unicode_lines()
+            .iter()
+            .map(|line| escape_markdown(line))
+            .collect::<Vec<_>>()
+            .join("\\\n")
+    });
+    StyledText::from_markdown(&escaped)
+        .unwrap_or_else(|_| StyledText::from_plain_text(&plain_math(raw.trim(), doc)))
+}
+
+fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 2);
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn try_parse_code_fence(lines: &[&str], start: usize, out: &mut Vec<MdBlock>) -> Option<usize> {
@@ -167,7 +233,12 @@ fn is_header_meta_line(trimmed: &str) -> bool {
     KEYS.iter().any(|k| trimmed.starts_with(k))
 }
 
-fn try_parse_header_meta(lines: &[&str], start: usize, out: &mut Vec<MdBlock>) -> Option<usize> {
+fn try_parse_header_meta(
+    lines: &[&str],
+    start: usize,
+    out: &mut Vec<MdBlock>,
+    doc: &MathDocument,
+) -> Option<usize> {
     if !is_header_meta_line(lines[start].trim()) {
         return None;
     }
@@ -182,7 +253,11 @@ fn try_parse_header_meta(lines: &[&str], start: usize, out: &mut Vec<MdBlock>) -
         i += 1;
     }
     if meta_lines.len() >= 2 {
-        out.push(make_plain_block(KIND_HEADER_META, &meta_lines.join("\n")));
+        out.push(make_text_block(
+            KIND_HEADER_META,
+            &meta_lines.join("\n"),
+            doc,
+        ));
         Some(i)
     } else {
         None
@@ -195,6 +270,7 @@ fn try_parse_disclosure<S: BuildHasher>(
     disclosure_seq: &mut i32,
     expanded: &HashSet<i32, S>,
     out: &mut Vec<MdBlock>,
+    doc: &MathDocument,
 ) -> Option<usize> {
     let trimmed = lines[start].trim();
     if !trimmed.contains("<details>") {
@@ -225,12 +301,12 @@ fn try_parse_disclosure<S: BuildHasher>(
     *disclosure_seq += 1;
     let mut block = empty_block(KIND_DISCLOSURE);
     block.prefix = SharedString::from(if summary.is_empty() {
-        "Show answer"
+        "Show answer".to_owned()
     } else {
-        summary
+        plain_math(summary, doc)
     });
-    block.plain = SharedString::from(answer);
-    block.styled = parse_inline_styled(answer);
+    block.plain = SharedString::from(plain_math(answer, doc));
+    block.styled = parse_inline_with_math(answer, doc);
     block.disclosure_id = id;
     block.expanded = expanded.contains(&id);
     out.push(block);
@@ -257,11 +333,11 @@ fn split_table_cells(trimmed: &str) -> Vec<String> {
         .collect()
 }
 
-fn make_table_block(kind: i32, cells: &[String]) -> MdBlock {
+fn make_table_block(kind: i32, cells: &[String], doc: &MathDocument) -> MdBlock {
     let mut b = empty_block(kind);
     let cleaned: Vec<SharedString> = cells
         .iter()
-        .map(|c| SharedString::from(c.replace("**", "").replace('`', "")))
+        .map(|c| SharedString::from(plain_math(&c.replace("**", "").replace('`', ""), doc)))
         .collect();
     b.col1 = cleaned.first().cloned().unwrap_or_default();
     b.col2 = cleaned.get(1).cloned().unwrap_or_default();
@@ -270,7 +346,12 @@ fn make_table_block(kind: i32, cells: &[String]) -> MdBlock {
     b
 }
 
-fn try_parse_table(lines: &[&str], start: usize, out: &mut Vec<MdBlock>) -> Option<usize> {
+fn try_parse_table(
+    lines: &[&str],
+    start: usize,
+    out: &mut Vec<MdBlock>,
+    doc: &MathDocument,
+) -> Option<usize> {
     if !is_table_line(lines[start].trim()) {
         return None;
     }
@@ -287,9 +368,9 @@ fn try_parse_table(lines: &[&str], start: usize, out: &mut Vec<MdBlock>) -> Opti
         }
         let cells = split_table_cells(t);
         if saw_header {
-            out.push(make_table_block(KIND_TABLE_ROW, &cells));
+            out.push(make_table_block(KIND_TABLE_ROW, &cells, doc));
         } else {
-            out.push(make_table_block(KIND_TABLE_HEADER, &cells));
+            out.push(make_table_block(KIND_TABLE_HEADER, &cells, doc));
             saw_header = true;
         }
         i += 1;
@@ -302,33 +383,34 @@ fn try_parse_single_line_block(
     trimmed: &str,
     idx: usize,
     out: &mut Vec<MdBlock>,
+    doc: &MathDocument,
 ) -> Option<usize> {
     if is_divider(trimmed) {
         out.push(empty_block(KIND_DIVIDER));
         return Some(idx + 1);
     }
     if let Some(heading) = trimmed.strip_prefix("# ") {
-        out.push(make_plain_block(KIND_H1, strip_heading_marks(heading)));
+        out.push(make_text_block(KIND_H1, strip_heading_marks(heading), doc));
         return Some(idx + 1);
     }
     if let Some(heading) = trimmed.strip_prefix("## ") {
-        out.push(make_plain_block(KIND_H2, strip_heading_marks(heading)));
+        out.push(make_text_block(KIND_H2, strip_heading_marks(heading), doc));
         return Some(idx + 1);
     }
     if let Some(heading) = trimmed
         .strip_prefix("### ")
         .or_else(|| trimmed.strip_prefix("#### "))
     {
-        out.push(make_plain_block(KIND_H3, strip_heading_marks(heading)));
+        out.push(make_text_block(KIND_H3, strip_heading_marks(heading), doc));
         return Some(idx + 1);
     }
     if let Some(quote) = trimmed.strip_prefix('>') {
-        out.push(make_styled_block(KIND_QUOTE, quote.trim(), "", 0));
+        out.push(make_styled_block(KIND_QUOTE, quote.trim(), "", 0, doc));
         return Some(idx + 1);
     }
     if is_italic_notice(trimmed) {
         let body = trimmed.trim_matches('_').trim_matches('*').trim();
-        out.push(make_plain_block(KIND_NOTICE, body));
+        out.push(make_text_block(KIND_NOTICE, body, doc));
         return Some(idx + 1);
     }
 
@@ -337,11 +419,11 @@ fn try_parse_single_line_block(
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("* "))
     {
-        out.push(make_styled_block(KIND_BULLET, item.trim(), "", indent));
+        out.push(make_styled_block(KIND_BULLET, item.trim(), "", indent, doc));
         return Some(idx + 1);
     }
     if let Some((prefix, body)) = parse_ordered_item(trimmed) {
-        out.push(make_styled_block(KIND_ORDERED, body, prefix, indent));
+        out.push(make_styled_block(KIND_ORDERED, body, prefix, indent, doc));
         return Some(idx + 1);
     }
 
@@ -403,12 +485,12 @@ fn is_block_start(trimmed: &str) -> bool {
         || parse_ordered_item(trimmed).is_some()
 }
 
-fn collect_paragraph(lines: &[&str], start: usize) -> (String, usize) {
+fn collect_paragraph(lines: &[&str], start: usize, doc: &MathDocument) -> (String, usize) {
     let mut parts = vec![lines[start].trim()];
     let mut i = start + 1;
     while i < lines.len() {
         let t = lines[i].trim();
-        if is_block_start(t) || is_header_meta_line(t) {
+        if is_block_start(t) || is_header_meta_line(t) || doc.display_line(t).is_some() {
             break;
         }
         parts.push(t);
@@ -420,6 +502,7 @@ fn collect_paragraph(lines: &[&str], start: usize) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::Model as _;
 
     #[test]
     fn parses_deliverable_markdown_with_header_headings_lists_and_notice() {
@@ -509,5 +592,67 @@ Check question: Why do green roofs reduce urban runoff?
     fn inline_parser_never_panics_on_unusual_html_or_braces() {
         let weird = parse_inline_styled("Keep {braces} and <unclosed tags safely [S1].");
         assert_ne!(format!("{weird:?}"), "");
+    }
+
+    #[test]
+    fn formulas_become_readable_in_every_block() {
+        let md = "\
+# Area is $x^2$
+
+Then ($HCl$) and **$\\frac{a+b}{c}$** with $a < b$ and $x_b * 2$.
+$$
+\\begin{aligned}
+y &= 2(3) \\\\
+&= 6
+\\end{aligned}
+$$
+- Cost is $5 and $10
+
+| Side | $|x|$ |
+| --- | --- |
+| $x_1$ | $5 |
+
+Uses $\\weird{x}*2$ here.
+<details><summary>Show answer</summary>It is $x^{10}$.</details>
+
+```
+$x^2$
+```
+";
+        let blocks = parse_markdown_blocks(md, &HashSet::new());
+        let plain: Vec<&str> = blocks.iter().map(|b| b.plain.as_str()).collect();
+        assert_eq!(
+            plain,
+            [
+                "Area is x²",
+                "Then (HCl) and **(a + b)/c** with a < b and x_b ∗ 2.",
+                "y = 2(3)",
+                "= 6",
+                "Cost is $5 and $10",
+                "",
+                "",
+                "Uses $\\weird{x}*2$ here.",
+                "It is x¹⁰.",
+                "$x^2$",
+            ]
+        );
+        assert_eq!(blocks[5].cells.row_count(), 2);
+        assert_eq!(blocks[5].col2.as_str(), "|x|");
+        assert_eq!(blocks[6].col1.as_str(), "x₁");
+        assert_eq!(blocks[6].col2.as_str(), "$5");
+    }
+
+    #[test]
+    fn formula_text_is_never_read_as_markup() {
+        let doc = MathDocument::parse(r"**Given** $a < b$, $x_b * y_b * 2$ and $\weird{x}*2*$");
+        let styled = format!("{:?}", parse_inline_with_math(&doc.text, &doc));
+        // The styled parser accepted the line, so bold still works, and no mark was eaten.
+        assert!(styled.contains("Strong"), "{styled}");
+        assert!(
+            styled.contains("Given a < b, x_b ∗ y_b ∗ 2 and "),
+            "{styled}"
+        );
+        assert!(styled.contains(r"weird{x}*2*$"), "{styled}");
+        assert!(!styled.contains("Emphasis"), "{styled}");
     }
 }

@@ -6,12 +6,14 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
+use homeworky::math::{MathDocument, MathSpan, Piece, ScriptPlace};
 use homeworky::paths::write_atomic;
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::omml::{MATH_NAMESPACE, display_equation, inline_equation};
 use crate::security::{
     MAX_ARCHIVE_BYTES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES,
     ensure_parent_dir, open_bounded_file, read_bounded_stream, read_bounded_zip_entry,
@@ -567,7 +569,8 @@ pub fn export_markdown_to_docx(
 
 fn build_document_xml(markdown: &str) -> String {
     let mut body = String::new();
-    let lines: Vec<&str> = markdown.lines().collect();
+    let doc = MathDocument::parse(markdown);
+    let lines: Vec<&str> = doc.text.lines().collect();
     let mut i = 0;
 
     while i < lines.len() {
@@ -576,17 +579,26 @@ fn build_document_xml(markdown: &str) -> String {
             i += 1;
             continue;
         }
+        if let Some(next) = emit_code_block(&lines, i, &mut body) {
+            i = next;
+            continue;
+        }
+        if let Some(span) = doc.display_line(trimmed) {
+            emit_display_math(&mut body, span);
+            i += 1;
+            continue;
+        }
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            i = emit_docx_table(&lines, i, &mut body);
+            i = emit_docx_table(&lines, i, &mut body, &doc);
             continue;
         }
         if let Some(h1) = trimmed.strip_prefix("# ") {
-            emit_styled_para(&mut body, "Heading1", h1.trim(), false);
+            emit_styled_para(&mut body, "Heading1", h1.trim(), false, &doc);
             i += 1;
             continue;
         }
         if let Some(h2) = trimmed.strip_prefix("## ") {
-            emit_styled_para(&mut body, "Heading2", h2.trim(), false);
+            emit_styled_para(&mut body, "Heading2", h2.trim(), false, &doc);
             i += 1;
             continue;
         }
@@ -594,12 +606,12 @@ fn build_document_xml(markdown: &str) -> String {
             .strip_prefix("### ")
             .or_else(|| trimmed.strip_prefix("#### "))
         {
-            emit_styled_para(&mut body, "Heading3", h3.trim(), false);
+            emit_styled_para(&mut body, "Heading3", h3.trim(), false, &doc);
             i += 1;
             continue;
         }
         if let Some(q) = trimmed.strip_prefix('>') {
-            emit_styled_para(&mut body, "Quote", q.trim(), false);
+            emit_styled_para(&mut body, "Quote", q.trim(), false, &doc);
             i += 1;
             continue;
         }
@@ -616,7 +628,7 @@ fn build_document_xml(markdown: &str) -> String {
             && !trimmed.starts_with("__")
         {
             let clean = trimmed.trim_matches('_').trim();
-            emit_styled_para(&mut body, "Notice", clean, true);
+            emit_styled_para(&mut body, "Notice", clean, true, &doc);
             i += 1;
             continue;
         }
@@ -624,39 +636,109 @@ fn build_document_xml(markdown: &str) -> String {
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            emit_bullet_para(&mut body, "\u{2022}  ", item.trim());
+            emit_bullet_para(&mut body, "\u{2022}  ", item.trim(), &doc);
             i += 1;
             continue;
         }
         if let Some((prefix, rest)) = parse_numbered(trimmed) {
-            emit_bullet_para(&mut body, &format!("{prefix}  "), rest);
+            emit_bullet_para(&mut body, &format!("{prefix}  "), rest, &doc);
             i += 1;
             continue;
         }
 
         // Plain paragraph
-        emit_styled_para(&mut body, "Normal", trimmed, false);
+        emit_styled_para(&mut body, "Normal", trimmed, false, &doc);
         i += 1;
     }
 
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+xmlns:m=\"{MATH_NAMESPACE}\">\
 <w:body>{body}\
-<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>\
+<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>\
 </w:body></w:document>"
     )
 }
 
-fn emit_docx_table(lines: &[&str], start: usize, out: &mut String) -> usize {
+/// Writes a fenced code block word for word and returns the line after it.
+fn emit_code_block(lines: &[&str], start: usize, out: &mut String) -> Option<usize> {
+    let opening = lines[start].trim();
+    let mark = ["```", "~~~"]
+        .into_iter()
+        .find(|m| opening.starts_with(m))?;
+    let length = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim().starts_with(mark))
+        .unwrap_or(lines.len() - start - 1);
+    let code = &lines[start + 1..start + 1 + length];
+    if !code.is_empty() {
+        out.push_str("<w:p><w:pPr><w:pStyle w:val=\"Normal\"/></w:pPr>");
+        emit_run(out, &code.join("\n"), false, false, true);
+        out.push_str("</w:p>");
+    }
+    Some((start + length + 2).min(lines.len()))
+}
+
+fn emit_display_math(out: &mut String, span: &MathSpan) {
+    out.push_str("<w:p><w:pPr><w:pStyle w:val=\"Normal\"/></w:pPr>");
+    match &span.math {
+        Some(math) => out.push_str(&display_equation(math)),
+        None => emit_run(out, &span.raw, false, false, false),
+    }
+    out.push_str("</w:p>");
+}
+
+/// Writes one styled stretch of text with its formulas as Word equations.
+fn emit_text(out: &mut String, text: &str, bold: bool, italic: bool, doc: &MathDocument) {
+    for piece in doc.pieces(text) {
+        match piece {
+            Piece::Text(t) => emit_run(out, &t.replace("\\$", "$"), bold, italic, false),
+            Piece::Math(span) => match &span.math {
+                Some(_) if let Some(runs) = span.script_runs() => {
+                    for (place, text) in runs {
+                        emit_script_run(out, &text, bold, italic, place);
+                    }
+                }
+                Some(math) => out.push_str(&inline_equation(math)),
+                // Unsupported source stays exactly as the writer typed it.
+                None => emit_run(out, &span.raw, bold, italic, false),
+            },
+        }
+    }
+}
+
+/// Writes a raised or lowered part of a word, as in `H$_2$O`.
+fn emit_script_run(out: &mut String, text: &str, bold: bool, italic: bool, place: ScriptPlace) {
+    let align = match place {
+        ScriptPlace::Line => return emit_run(out, text, bold, italic, false),
+        ScriptPlace::Below => "subscript",
+        ScriptPlace::Above => "superscript",
+    };
+    let _ = write!(
+        out,
+        "<w:r><w:rPr>{}{}<w:vertAlign w:val=\"{align}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+        if bold { "<w:b/>" } else { "" },
+        if italic { "<w:i/>" } else { "" },
+        xml_escape(text)
+    );
+}
+
+fn emit_docx_table(lines: &[&str], start: usize, out: &mut String, doc: &MathDocument) -> usize {
     out.push_str(
         "<w:tbl><w:tblPr><w:tblBorders>\
 <w:top w:val=\"single\" w:sz=\"4\" w:color=\"D4D4D8\"/>\
+<w:left w:val=\"none\"/>\
 <w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"D4D4D8\"/>\
+<w:right w:val=\"none\"/>\
 <w:insideH w:val=\"single\" w:sz=\"4\" w:color=\"E4E4E7\"/>\
-<w:left w:val=\"none\"/><w:right w:val=\"none\"/><w:insideV w:val=\"none\"/>\
-</w:tblBorders></w:tblPr>",
+<w:insideV w:val=\"none\"/>\
+</w:tblBorders></w:tblPr><w:tblGrid>",
     );
+    for _ in lines[start].trim().trim_matches('|').split('|') {
+        out.push_str("<w:gridCol/>");
+    }
+    out.push_str("</w:tblGrid>");
     let mut i = start;
     let mut row_idx = 0usize;
     while i < lines.len() {
@@ -677,13 +759,9 @@ fn emit_docx_table(lines: &[&str], start: usize, out: &mut String) -> usize {
         for cell in cells {
             out.push_str("<w:tc><w:p>");
             if row_idx == 0 {
-                let _ = write!(
-                    out,
-                    "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                    xml_escape(cell)
-                );
+                emit_text(out, cell, true, false, doc);
             } else {
-                emit_inline_runs(out, cell, false);
+                emit_inline_runs(out, cell, false, doc);
             }
             out.push_str("</w:p></w:tc>");
         }
@@ -695,13 +773,19 @@ fn emit_docx_table(lines: &[&str], start: usize, out: &mut String) -> usize {
     i
 }
 
-fn emit_styled_para(out: &mut String, style: &str, text: &str, force_italic: bool) {
+fn emit_styled_para(
+    out: &mut String,
+    style: &str,
+    text: &str,
+    force_italic: bool,
+    doc: &MathDocument,
+) {
     let _ = write!(out, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
-    emit_inline_runs(out, text, force_italic);
+    emit_inline_runs(out, text, force_italic, doc);
     out.push_str("</w:p>");
 }
 
-fn emit_bullet_para(out: &mut String, prefix: &str, text: &str) {
+fn emit_bullet_para(out: &mut String, prefix: &str, text: &str, doc: &MathDocument) {
     out.push_str(
         "<w:p><w:pPr><w:pStyle w:val=\"Normal\"/><w:ind w:left=\"540\" w:hanging=\"270\"/></w:pPr>",
     );
@@ -710,11 +794,11 @@ fn emit_bullet_para(out: &mut String, prefix: &str, text: &str) {
         "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
         xml_escape(prefix)
     );
-    emit_inline_runs(out, text, false);
+    emit_inline_runs(out, text, false, doc);
     out.push_str("</w:p>");
 }
 
-fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool) {
+fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool, doc: &MathDocument) {
     let mut rest = text;
     while !rest.is_empty() {
         if let Some(after) = rest.strip_prefix("**")
@@ -722,7 +806,7 @@ fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool) {
             && end > 0
         {
             let span = &after[..end];
-            emit_run(out, span, true, force_italic, false);
+            emit_text(out, span, true, force_italic, doc);
             rest = &after[end + 2..];
             continue;
         }
@@ -740,7 +824,7 @@ fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool) {
             && end > 0
         {
             let span = &after[..end];
-            emit_run(out, span, false, true, false);
+            emit_text(out, span, false, true, doc);
             rest = &after[end + 1..];
             continue;
         }
@@ -750,7 +834,7 @@ fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool) {
             .skip(1)
             .find(|(_, c)| matches!(c, '*' | '`'))
             .map_or(rest.len(), |(idx, _)| idx);
-        emit_run(out, &rest[..next_special], false, force_italic, false);
+        emit_text(out, &rest[..next_special], false, force_italic, doc);
         rest = &rest[next_special..];
     }
 }
@@ -762,22 +846,29 @@ fn emit_run(out: &mut String, text: &str, bold: bool, italic: bool, code: bool) 
     out.push_str("<w:r>");
     if bold || italic || code {
         out.push_str("<w:rPr>");
+        // Word expects the font before bold and italic.
+        if code {
+            out.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>");
+        }
         if bold {
             out.push_str("<w:b/>");
         }
         if italic {
             out.push_str("<w:i/>");
         }
-        if code {
-            out.push_str("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/>");
-        }
         out.push_str("</w:rPr>");
     }
-    let _ = write!(
-        out,
-        "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-        xml_escape(text)
-    );
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push_str("<w:br/>");
+        }
+        let _ = write!(
+            out,
+            "<w:t xml:space=\"preserve\">{}</w:t>",
+            xml_escape(line)
+        );
+    }
+    out.push_str("</w:r>");
 }
 
 fn parse_numbered(trimmed: &str) -> Option<(&str, &str)> {
@@ -841,32 +932,32 @@ const STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
     <w:name w:val="Normal"/>
     <w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr>
-    <w:rPr><w:sz w:val="22"/><w:color w:val="18181B"/></w:rPr>
+    <w:rPr><w:color w:val="18181B"/><w:sz w:val="22"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Heading1">
     <w:name w:val="heading 1"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="240" w:after="160"/></w:pPr>
-    <w:rPr><w:b/><w:sz w:val="34"/><w:color w:val="18181B"/></w:rPr>
+    <w:rPr><w:b/><w:color w:val="18181B"/><w:sz w:val="34"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Heading2">
     <w:name w:val="heading 2"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="220" w:after="100"/></w:pPr>
-    <w:rPr><w:b/><w:sz w:val="26"/><w:color w:val="18181B"/></w:rPr>
+    <w:rPr><w:b/><w:color w:val="18181B"/><w:sz w:val="26"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Heading3">
     <w:name w:val="heading 3"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="160" w:after="80"/></w:pPr>
-    <w:rPr><w:b/><w:sz w:val="23"/><w:color w:val="3F3F46"/></w:rPr>
+    <w:rPr><w:b/><w:color w:val="3F3F46"/><w:sz w:val="23"/></w:rPr>
   </w:style>
   <w:style w:type="paragraph" w:styleId="Quote">
     <w:name w:val="Quote"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr>
-      <w:ind w:left="480"/>
       <w:pBdr><w:left w:val="single" w:sz="12" w:space="12" w:color="A1A1AA"/></w:pBdr>
+      <w:ind w:left="480"/>
     </w:pPr>
     <w:rPr><w:i/><w:color w:val="52525B"/></w:rPr>
   </w:style>
@@ -874,6 +965,6 @@ const STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes
     <w:name w:val="Notice"/>
     <w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:before="200" w:after="80"/></w:pPr>
-    <w:rPr><w:i/><w:sz w:val="19"/><w:color w:val="71717A"/></w:rPr>
+    <w:rPr><w:i/><w:color w:val="71717A"/><w:sz w:val="19"/></w:rPr>
   </w:style>
 </w:styles>"#;

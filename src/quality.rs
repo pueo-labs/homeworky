@@ -19,8 +19,9 @@ use std::fmt::Write as _;
 
 use crate::helpers::{count_words, extract_length_bounds};
 use crate::json::{self, JsonValue};
+use crate::math::{MathDocument, recompute::recompute_formulas};
 pub(crate) use text::is_cjk;
-use text::{Norm, Number, close, equations, numbers, results, unit_after, written};
+use text::{Equation, Norm, Number, close, equations, numbers, results, unit_after, written};
 
 /// Schema label of [`QualityReport::to_json`].
 pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
@@ -707,7 +708,7 @@ pub fn score_draft(
                 .push(fact.any[0].trim_end_matches('*').to_owned()),
         }
     }
-    check_numbers(assignment, sources, &parsed, &mut report);
+    check_numbers(assignment, sources, &body, &parsed, &mut report);
     check_quotes(assignment, sources, &body, &mut report);
 
     let bounds = extract_length_bounds(assignment);
@@ -845,7 +846,13 @@ fn first_support(
     (support, how)
 }
 
-fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
+fn check_numbers(
+    assignment: &str,
+    sources: &[String],
+    body: &str,
+    draft: &Draft,
+    report: &mut QualityReport,
+) {
     let mut pool = number_pool(&without_rubric(assignment));
     for s in sources {
         pool.extend(number_pool(s));
@@ -854,12 +861,16 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
     let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
     report.numbers_skipped = draft.numbers.len() - nums.len();
     let (mut support, mut how) = first_support(assignment, nums, &pool);
-    let eqs = equations(&draft.norm, &written(nums));
-    report.equations = eqs.len();
+    let (eqs, flagged) = settled_equations(body, &draft.norm, &written(nums));
+    report.equations = eqs.len() + flagged.len();
     for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
         let line = draft.norm.slice(e.left.0, e.right.1);
         report.equations_wrong.push(line.trim().to_owned());
     }
+    let room = MAX_LISTED.saturating_sub(report.equations_wrong.len());
+    report
+        .equations_wrong
+        .extend(flagged.into_iter().take(room));
     let within = |range: (usize, usize)| {
         let first = nums.partition_point(|n| n.start < range.0);
         first..nums.partition_point(|n| n.start < range.1)
@@ -1422,8 +1433,35 @@ pub(crate) fn plain_math(text: &str) -> String {
 #[must_use]
 pub(crate) fn equation_counts(text: &str) -> (usize, usize) {
     let norm = Norm::new(text);
-    let eqs = equations(&norm, &written(&numbers(&norm)));
-    (eqs.len(), eqs.iter().filter(|e| !e.holds).count())
+    let (eqs, flagged) = settled_equations(text, &norm, &written(&numbers(&norm)));
+    let wrong = eqs.iter().filter(|e| !e.holds).count() + flagged.len();
+    (eqs.len() + flagged.len(), wrong)
+}
+
+/// The equations in `text`, where the formula check has the last word on LaTeX: it knows units,
+/// percents and context, and its verdict is the one the learner reads in the handoff. Also returns
+/// the formulas that only it found wrong.
+fn settled_equations(text: &str, norm: &Norm, nums: &[Number]) -> (Vec<Equation>, Vec<String>) {
+    let mut eqs = equations(norm, nums);
+    let mut flagged = Vec::new();
+    for (span, report) in recompute_formulas(&MathDocument::parse(text)) {
+        let own = Norm::new(&span.raw);
+        let inside = equations(&own, &written(&numbers(&own)));
+        let wrong_here = inside.iter().any(|e| !e.holds);
+        if wrong_here != report.mismatches.is_empty() {
+            continue;
+        }
+        // The two disagree, so this check's own reading of the formula is dropped.
+        let same = |e: &Equation| {
+            let words = norm.slice(e.left.0, e.right.1);
+            inside
+                .iter()
+                .any(|i| i.holds == e.holds && own.slice(i.left.0, i.right.1) == words)
+        };
+        eqs.retain(|e| (wrong_here && e.holds) || !same(e));
+        flagged.extend(report.mismatches);
+    }
+    (eqs, flagged)
 }
 
 #[cfg(test)]
