@@ -119,7 +119,7 @@ pub enum ActiveTab {
     Deliverable,
     /// Study guide & Quick lessons (2-min / 15-min / full).
     StudyGuide,
-    /// Opt-in Quiz me player (20+ questions, fun tone dial).
+    /// Opt-in Quiz me player (20+ questions, fewer up to grade 5, fun tone dial).
     QuizMe,
     /// Read-only local-first route inventory.
     Routes,
@@ -215,7 +215,7 @@ pub struct JobSummary {
     pub handoff: String,
     /// Study guide body (with Quick lessons).
     pub study_guide: String,
-    /// Generated opt-in Quiz bank (`>= 20` questions).
+    /// Generated opt-in Quiz bank (20 or more questions, fewer up to grade 5).
     pub quiz: Option<QuizBank>,
 }
 
@@ -915,7 +915,7 @@ impl TuiApp {
                 q.prompt
             )
         } else {
-            "Select a job to launch opt-in Quiz me (20+ mixed questions, zero streaks).".into()
+            "Select a job to launch opt-in Quiz me (20+ mixed questions, fewer up to grade 5, zero streaks).".into()
         };
         let para = Paragraph::new(content)
             .wrap(Wrap { trim: false })

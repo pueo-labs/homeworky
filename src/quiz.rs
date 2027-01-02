@@ -1724,10 +1724,13 @@ fn record_interactive_grade<W: Write>(
         AnswerGrade::NeedsReview => {
             *combo = 0;
             *needs_review += 1;
-            writeln!(
-                stdout,
-                "[needs_review] Ungraded: could not interpret answer reliably; compare against the model answer below."
-            )?;
+            let young = crate::early::school_grade(level).is_some_and(|g| g <= 5);
+            let line = if young {
+                "Thank you for your answer. I cannot check this one. Look at the answer below with someone. Does yours mean the same?"
+            } else {
+                "[needs_review] I could not check this answer. Compare it with the answer below."
+            };
+            writeln!(stdout, "{line}")?;
         }
         AnswerGrade::Skipped => {
             *combo = 0;

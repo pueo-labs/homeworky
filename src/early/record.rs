@@ -3,11 +3,15 @@
 //! This file belongs to the child. Drafting never writes it, and it never writes a draft. An
 //! answer that changes keeps the earlier one, and what the grown-up writes is kept beside the
 //! child's answer, not over it.
+//!
+//! Two windows may be open on the same worksheet. Each change takes a lock, reads the file again
+//! and adds itself to what is there, so the file holds the answers of both in the order of time.
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::{Answer, Card, Task, Worksheet};
 use crate::json::{self, JsonValue};
@@ -16,8 +20,9 @@ use crate::paths::{JobLayout, read_bounded_text_file, write_private_atomic};
 const FILE: &str = "child-answers";
 const PAGE: &str = "child-worksheet";
 const MAX_BYTES: u64 = 1024 * 1024;
-const MAX_ENTRIES: usize = 400;
-const MAX_EARLIER: usize = 20;
+const MAX_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 5_000;
+const LOCK_WAIT: Duration = Duration::from_secs(10);
 const MAX_TEXT: usize = 1_000;
 const MAX_COPIES: u32 = 1_000;
 
@@ -56,6 +61,7 @@ pub struct Entry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChildWork {
     path: PathBuf,
+    lock: PathBuf,
     entries: Vec<Entry>,
 }
 
@@ -67,6 +73,7 @@ fn answer_json(answer: &Answer) -> JsonValue {
             JsonValue::Array(items.iter().map(JsonValue::string).collect()),
         ),
         Answer::Said(text) => ("said", JsonValue::string(text)),
+        Answer::Heard(text) => ("heard", JsonValue::string(text)),
         Answer::Told => ("told", JsonValue::Null),
         Answer::Skipped => ("skipped", JsonValue::Null),
     };
@@ -87,6 +94,7 @@ fn answer_from(value: &JsonValue) -> Option<Answer> {
                 .collect::<Option<_>>()?,
         ),
         "said" => Answer::Said(value.get_str("value")?.to_owned()),
+        "heard" => Answer::Heard(value.get_str("value")?.to_owned()),
         "told" => Answer::Told,
         "skipped" => Answer::Skipped,
         _ => return None,
@@ -134,7 +142,7 @@ fn entry_from(value: &JsonValue) -> Option<Entry> {
 }
 
 fn read_entries(path: &Path) -> Option<Vec<Entry>> {
-    let raw = read_bounded_text_file(path, MAX_BYTES).ok()?;
+    let raw = read_bounded_text_file(path, MAX_ANSWER_BYTES).ok()?;
     let value = json::parse(&raw).ok()?;
     let list = value.get_array("answers")?;
     if value.get_u64("schema_version")? != 1 || list.len() > MAX_ENTRIES {
@@ -201,7 +209,12 @@ impl ChildWork {
                 read_entries(&path)
             };
             if let Some(entries) = entries {
-                return Ok(Self { path, entries });
+                let lock = layout.work_dir().join("child-answers.lock");
+                return Ok(Self {
+                    path,
+                    lock,
+                    entries,
+                });
             }
         }
         Err(RecordError(
@@ -235,6 +248,75 @@ impl ChildWork {
         self.entry(card)?.answer.as_ref()
     }
 
+    /// Entries with something in them that belong to no question of `sheet`, because the
+    /// worksheet has changed since.
+    #[must_use]
+    pub fn left_over(&self, sheet: &Worksheet) -> Vec<&Entry> {
+        self.entries
+            .iter()
+            .filter(|e| {
+                (e.answer.is_some() || e.grown_up.is_some())
+                    && !sheet
+                        .cards
+                        .iter()
+                        .any(|c| c.id == e.id && c.source == e.question)
+            })
+            .collect()
+    }
+
+    /// Waits for another window that is saving. The lock ends when the file is dropped.
+    fn lock(&self) -> Result<Option<File>, RecordError> {
+        let dir = self.lock.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(dir).map_err(|e| cannot("The work folder cannot be made", &e))?;
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock)
+            .map_err(|e| cannot("The answers could not be locked", &e))?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                // A folder that has no locks still gets the file read again before each save.
+                Err(TryLockError::Error(_)) => return Ok(None),
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(RecordError(
+                        "Another window is still saving answers. Please try again.".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Takes in what another window has saved since.
+    fn catch_up(&mut self) -> Result<(), RecordError> {
+        if fs::symlink_metadata(&self.path).is_err() {
+            return Ok(());
+        }
+        let Some(mut entries) = read_entries(&self.path) else {
+            // Somebody changed the file by hand. It stays, and the answers go to the next name.
+            let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+            let next = copies(dir, FILE, "json").find(|path| is_free(path));
+            self.path =
+                next.ok_or_else(|| RecordError("There are too many answer files.".into()))?;
+            return Ok(());
+        };
+        for entry in std::mem::take(&mut self.entries) {
+            if !entries
+                .iter()
+                .any(|e| e.id == entry.id && e.question == entry.question)
+            {
+                entries.push(entry);
+            }
+        }
+        self.entries = entries;
+        Ok(())
+    }
+
     fn entry_mut(&mut self, card: &Card) -> Option<&mut Entry> {
         let at = self
             .entries
@@ -265,7 +347,11 @@ impl ChildWork {
                 JsonValue::Array(self.entries.iter().map(entry_json).collect()),
             ),
         ]);
-        write_private_atomic(&self.path, value.to_pretty_string().as_bytes())
+        let text = value.to_pretty_string();
+        if u64::try_from(text.len()).is_ok_and(|len| len > MAX_ANSWER_BYTES) {
+            return Err(RecordError("The file with the answers is full.".into()));
+        }
+        write_private_atomic(&self.path, text.as_bytes())
             .map_err(|e| cannot("The answer could not be saved", &e))
     }
 
@@ -274,7 +360,9 @@ impl ChildWork {
         card: &Card,
         edit: impl FnOnce(&mut Entry) -> bool,
     ) -> Result<(), RecordError> {
-        let before = self.entries.clone();
+        let _lock = self.lock()?;
+        let before = (self.path.clone(), self.entries.clone());
+        self.catch_up()?;
         let changed = self
             .entry_mut(card)
             .map(edit)
@@ -283,11 +371,13 @@ impl ChildWork {
             return Ok(());
         }
         // What is in memory must never say more than what is on disk.
-        self.save().inspect_err(|_| self.entries = before)
+        self.save()
+            .inspect_err(|_| (self.path, self.entries) = before)
     }
 
-    /// Saves the child's answer and keeps the one before it. Skipping a question that already
-    /// has an answer leaves the answer alone.
+    /// Saves the child's answer and keeps the ones before it. Skipping a question that already
+    /// has an answer leaves the answer alone, and words that were not confirmed never take its
+    /// place.
     ///
     /// # Errors
     ///
@@ -299,19 +389,33 @@ impl ChildWork {
             {
                 return false;
             }
+            let firm = !matches!(
+                entry.answer,
+                None | Some(Answer::Skipped | Answer::Heard(_))
+            );
+            if firm && matches!(answer, Answer::Heard(_)) {
+                let new = entry.earlier.last() != Some(&answer);
+                if new {
+                    entry.earlier.push(answer);
+                }
+                return new;
+            }
+            let confirmed = match (&entry.answer, &answer) {
+                (Some(Answer::Heard(heard)), Answer::Said(said)) => heard == said,
+                _ => false,
+            };
             if let Some(old) = entry.answer.replace(answer)
                 && old != Answer::Skipped
+                && !confirmed
             {
-                if entry.earlier.len() == MAX_EARLIER {
-                    entry.earlier.remove(0);
-                }
                 entry.earlier.push(old);
             }
             true
         })
     }
 
-    /// Saves what the grown-up wrote beside the child's answer. Empty text takes it away.
+    /// Saves what the grown-up wrote beside the child's answer. Empty text takes it away. A note
+    /// that another window saved in the meantime is kept too.
     ///
     /// # Errors
     ///
@@ -319,7 +423,15 @@ impl ChildWork {
     pub fn set_grown_up(&mut self, card: &Card, text: &str) -> Result<(), RecordError> {
         let text: String = text.trim().chars().take(MAX_TEXT).collect();
         let text = (!text.is_empty()).then_some(text);
+        let known = self.entry(card).and_then(|e| e.grown_up.clone());
         self.change(card, |entry| {
+            let text = match (&entry.grown_up, text) {
+                (Some(other), Some(text)) if entry.grown_up != known && *other != text => {
+                    Some(format!("{other}\n{text}"))
+                }
+                (Some(other), None) if entry.grown_up != known => Some(other.clone()),
+                (_, text) => text,
+            };
             let changed = entry.grown_up != text;
             entry.grown_up = text;
             changed
@@ -378,6 +490,24 @@ impl ChildWork {
                 None => out.push_str("<div>Not answered yet</div>\n"),
             }
             if let Some(text) = grown_up {
+                let _ = writeln!(out, "<div>Grown-up: {}</div>", escape(text));
+            }
+            out.push_str("</li>\n");
+        }
+        let old = self.left_over(sheet);
+        if !old.is_empty() {
+            out.push_str("</ul>\n<h2>From before the worksheet changed</h2>\n<ul>\n");
+        }
+        for entry in old {
+            let _ = writeln!(
+                out,
+                "<li><div class=\"q\">{}</div>",
+                escape(&format!("{}. {}", entry.id, entry.question))
+            );
+            if let Some(answer) = &entry.answer {
+                let _ = writeln!(out, "<div class=\"a\">{}</div>", escape(&answer.words()));
+            }
+            if let Some(text) = &entry.grown_up {
                 let _ = writeln!(out, "<div>Grown-up: {}</div>", escape(text));
             }
             out.push_str("</li>\n");

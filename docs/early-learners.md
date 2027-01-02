@@ -15,21 +15,27 @@ Child View turns a Kindergarten to grade 2 worksheet into one question on a page
 - A picture when the question gives the data, such as seven apples.
 - Number buttons, or a button for each choice. Every button is at least 64 px high and wide, and its words are spoken when it is tapped.
 - **Talk** for a spoken answer. The app shows and says what it heard. If it is not sure, it asks again and never picks for the child.
-- **Back**, **Skip** and **Next**.
+- **Back**, **Skip** and **Next**. Each of these, and **Talk** and **Hear It Again**, also has a drawn sign. Skip and leaving keep what the child chose or said already.
 
 There are no scores, timers or marks. When the app worked out a number itself and the child chose another one, it offers once to count together. The child can always go on.
 
 ## What the app can read
 
-Fixed rules find these questions in English worksheets:
+Fixed rules know whole sentences, and only these kinds of questions in English worksheets:
 
-- count and write a number, add more, take away, and sums up to 99
-- choose one or several words
+- count a row of the same thing and write how many
+- one sum with one number missing, up to 99, also several in a row or in two columns
+- short number stories
+- choose one or several words, or the word for a gap
 - sort items into named groups
 - yes or no, true or false, this or that, multiple choice
-- say a short answer
+- a short question to answer by talking
 
-Everything else goes to the grown-up with the reason: drawing and tracing, pictures that are only on the paper, tables, numbers that are too big, other languages, and anything the rules do not understand. The app does not guess. It only knows the right number when it worked it out from the worksheet, such as by counting listed objects.
+A rule must account for every word, number and sign of a question. If anything is left over, the question goes to the grown-up with the reason. So do drawing and tracing, pictures and graphs on the paper, tables, clock times, money, two instructions in one question, big numbers and other languages. Expect this for about half of a typical worksheet. Lines that ask nothing are listed at the top of the grown-up page, so nothing on the page is left out without a word.
+
+The app knows the right number only when the wording leaves no doubt, such as a sum or "Ana has 2 cats. Leo has 3 cats. How many cats do they have in all?". For other number stories the child gets tens and ones to tap, and the app claims no answer.
+
+The rules were checked by hand on thirty worksheets in `tests/early_sheets`. Real worksheets differ, so look at the list before you hand over the computer.
 
 The worksheet must be text. A photo has to be turned into text first.
 
@@ -39,7 +45,7 @@ Everything works by tapping. Without a voice, the grown-up reads the questions o
 
 ## Where the answers are
 
-`output/<job-id>/child-answers.json` holds the child's answers. Drafts are never written there, and the child's answers are never written into a draft. When an answer changes, the earlier ones stay in the file. What a grown-up writes is kept beside the child's answer. **Make A Page To Print** writes `child-worksheet.html` beside it, and never replaces an earlier page that is different.
+`output/<job-id>/child-answers.json` holds the child's answers. Drafts are never written there, and the child's answers are never written into a draft. When an answer changes, all earlier ones stay in the file. Words that the child did not confirm are marked that way. If the worksheet changes later, answers to the old questions are listed after the new ones. Two open windows add to the same file and lose nothing. What a grown-up writes is kept beside the child's answer. **Make A Page To Print** writes `child-worksheet.html` beside it, and never replaces an earlier page that is different.
 
 ## What tests cannot tell
 

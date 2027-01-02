@@ -1,0 +1,11 @@
+Graphing Our Favorite Fruit
+
+Apples:  X X X X X
+Bananas: X X X
+Grapes:  X X X X
+
+1. How many people like apples? ____
+2. How many people like bananas? ____
+3. Which fruit has the most votes? ____
+4. How many more people like apples than bananas? ____
+5. How many votes are there in all? ____

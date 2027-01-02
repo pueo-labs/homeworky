@@ -316,11 +316,11 @@ impl Desk {
         pixels
     }
 
-    /// Draws the page in three widths, light and dark, and checks the size of every button.
+    /// Draws the page in four widths, light and dark, and checks the size of every button.
     fn look(&self, name: &str) {
         for (theme, theme_name) in [(2, "dark"), (1, "light")] {
             self.win.set_theme_mode(theme);
-            for width in [640, 1280, 1024] {
+            for width in [480, 640, 1280, 1024] {
                 let pixels = self.draw(width);
                 if self.page().get_mode() == mode::CHILD {
                     self.check_targets(name, width);
@@ -733,6 +733,85 @@ fn two_digit_numbers_and_telling_a_grown_up() {
         d.answers(),
         named(&[("1", Some(Answer::Number(37))), ("2", Some(Answer::Told))])
     );
+}
+
+#[test]
+fn skip_and_leaving_keep_what_a_child_chose_or_said() {
+    let text = "1. Is a cat an animal? (yes/no)\n2. What do cats eat? ____\n3. 2 + 2 = ___\n4. What do dogs eat? ____\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    d.begin();
+    d.tap("Yes");
+    d.tap("Skip");
+    assert_eq!(d.page().get_thanks(), "Thank you. You chose Yes.");
+    // Nobody taps "Yes" after these words.
+    d.speak("fish", false);
+    d.tap("Skip");
+    d.speak("a lot", false);
+    assert!(!d.page().get_answered());
+    d.tap("Skip");
+    d.speak("bones", false);
+    d.hold_to_leave();
+    let heard = |s: &str| Some(Answer::Heard(s.into()));
+    assert_eq!(
+        d.answers(),
+        named(&[
+            ("1", Some(chosen(&["Yes"]))),
+            ("2", heard("fish")),
+            ("3", heard("a lot")),
+            ("4", heard("bones")),
+        ])
+    );
+    d.look("60-not-confirmed");
+    assert!(
+        d.page()
+            .get_summary()
+            .contains("Answered: 1 of 4. Skipped: 0. To do with you: 0. Not confirmed: 3.")
+    );
+    let row = d.page().get_rows().row_data(1).expect("row");
+    assert!(row.child.contains("fish") && row.child.contains("did not confirm"));
+    // The child is asked again, and a yes keeps the words.
+    d.tap("Go On With The Questions");
+    assert_eq!(d.page().get_page(), 1);
+    assert!(d.page().get_ask_heard() && !d.page().get_answered());
+    d.tap("Yes");
+    d.tap("Next");
+    assert_eq!(d.answers()[1].1, Some(Answer::Said("fish".into())));
+    assert_eq!(d.work().entries()[1].earlier.len(), 0);
+}
+
+#[test]
+fn earlier_answers_are_listed_after_the_worksheet_changed() {
+    let d = Desk::new("1. 2 + 2 = ___\n", EducationLevel::Grade(1), Tools::All);
+    let old = read_worksheet("1. 2 + 3 = ___\n");
+    d.work()
+        .set_answer(&old.cards[0], Answer::Number(5))
+        .expect("save");
+    d.tap("Open Child View");
+    let rows = d.page().get_rows();
+    assert_eq!(rows.row_count(), 2);
+    let row = rows.row_data(1).expect("row");
+    assert!(row.old && row.question.contains("2 + 3") && row.child.contains("chose 5"));
+    assert!(
+        d.page()
+            .get_summary()
+            .contains("before the worksheet changed: 1")
+    );
+    d.look("61-earlier");
+}
+
+#[test]
+fn page_dots_give_way_to_a_number_in_a_narrow_window() {
+    let text: String = (1..=14).map(|n| format!("{n}. {n} + 1 = ___\n")).collect();
+    let d = Desk::new(&text, EducationLevel::Grade(0), Tools::All);
+    d.begin();
+    assert!(!d.see("1 of 15"));
+    d.look("62-many-pages");
+    d.draw(480);
+    let place = d.all("1 of 15");
+    let out = d.all("Grown-up: hold to leave");
+    let (number, out) = (place.first().expect("a number"), &out[0]);
+    assert!(number.absolute_position().x + number.size().width <= out.absolute_position().x);
+    assert!(number.size().width >= 50.0, "{:?}", number.size());
 }
 
 #[test]

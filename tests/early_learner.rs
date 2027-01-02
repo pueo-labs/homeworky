@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use homeworky::early::{
-    Answer, Card, ChildWork, Task, Worksheet, assignment_text, is_early, read_worksheet,
+    Answer, Card, ChildWork, Task, Worksheet, aloud, assignment_text, is_early, read_worksheet,
     school_grade, understand,
 };
 use homeworky::fun::FunTone;
@@ -207,7 +207,7 @@ fn rows_of_shapes_and_sums_are_counted() {
             "6b number 10 = 8 :: 4 + 4 = ? circle[4, 4]-0 frame".into(),
             "6c number 10 = 4 :: 10 - 6 = ? circle[10]-6".into(),
             "7 number 10 = 4 :: 5 + ? = 9".into(),
-            "8 number 20 = - :: Look at your paper. Count the ducks in the picture.".into(),
+            format!("8 {PICTURE} :: Count the ducks in the picture. ___"),
         ],
     );
 }
@@ -222,9 +222,11 @@ fn choices_in_any_layout_are_found_and_the_answer_key_is_not_shown() {
             "3 some [cat|dog|hat|pig] :: Tap all the words that end with t.".into(),
             "4 one [blue|loud] :: The sky is ...".into(),
             format!("5 {PAPER} :: Write your name. ___"),
-            format!("6a {PAPER} :: Trace the letter B."),
-            "6b one [c|d|e] :: Tap the letter that comes next.".into(),
-            format!("7 {UNKNOWN} :: Spell the name of your pet."),
+            // The second half may need the first, so both stay together.
+            format!(
+                "6 {PAPER} :: Trace the letter B. Then circle the letter that comes next: c, d, e"
+            ),
+            format!("7 {PAPER} :: Spell the name of your pet."),
         ],
     );
     let sheet = read_worksheet(WORDS);
@@ -254,7 +256,7 @@ fn yes_or_no_true_or_false_and_sorting() {
 
 #[test]
 fn only_plain_number_stories_are_worked_out() {
-    let asks = |id: &str, rest: &str| format!("{id} number 20 = - :: {rest}");
+    let asks = |id: &str, rest: &str| format!("{id} number 99 = - :: {rest}");
     reads_as(
         STORIES,
         &[
@@ -262,8 +264,8 @@ fn only_plain_number_stories_are_worked_out() {
             "2 one [brown|white|black] :: What color is Bo?".into(),
             "3 number 10 = 5 :: Mia has 3 red balls and 2 blue balls. How many balls does she have in all? circle[3, 2]-0".into(),
             "4 number 10 = 5 :: There are 8 birds. 3 birds fly away. How many birds are left? circle[8]-3".into(),
-            // An age, a comparison and a multiplication: no answer is claimed.
-            asks("5", "Tom is 6 years old. He has 2 cats. How many pets does he have in all?"),
+            format!("5 {UNKNOWN} :: Tom is 6 years old. He has 2 cats. How many pets does he have in all? ___"),
+            // A comparison and a multiplication: no answer is claimed.
             asks("6", "Ana has 5 cups. Leo has 3 cups. How many more cups does Ana have?"),
             asks("7", "Each box has 2 pens. There are 4 boxes. How many pens in all?"),
         ],
@@ -284,7 +286,7 @@ fn a_page_without_numbers_still_has_single_questions() {
         UNNUMBERED,
         &[
             "1 some [apple|chair|pear] :: Tap the fruits.".into(),
-            "2 number 20 = - :: How many legs does a dog have?".into(),
+            "2 number 99 = - :: How many legs does a dog have?".into(),
             format!("3 {PAPER} :: Color the big bear brown."),
             "4 say :: Tell someone about your favorite day.".into(),
         ],
@@ -314,6 +316,335 @@ fn numbers_that_start_again_keep_their_own_names() {
     assert_eq!(ids.len(), sheet.cards.len());
 }
 
+/// Questions that an earlier reader got wrong, with the sign of what it left out.
+#[test]
+fn what_a_rule_does_not_account_for_goes_to_the_grown_up() {
+    for text in [
+        "How many points does a star have? \u{2605}",
+        "How many sides does this shape have? \u{25b2}",
+        "How many cents is this? 5\u{a2}",
+        "How many more to make 10? \u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}\u{25cf}",
+        "Cross out 2. How many are left? \u{2605}\u{2605}\u{2605}\u{2605}\u{2605}",
+        "\u{2605} How many?",
+        "\u{25a0}\u{25a0}\u{25a1} How many squares?",
+        "5 + 2 = ___ + 3",
+        "4 + 4 = ___ - 1",
+        "1 + 2 + 3 = ___",
+        "3 + 4 = 7 + ___",
+        "1/2 + 1/2 = ___",
+        "2 x 3 + 1 = ___",
+        "How many minutes are in an hour?",
+        "How many cents are 3 dimes?",
+        "How many wheels do 30 cars with 4 wheels have?",
+        "Do we eat breakfast at 8:00 in the morning or 8:00 at night?",
+        "School starts at 9:00. It ends at 3:00. How long is school?",
+        "Put the words in order: cat / the / ran",
+        "Underline the sight words: the and cat",
+        "Circle the sad face: \u{1f600} \u{1f622}",
+        "Circle the fruit: apple, pear, dog",
+        "Fill in the letter: c_t",
+        "Write the word: cat, dog",
+        "What time is it?",
+        "What is missing? 1, 2, 4",
+        "What color is it?",
+    ] {
+        let sheet = read_worksheet(&format!("1. {text} ___"));
+        assert_eq!(sheet.for_child().count(), 0, "{text}: {:#?}", sheet.cards);
+        assert!(sheet.cards.iter().all(|c| c.answer.is_none()));
+    }
+    // A word above the questions can change them all.
+    for above in [
+        "Circle the word that does NOT belong.",
+        "Use the chart to answer.",
+        "Cross out 2 in each row. Count the rest.",
+    ] {
+        let sheet = read_worksheet(&format!(
+            "{above}\n\n1. Which is a pet? (cat, hat)\n2. \u{2605}\u{2605}\u{2605} ___\n"
+        ));
+        assert_eq!(sheet.for_child().count(), 0, "{above}");
+    }
+}
+
+#[test]
+fn stories_get_a_number_only_when_it_is_certain() {
+    let known = |text: &str| {
+        let sheet = read_worksheet(&format!("1. {text} ___"));
+        sheet.cards[0].answer
+    };
+    for (text, n) in [
+        (
+            "Mom has 5 apples. She buys 3 more apples. How many apples does she have now?",
+            8,
+        ),
+        (
+            "Ana has 2 cats. Leo has 3 cats. How many cats do they have in all?",
+            5,
+        ),
+        (
+            "There are 4 ducks in the pond. 2 more ducks come. How many ducks are there now?",
+            6,
+        ),
+        (
+            "Ben had 9 grapes. He ate 4 grapes. How many grapes does he have left?",
+            5,
+        ),
+        (
+            "Eva had seven pens. She gave 2 to her brother. How many pens does she have left?",
+            5,
+        ),
+    ] {
+        assert_eq!(known(text), Some(n), "{text}");
+    }
+    for text in [
+        "Mom has 5 apples. 3 apples are red. How many apples does Mom have in all?",
+        "Mom has 5 apples. Each has 2 apples. How many apples are there in all?",
+        "Ana has 5 cats. Leo has 3 cats. How many cats does Ana have?",
+        "There are 8 birds. 3 birds sing. How many birds are left?",
+        "Tom has 3 balls and 2 dolls. How many balls does he have in all?",
+        "Each child has 2 pens and 3 pens. How many pens does each child have in all?",
+    ] {
+        assert_eq!(known(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_right_answer_can_always_be_tapped() {
+    for text in ALL_SHEETS {
+        for card in read_worksheet(text).for_child() {
+            if let Task::Number { highest } = card.task {
+                // Without a number of our own there are always tens and ones.
+                assert!(
+                    card.answer.map_or(highest == 99, |n| n <= highest),
+                    "{card:?}"
+                );
+            }
+        }
+    }
+    let crayons = card("1. A box has 3 rows. Each row has 9 crayons. How many crayons are there?");
+    assert_eq!(crayons.task, Task::Number { highest: 99 });
+}
+
+#[test]
+fn several_choices_are_allowed_only_when_the_words_ask_for_several() {
+    for (text, many) in [
+        ("Circle the even numbers: 1 2 3 4", true),
+        ("Circle the two words that rhyme: cat, hat, dog", true),
+        ("Which words rhyme with cat? (hat, dog, bat)", true),
+        ("Circle the biggest number: 4 9 7", false),
+        ("Circle the word that rhymes with cat: hat, dog", false),
+        ("Which animal can fly? (cow, bird)", false),
+    ] {
+        let Task::Choose { many: got, .. } = card(&format!("1. {text}")).task else {
+            panic!("{text}");
+        };
+        assert_eq!(got, many, "{text}");
+    }
+}
+
+const COLUMNS: &str = "Math Facts    Name: ____________   Score: ____ / 8
+
+Add or subtract.
+
+1. 3 + 4 = ___    5. 5 + 2 = ___
+2. 8 - 3 = ___    6. 9 - 4 = ___
+3. 3 + 4 = ___    Name: ____
+4) 1 + 1 = ___\t7) 2 + 2 = ___
+8. 6 + 1 =     2 + 5 =     Date: ___
+
+Scoring is on the back.
+
+Tell a friend: what is your *best* _fact_?
+The star \u{2605} means extra work.
+9. How many stars? \u{2605} \u{2605} \u{2605}   Is the sun hot? yes / no
+";
+
+const ALL_SHEETS: [&str; 9] = [
+    EXAMPLE_01, SHAPES, WORDS, SCIENCE, STORIES, UNNUMBERED, RESTARTED, COLUMNS, LATE_KEY,
+];
+
+/// An answer key in the middle does not hide the questions after it.
+const LATE_KEY: &str = "Answer key: see page 4.
+1. Is a cat an animal? yes / no
+Rubric: 1 point each
+2. 2 + 2 = ___
+";
+
+/// Words, numbers and drawn signs, without the marks of a list and single letters.
+fn pieces(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 1 || w.chars().all(|c| c.is_ascii_digit()))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .map(|w| match w.strip_prefix('q') {
+            // "Q3." is question 3.
+            Some(n) if n.parse::<u32>().is_ok() => n.to_owned(),
+            _ => w,
+        })
+        .collect();
+    out.extend(
+        text.chars()
+            // An empty box is the mark of a choice.
+            .filter(|c| *c != '\u{2610}')
+            .filter(|c| matches!(c, '\u{2600}'..='\u{27ff}' | '\u{2b00}'..='\u{2bff}' | '\u{1f300}'..='\u{1faff}' | '\u{25a0}'..='\u{25ff}'))
+            .map(String::from),
+    );
+    out
+}
+
+/// What is on the page and in no question, story or note.
+fn lost(text: &str) -> Vec<String> {
+    let sheet = read_worksheet(text);
+    let mut kept = String::new();
+    for card in &sheet.cards {
+        let number = card.id.trim_end_matches(char::is_alphabetic).to_owned();
+        for part in [
+            &number,
+            &card.source,
+            card.story.as_ref().unwrap_or(&String::new()),
+        ] {
+            kept.push_str(part);
+            kept.push('\n');
+        }
+    }
+    kept.push_str(&sheet.notes.join("\n"));
+    let mut kept = pieces(&kept);
+    let cut = sheet
+        .notes
+        .iter()
+        .any(|n| n.contains("after the questions"));
+    text.lines()
+        .filter(|l| {
+            !["Title:", "Course:", "Level:"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .take_while(|l| !cut || !l.contains("Rubric") && !l.starts_with("Answer Key"))
+        .flat_map(pieces)
+        .filter(|w| {
+            !matches!(
+                w.as_str(),
+                "name" | "date" | "question" | "score" | "parent" | "signature"
+            )
+        })
+        .filter(|w| {
+            let at = kept.iter().position(|k| k == w);
+            at.map(|at| kept.swap_remove(at)).is_none()
+        })
+        .collect()
+}
+
+#[test]
+fn nothing_on_the_page_is_lost() {
+    for text in ALL_SHEETS {
+        // The place for a score has the number of points.
+        let text = text.replace("____ / 8", "____");
+        assert_eq!(
+            lost(&text),
+            Vec::<String>::new(),
+            "{text}\n{:#?}",
+            outline(&read_worksheet(&text))
+        );
+    }
+    let sheet = read_worksheet(COLUMNS);
+    let known: Vec<(&str, Option<u32>)> = sheet
+        .cards
+        .iter()
+        .take(9)
+        .map(|c| (c.id.as_str(), c.answer))
+        .collect();
+    assert_eq!(
+        known,
+        [
+            ("1", Some(7)),
+            ("5", Some(7)),
+            ("2", Some(5)),
+            ("6", Some(5)),
+            ("3", Some(7)),
+            ("4", Some(2)),
+            ("7", Some(4)),
+            ("8a", Some(7)),
+            ("8b", Some(7)),
+        ]
+    );
+}
+
+/// Thirty worksheets in the styles teachers use, as `(name, text)`.
+fn sheets() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/early_sheets");
+    let mut out: Vec<(String, String)> = fs::read_dir(dir)
+        .expect("sheets")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .map(|path| {
+            let name = path.file_stem().expect("name").to_string_lossy().into();
+            let text = fs::read_to_string(&path).expect("text");
+            (name, text.replace("\r\n", "\n"))
+        })
+        .collect();
+    out.sort();
+    assert_eq!(out.len(), 30);
+    out
+}
+
+/// What children get from thirty worksheets, read through by a person. A line that changes here
+/// must be read again: none may be wrong.
+#[test]
+fn thirty_worksheets_read_as_they_were_checked() {
+    let checked = include_str!("early_sheets/for-the-child.snap").replace("\r\n", "\n");
+    let mut got = String::from("# Questions for the child\n");
+    for (name, text) in sheets() {
+        let sheet = read_worksheet(&text);
+        got.push_str("\n## ");
+        got.push_str(&name);
+        got.push_str("\n\n");
+        for line in outline(&sheet) {
+            if !line.contains(" grown-up ") {
+                got.push_str("- ");
+                got.push_str(&line);
+                got.push('\n');
+            }
+        }
+        // A place for the number of the child, next to the name.
+        let text = text.replace("   Number ____", "");
+        assert_eq!(lost(&text), Vec::<String>::new(), "{name}");
+        for card in sheet.for_child() {
+            if let Task::Number { highest } = card.task {
+                assert!(card.answer.map_or(highest == 99, |n| n <= highest));
+            }
+            assert!(
+                !card.say.contains(['*', '_', '/', '(', '"']),
+                "{}",
+                card.say
+            );
+        }
+    }
+    if let Some(path) = std::env::var_os("HOMEWORKY_WRITE_SHEETS") {
+        fs::write(path, &got).expect("write");
+    }
+    for (got, checked) in got.lines().zip(checked.lines()) {
+        assert_eq!(got, checked);
+    }
+    assert_eq!(got.lines().count(), checked.lines().count());
+}
+
+#[test]
+fn the_voice_gets_words_and_no_marks() {
+    for text in ALL_SHEETS {
+        for card in read_worksheet(text).for_child() {
+            assert_ne!(card.say, "");
+            let plain = |c: char| c.is_alphanumeric() || " .,?!:;'-+=".contains(c);
+            assert!(card.say.chars().all(plain), "{}", card.say);
+        }
+    }
+    let gap = card("1. The cat sat on the ___. (mat, sun)");
+    assert_eq!(gap.say, "The cat sat on the blank. mat, or sun?");
+    assert_eq!(
+        aloud("\u{2022} A *big* _ant_ \u{1f41c} [ ] cat/dog - well-known & 5%"),
+        "A big ant cat,dog well-known and 5 percent"
+    );
+}
+
 #[test]
 fn a_sheet_in_another_language_goes_to_the_grown_up() {
     let sheet = read_worksheet(
@@ -329,6 +660,10 @@ fn strange_and_huge_input_is_bounded() {
     let many: Vec<String> = (0..5_000).map(|n| format!("{n}. Is it red? ___")).collect();
     let many = many.join("\n");
     let nested = "(".repeat(20_000);
+    let marks = "1. *a _b_ ".repeat(6_000);
+    let names = "name: ___ ".repeat(6_000);
+    let words = "1. How many ".to_owned() + &"cats and dogs ".repeat(4_000) + "are there?";
+    let started = std::time::Instant::now();
     for text in [
         "",
         "\n\n\n",
@@ -341,9 +676,12 @@ fn strange_and_huge_input_is_bounded() {
         &long,
         &many,
         &nested,
+        &marks,
+        &names,
+        &words,
     ] {
         let sheet = read_worksheet(text);
-        assert!(sheet.cards.len() <= 400, "{}", sheet.cards.len());
+        assert!(sheet.cards.len() <= 60, "{}", sheet.cards.len());
         for card in &sheet.cards {
             assert!(card.show.chars().count() < 2_000);
             if let Some(picture) = &card.picture {
@@ -351,6 +689,7 @@ fn strange_and_huge_input_is_bounded() {
             }
         }
     }
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[test]
@@ -378,9 +717,17 @@ fn spoken_numbers_are_matched_or_refused() {
         "six or seven",
         "seventy",
         "one two four",
+        "that one",
+        "the one",
+        "wait one second",
+        "one more time",
+        "it can't be seven",
+        "I don't want to do seven",
+        "seven dogs",
     ] {
         assert_eq!(understand(&count, said), None, "{said}");
     }
+    assert_eq!(understand(&count, "one"), Some(Answer::Number(1)));
 }
 
 #[test]
@@ -392,7 +739,18 @@ fn spoken_choices_are_matched_or_refused() {
         understand(&words, "mouse and moon"),
         chosen(&["mouse", "moon"])
     );
-    assert_eq!(understand(&words, "the spoon"), None);
+    for said in [
+        "the spoon",
+        "anything but the rock",
+        "not the rock",
+        "the moon is funny",
+    ] {
+        assert_eq!(understand(&words, said), None, "{said}");
+    }
+    let animal = card("1. Which one can fly? (a bird, a cat)");
+    for said in ["bird", "a bird", "the bird", "um, it is a bird"] {
+        assert_eq!(understand(&animal, said), chosen(&["a bird"]), "{said}");
+    }
     let sort = card("1. Sort each item into `Living` or `Non-Living`:\n - Dog: ___\n - Rock: ___");
     assert_eq!(understand(&sort, "living"), chosen(&["Living"]));
     for said in ["non living", "nonliving", "not living"] {
@@ -400,7 +758,25 @@ fn spoken_choices_are_matched_or_refused() {
     }
     let ask = card("1. Is a fish an animal? (yes/no)");
     assert_eq!(understand(&ask, "yeah"), chosen(&["Yes"]));
-    assert_eq!(understand(&ask, "yes no"), None);
+    for said in [
+        "no",
+        "No, it isn't.",
+        "nope",
+        "I don't think so",
+        "it is not",
+    ] {
+        assert_eq!(understand(&ask, said), chosen(&["No"]), "{said}");
+    }
+    for said in [
+        "yes no",
+        "I don't know",
+        "Stop it no Max down",
+        "don't",
+        "yes it isn't",
+        "okay wait",
+    ] {
+        assert_eq!(understand(&ask, said), None, "{said}");
+    }
     let say = card("1. What do plants need to grow? ____");
     assert_eq!(understand(&say, " sun "), Some(Answer::Said("sun".into())));
 }
@@ -555,6 +931,107 @@ fn answers_are_kept_apart_from_the_draft_and_never_written_over() {
 }
 
 #[test]
+fn two_open_windows_keep_the_answers_of_both() {
+    let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
+    let layout = &job.intake.layout;
+    let sheet = read_worksheet(EXAMPLE_01);
+    let (first, second, third) = (&sheet.cards[0], &sheet.cards[1], &sheet.cards[3]);
+    let mut one = ChildWork::open(layout).expect("open");
+    let mut two = ChildWork::open(layout).expect("open");
+    one.set_answer(first, Answer::Number(6)).expect("save");
+    two.set_answer(second, Answer::Number(10)).expect("save");
+    two.set_answer(first, Answer::Number(7)).expect("save");
+    one.set_grown_up(first, "From window one").expect("save");
+    two.set_grown_up(first, "From window two").expect("save");
+    let now = ChildWork::open(layout).expect("open");
+    let entry = now.entry(first).expect("entry");
+    assert_eq!(entry.answer, Some(Answer::Number(7)), "the later one");
+    assert_eq!(entry.earlier, [Answer::Number(6)]);
+    assert_eq!(
+        entry.grown_up.as_deref(),
+        Some("From window one\nFrom window two")
+    );
+    assert_eq!(now.answer(second), Some(&Answer::Number(10)));
+
+    // At the same moment, many times.
+    let threads: Vec<_> = [first.clone(), third.clone()]
+        .into_iter()
+        .map(|card| {
+            let layout = layout.clone();
+            std::thread::spawn(move || {
+                let mut work = ChildWork::open(&layout).expect("open");
+                for n in 0..12 {
+                    let text = format!("{} {n}", card.id);
+                    work.set_answer(&card, Answer::Said(text)).expect("save");
+                    // A child does not answer again at once.
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("thread");
+    }
+    let end = ChildWork::open(layout).expect("open");
+    assert_eq!(end.entry(first).expect("entry").earlier.len(), 13);
+    assert_eq!(end.entry(third).expect("entry").earlier.len(), 11);
+}
+
+#[test]
+fn no_earlier_answer_is_dropped() {
+    let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
+    let mut work = ChildWork::open(&job.intake.layout).expect("open");
+    let sum = card("1. 2 + 2 = ___");
+    for n in 0..30 {
+        work.set_answer(&sum, Answer::Number(n)).expect("save");
+    }
+    let again = ChildWork::open(&job.intake.layout).expect("open");
+    let earlier: Vec<Answer> = (0..29).map(Answer::Number).collect();
+    assert_eq!(again.entry(&sum).expect("entry").earlier, earlier);
+}
+
+#[test]
+fn answers_stay_in_sight_when_the_worksheet_changes() {
+    let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
+    let mut work = ChildWork::open(&job.intake.layout).expect("open");
+    let old = read_worksheet("1. Count the cats (cat, cat) ___\n2. 2 + 2 = ___");
+    work.set_answer(&old.cards[0], Answer::Number(2))
+        .expect("save");
+    work.set_answer(&old.cards[1], Answer::Number(4))
+        .expect("save");
+    assert_eq!(work.left_over(&old).len(), 0);
+    let new = read_worksheet("1. Count the cats (cat, cat, cat) ___\n2. 2 + 2 = ___");
+    let left = work.left_over(&new);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].answer, Some(Answer::Number(2)));
+    let html = fs::read_to_string(work.write_page(&new, "Sam").expect("page")).expect("html");
+    let (now, before) = html
+        .split_once("From before the worksheet changed")
+        .expect("a part for earlier answers");
+    assert!(now.contains("Not answered yet"));
+    assert!(before.contains("(cat, cat)") && before.contains("<div class=\"a\">2</div>"));
+}
+
+#[test]
+fn unconfirmed_words_are_kept_but_take_no_place() {
+    let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
+    let mut work = ChildWork::open(&job.intake.layout).expect("open");
+    let card = card("1. What do cats eat?");
+    let heard = Answer::Heard("fish".into());
+    work.set_answer(&card, heard.clone()).expect("save");
+    let again = ChildWork::open(&job.intake.layout).expect("open");
+    assert_eq!(again.answer(&card), Some(&heard));
+    assert!(heard.words().contains("not confirmed"));
+    work.set_answer(&card, Answer::Said("fish".into()))
+        .expect("save");
+    let other = Answer::Heard("dish".into());
+    work.set_answer(&card, other.clone()).expect("save");
+    let entry = work.entry(&card).expect("entry");
+    assert_eq!(entry.answer, Some(Answer::Said("fish".into())));
+    assert_eq!(entry.earlier, [other]);
+}
+
+#[test]
 fn an_answer_file_that_cannot_be_read_is_left_alone() {
     let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
     let layout = &job.intake.layout;
@@ -697,6 +1174,21 @@ fn a_question_with_no_known_answer_is_never_called_right() {
         grade_response(open, "the one with the apples"),
         AnswerGrade::NeedsReview
     );
+}
+
+#[test]
+fn the_terminal_quiz_talks_to_a_child_in_plain_words() {
+    let level = EducationLevel::Grade(1);
+    let quiz = Job::new(level.clone(), "Tell a story about a dog.").quiz();
+    let mut answers = std::io::Cursor::new("the one with the apples\n".repeat(20));
+    let mut out = Vec::new();
+    homeworky::quiz::run_interactive_quiz(&quiz, &level, None, &mut answers, &mut out)
+        .expect("quiz");
+    let out = String::from_utf8(out).expect("text");
+    assert!(out.contains("Thank you for your answer."), "{out}");
+    for word in ["interpret", "reliably", "needs_review"] {
+        assert!(!out.contains(word), "{word} in {out}");
+    }
 }
 
 #[test]

@@ -4,14 +4,16 @@
 //! with fixed rules and no model. [`understand`] matches spoken words to the choices.
 //! [`ChildWork`] keeps what the child answered, apart from any draft.
 //!
-//! Two rules hold everywhere. A question the rules do not understand goes to the grown-up with
-//! the reason, and is never guessed. A right answer is only ever claimed for a number that this
+//! Two rules hold everywhere. A question is given to the child only when a rule accounts for
+//! every word, number and sign in it. All others go to the grown-up with the reason. A right answer is only ever claimed for a number that this
 //! code worked out itself.
 
+mod forms;
 mod hear;
 mod read;
 mod record;
 
+pub use forms::aloud;
 pub use hear::{number_word, understand};
 pub use read::read_worksheet;
 pub use record::{ChildWork, Entry, RecordError, assignment_text};
@@ -144,6 +146,8 @@ pub enum Answer {
     Chosen(Vec<String>),
     /// Spoken words that are not one of a fixed set of choices.
     Said(String),
+    /// Words the speech tool heard and the child did not confirm.
+    Heard(String),
     /// Told to the grown-up instead of the microphone.
     Told,
     /// Left for later.
@@ -158,6 +162,7 @@ impl Answer {
             Self::Number(n) => n.to_string(),
             Self::Chosen(items) => and_list(items),
             Self::Said(text) => text.clone(),
+            Self::Heard(text) => format!("{text} (not confirmed)"),
             Self::Told => "told a grown-up".into(),
             Self::Skipped => "skipped".into(),
         }
@@ -171,7 +176,7 @@ impl Card {
         match answer {
             Answer::Number(n) => format!("Thank you. You chose {n}."),
             Answer::Chosen(items) => format!("Thank you. You chose {}.", and_list(items)),
-            Answer::Said(_) | Answer::Told => "Thank you for telling me.".into(),
+            Answer::Said(_) | Answer::Heard(_) | Answer::Told => "Thank you for telling me.".into(),
             Answer::Skipped => "That is fine. You can come back to it.".into(),
         }
     }

@@ -1,8 +1,10 @@
 //! Matching spoken words to a question's choices.
 //!
-//! Anything that fits no choice, or more than one way, is not an answer: the child is asked
-//! again and sees the choices.
+//! Every word a child says must belong to the answer. Anything that fits no choice, fits more
+//! than one, or has words left over is not an answer: the child is asked again and sees the
+//! choices.
 
+use super::forms::{is_plural, singular};
 use super::{Answer, Card, HIGHEST_NUMBER, Task};
 
 const SMALL: [&str; 20] = [
@@ -95,9 +97,34 @@ fn numbers(words: &[String]) -> Vec<u32> {
     out
 }
 
-fn said_number(words: &[String], highest: u32) -> Option<u32> {
+/// Words around an answer that change nothing.
+fn is_filler(word: &str) -> bool {
+    matches!(
+        word,
+        "um" | "umm"
+            | "uh"
+            | "er"
+            | "hmm"
+            | "hm"
+            | "well"
+            | "so"
+            | "i"
+            | "think"
+            | "its"
+            | "it"
+            | "is"
+            | "they"
+            | "are"
+            | "please"
+            | "my"
+            | "answer"
+    )
+}
+
+/// `card` names the things that may be counted: "seven apples" is seven.
+fn said_number(said: &[String], card: &Card, highest: u32) -> Option<u32> {
     // Speech tools write these for a number said alone.
-    let alone = match words {
+    let alone = match said {
         [one] => match one.as_str() {
             "to" | "too" => Some(2),
             "for" => Some(4),
@@ -108,10 +135,31 @@ fn said_number(words: &[String], highest: u32) -> Option<u32> {
         },
         _ => None,
     };
-    if words.iter().any(|w| is_no(w)) {
+    let things: Vec<String> = words(&card.show)
+        .iter()
+        .filter(|w| w.len() > 2 && is_plural(w))
+        .map(|w| singular(w))
+        .collect();
+    let understood = |(i, word): (usize, &String)| {
+        let before = i.checked_sub(1).and_then(|i| said.get(i));
+        number_value(word).is_some()
+            || is_filler(word)
+            || matches!(
+                word.as_str(),
+                "there" | "theres" | "see" | "have" | "counted" | "number"
+            )
+            // "The answer is", but not "the one".
+            || word == "the"
+                && said
+                    .get(i + 1)
+                    .is_some_and(|w| w == "answer" || w == "number")
+            || before.is_some_and(|w| number_value(w).is_some())
+                && things.contains(&singular(word))
+    };
+    if alone.is_none() && !said.iter().enumerate().all(understood) {
         return None;
     }
-    let found = numbers(words);
+    let found = numbers(said);
     let n = match found[..] {
         [] => alone?,
         [n] => n,
@@ -124,11 +172,37 @@ fn said_number(words: &[String], highest: u32) -> Option<u32> {
     (n <= highest).then_some(n)
 }
 
-fn is_no(word: &str) -> bool {
-    matches!(
-        word,
-        "no" | "not" | "nope" | "nah" | "isnt" | "dont" | "doesnt" | "arent" | "never"
-    )
+/// Whether `said` is a yes or a no and nothing else. "I don't know" is neither.
+fn said_yes(said: &[String]) -> Option<bool> {
+    const YES: [&str; 8] = ["yes", "yeah", "yep", "yup", "yah", "ok", "okay", "sure"];
+    const NO: [&str; 3] = ["no", "nope", "nah"];
+    /// Words that only go with a no.
+    const NEGATIVE: [&str; 7] = ["not", "isnt", "dont", "doesnt", "arent", "cant", "cannot"];
+    const WHOLE_NO: [&str; 9] = [
+        "i dont think so",
+        "it isnt",
+        "its not",
+        "it is not",
+        "it doesnt",
+        "it cant",
+        "they dont",
+        "they arent",
+        "they cant",
+    ];
+    if WHOLE_NO.contains(&said.join(" ").as_str()) {
+        return Some(false);
+    }
+    let any = |list: &[&str]| said.iter().any(|w| list.contains(&w.as_str()));
+    let (yes, no, negative) = (any(&YES), any(&NO), any(&NEGATIVE));
+    let all = said.iter().all(|w| {
+        let w = w.as_str();
+        is_filler(w)
+            || YES.contains(&w)
+            || NO.contains(&w)
+            || NEGATIVE.contains(&w)
+            || matches!(w, "does" | "do" | "can" | "he" | "she")
+    });
+    (all && yes != no && !(yes && negative)).then_some(yes)
 }
 
 /// Whether `word` is `wanted`, allowing a plural.
@@ -142,6 +216,13 @@ fn same_word(word: &str, wanted: &str) -> bool {
 /// The ways a choice can be said, as words.
 fn ways_to_say(option: &str) -> Vec<Vec<String>> {
     let mut ways = vec![words(option)];
+    // "Bird" is an answer for "a bird".
+    if let [first, rest @ ..] = &ways[0].clone()[..]
+        && !rest.is_empty()
+        && matches!(first.as_str(), "a" | "an" | "the")
+    {
+        ways.push(rest.to_vec());
+    }
     // "Non-Living" is also said as "nonliving" and "not living".
     if let [first, rest @ ..] = &ways[0].clone()[..]
         && !rest.is_empty()
@@ -203,8 +284,17 @@ fn said_choices(said: &[String], options: &[String], many: bool) -> Option<Vec<S
             }
         }
     }
-    // "Not the rock" chooses nothing.
-    if left.iter().flatten().any(|w| is_no(w)) {
+    // "Not the rock" and "anything but the cup" choose nothing.
+    let numbers = options.iter().all(|o| number_value(o).is_some());
+    let extra = |w: &str| {
+        is_filler(w)
+            || matches!(
+                w,
+                "and" | "a" | "an" | "pick" | "choose" | "goes" | "in" | "letter"
+            )
+            || !numbers && matches!(w, "the" | "one" | "ones")
+    };
+    if !left.iter().flatten().all(|w| extra(w)) {
         return None;
     }
     let chosen: Vec<String> = options
@@ -233,16 +323,9 @@ pub fn understand(card: &Card, said: &str) -> Option<Answer> {
         return None;
     }
     match &card.task {
-        Task::Number { highest } => said_number(&heard, *highest).map(Answer::Number),
+        Task::Number { highest } => said_number(&heard, card, *highest).map(Answer::Number),
         Task::Choose { options, .. } if is_yes_no(options) => {
-            let yes = heard.iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "yes" | "yeah" | "yep" | "yup" | "yah" | "ok" | "okay" | "sure"
-                )
-            });
-            let no = heard.iter().any(|w| is_no(w));
-            (yes != no).then(|| Answer::Chosen(vec![options[usize::from(no)].clone()]))
+            said_yes(&heard).map(|yes| Answer::Chosen(vec![options[usize::from(!yes)].clone()]))
         }
         Task::Choose { options, many } => said_choices(&heard, options, *many).map(Answer::Chosen),
         Task::Say => Some(Answer::Said(said.trim().to_owned())),

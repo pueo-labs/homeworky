@@ -16,6 +16,8 @@ export struct ChildRow {
     // Why this question is for the grown-up, or empty.
     why: string,
     note: string,
+    // An answer to a question that is no longer on the worksheet.
+    old: bool,
 }
 
 export global ChildPage {
@@ -108,17 +110,38 @@ component Ring inherits Rectangle {
     }
 }
 
+// Drawn signs for children who cannot read the words yet.
+component Sign inherits Path {
+    in property <string> name;
+    width: 27px;
+    height: 27px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke-width: 2.4px;
+    commands: name == "speaker" ? "M 3 9 L 7 9 L 12 5 L 12 19 L 7 15 L 3 15 Z M 15.5 9 C 17 10.5 17 13.5 15.5 15 M 18.5 6 C 21.5 9 21.5 15 18.5 18"
+            : name == "microphone" ? "M 12 2.5 C 10 2.5 9 4 9 5.5 L 9 11 C 9 12.5 10 14 12 14 C 14 14 15 12.5 15 11 L 15 5.5 C 15 4 14 2.5 12 2.5 Z M 5.5 11 C 5.5 15 8.5 17.5 12 17.5 C 15.5 17.5 18.5 15 18.5 11 M 12 17.5 L 12 21.5 M 8 21.5 L 16 21.5"
+            : name == "back" ? "M 21 12 L 3.5 12 M 11 4.5 L 3.5 12 L 11 19.5"
+            : name == "next" ? "M 3 12 L 20.5 12 M 13 4.5 L 20.5 12 L 13 19.5"
+            : name == "skip" ? "M 4 5 L 11 12 L 4 19 M 13 5 L 20 12 L 13 19"
+            : name == "book" ? "M 12 6 C 9 4 6 4 3 5 L 3 18 C 6 17 9 17 12 19 C 15 17 18 17 21 18 L 21 5 C 18 4 15 4 12 6 Z M 12 6 L 12 19"
+            : name == "stop" ? "M 5 5 L 19 5 L 19 19 L 5 19 Z" : "";
+}
+
 // Every target a child taps is at least 64 px high and wide.
 component BigButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> chosen: false;
     in property <bool> enabled: true;
-    in property <length> text-size: 22px;
+    in property <length> text-size: sign == "" ? 22px : 16px;
+    // The name of a drawn sign above the words, or empty.
+    in property <string> sign;
+    property <color> ink: !enabled ? StudioTheme.fg-muted
+                        : primary || chosen ? StudioTheme.accent-fg : StudioTheme.fg-primary;
     callback clicked();
 
     min-height: 68px;
-    min-width: max(68px, words.preferred-width + 36px);
+    min-width: max(sign == "" ? 68px : 76px, words.preferred-width + (sign == "" ? 36px : 22px));
     border-radius: 15px;
     background: !enabled ? StudioTheme.bg-subtle
               : primary || chosen ? StudioTheme.accent-fill
@@ -162,13 +185,19 @@ component BigButton inherits Rectangle {
         LineTo { x: 6.5; y: 11; }
         LineTo { x: 15; y: 2; }
     }
+    if root.sign != "" : Sign {
+        x: (root.width - self.width) / 2;
+        y: root.height / 2 - 27px;
+        name: root.sign;
+        stroke: root.ink;
+    }
     words := Text {
         x: 10px;
+        y: root.sign == "" ? 0px : root.height / 2 + 3px;
         width: root.width - 20px;
-        height: 100%;
+        height: root.sign == "" ? root.height : 24px;
         text: root.label;
-        color: !root.enabled ? StudioTheme.fg-muted
-             : root.primary || root.chosen ? StudioTheme.accent-fg : StudioTheme.fg-primary;
+        color: root.ink;
         font-size: root.text-size;
         font-weight: 700;
         horizontal-alignment: center;
@@ -181,7 +210,7 @@ component BigButton inherits Rectangle {
 component TalkBig inherits Rectangle {
     in property <int> phase;
     property <bool> on: phase == 1;
-    min-width: 132px;
+    min-width: 104px;
     min-height: 68px;
     border-radius: 15px;
     background: on ? StudioTheme.status-warn
@@ -217,27 +246,22 @@ component TalkBig inherits Rectangle {
             }
         }
     }
-    HorizontalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        spacing: 10px;
-        alignment: center;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: root.on ? StudioTheme.bg-surface : StudioTheme.accent;
-            }
-        }
-        Text {
-            text: root.on ? "Stop" : root.phase == 2 ? "Wait" : "Talk";
-            color: root.on ? StudioTheme.bg-surface : StudioTheme.fg-primary;
-            font-size: 22px;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
+    if root.phase != 2 : Sign {
+        x: (root.width - self.width) / 2;
+        y: root.height / 2 - 27px;
+        name: root.on ? "stop" : "microphone";
+        stroke: root.on ? StudioTheme.bg-surface : StudioTheme.accent;
+    }
+    Text {
+        y: root.phase == 2 ? 0px : root.height / 2 + 3px;
+        width: 100%;
+        height: root.phase == 2 ? root.height : 24px;
+        text: root.on ? "Stop" : root.phase == 2 ? "Wait" : "Talk";
+        color: root.on ? StudioTheme.bg-surface : StudioTheme.fg-primary;
+        font-size: 16px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }
 
@@ -408,11 +432,13 @@ component ChildQuestion inherits Rectangle {
                 spacing: 12px;
                 if ChildPage.can-hear : BigButton {
                     label: "Hear It Again";
+                    sign: "speaker";
                     horizontal-stretch: 0;
                     clicked => { ChildPage.hear(); }
                 }
                 if ChildPage.can-hear && ChildPage.has-story && ChildPage.kind != 4 : BigButton {
                     label: "Story";
+                    sign: "book";
                     horizontal-stretch: 0;
                     clicked => { ChildPage.hear-story(); }
                 }
@@ -420,8 +446,10 @@ component ChildQuestion inherits Rectangle {
                     horizontal-stretch: 1;
                     accessible-role: text;
                     accessible-label: "Page " + (ChildPage.page + 1) + " of " + ChildPage.pages;
+                    // Dots need room between them. Without it the page is a number.
                     property <length> step: min(18px, self.width / max(1, ChildPage.pages));
-                    dots := Rectangle {
+                    property <bool> room: self.step >= 14px;
+                    if self.room : Rectangle {
                         width: parent.step * ChildPage.pages;
                         height: 12px;
                         for i in ChildPage.pages : Rectangle {
@@ -432,6 +460,15 @@ component ChildQuestion inherits Rectangle {
                             border-radius: self.width / 2;
                             background: i == ChildPage.page ? StudioTheme.accent : StudioTheme.border-strong;
                         }
+                    }
+                    if !self.room : Text {
+                        width: 100%;
+                        text: (ChildPage.page + 1) + " of " + ChildPage.pages;
+                        color: StudioTheme.fg-secondary;
+                        font-size: 16px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        overflow: elide;
                     }
                 }
                 VerticalLayout { alignment: center; HoldToLeave {} }
@@ -642,6 +679,7 @@ component ChildQuestion inherits Rectangle {
                 spacing: 12px;
                 BigButton {
                     label: "Back";
+                    sign: "back";
                     enabled: ChildPage.page > 0;
                     horizontal-stretch: 0;
                     clicked => { ChildPage.back(); }
@@ -654,11 +692,13 @@ component ChildQuestion inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 if ChildPage.kind != 4 : BigButton {
                     label: "Skip";
+                    sign: "skip";
                     horizontal-stretch: 0;
                     clicked => { ChildPage.skip(); }
                 }
                 if ChildPage.kind != 4 : BigButton {
                     label: "Next";
+                    sign: "next";
                     primary: ChildPage.answered;
                     enabled: ChildPage.answered;
                     horizontal-stretch: 0;
@@ -757,7 +797,7 @@ component GrownUpRow inherits Rectangle {
             accessible-role: text;
             accessible-label: self.text;
         }
-        if !root.editing : HorizontalLayout {
+        if !root.editing && !item.old : HorizontalLayout {
             alignment: start;
             PlainButton {
                 label: item.note != "" ? "Change Your Note" : "Write An Answer";

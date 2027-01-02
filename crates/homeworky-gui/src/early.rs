@@ -5,14 +5,14 @@
 //! page. Every step works by tapping alone; a voice and a speech tool only add to it.
 
 use std::collections::HashSet;
-use std::fmt::Debug;
+use std::fmt::{Debug, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use homeworky::early::{
-    Answer, Card, ChildWork, Picture, Task, Worksheet, assignment_text, is_early, number_word,
-    read_worksheet, understand,
+    Answer, Card, ChildWork, Entry, Picture, Task, Worksheet, aloud, assignment_text, is_early,
+    number_word, read_worksheet, understand,
 };
 use homeworky::paths::JobLayout;
 use homeworky::read_aloud::{LocalTtsBackend, SpeechSegment, detect_local_tts, speak_local_until};
@@ -99,7 +99,7 @@ pub struct ChildDesk {
     pending: Option<Answer>,
     /// Whether `pending` came from the speech tool and not from a tap.
     by_voice: bool,
-    /// Spoken words waiting for "Yes".
+    /// Spoken words that are not an answer yet: waiting for "Yes", unsure or not understood.
     heard: Option<String>,
     /// Questions for which counting together was offered already.
     offered: HashSet<String>,
@@ -139,7 +139,7 @@ impl ChildDesk {
             Arc::clone(&self.stop),
             Arc::clone(&self.mouth),
         );
-        let text = text.to_owned();
+        let text = aloud(text);
         std::thread::spawn(move || {
             let _turn = mouth.lock().unwrap_or_else(PoisonError::into_inner);
             if !stop.load(Ordering::Acquire) {
@@ -170,8 +170,11 @@ impl ChildDesk {
         ))
     }
 
-    /// Saves what is chosen on this page.
+    /// Saves what is chosen on this page, or the words that were not confirmed yet.
     fn keep(&mut self) -> Result<(), String> {
+        if self.pending.is_none() {
+            self.pending = self.heard.take().map(Answer::Heard);
+        }
         let (Some(card), Some(answer)) = (self.cards.get(self.page), self.pending.clone()) else {
             return Ok(());
         };
@@ -181,6 +184,13 @@ impl ChildDesk {
         work.set_answer(card, answer).map_err(|e| e.to_string())?;
         self.pending = None;
         Ok(())
+    }
+
+    /// Keeps words that are no answer yet, unless something is chosen already.
+    fn remember(&mut self, text: &str) {
+        if self.pending.is_none() && !text.is_empty() {
+            self.heard = Some(text.to_owned());
+        }
     }
 
     /// Saves a choice that was not handed in and falls silent before the app exits.
@@ -284,27 +294,56 @@ fn tell_what_is_missing(guard: &GuiState, win: &MainWindow) {
     }
 }
 
-/// What the grown-up reads about one question.
-fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
-    let entry = desk.work.as_ref().and_then(|w| w.entry(card));
-    let mut child = match entry.and_then(|e| e.answer.as_ref()) {
+/// What the child did with one question, in words.
+fn in_words(entry: Option<&Entry>) -> String {
+    match entry.and_then(|e| e.answer.as_ref()) {
         None => "Not answered yet".to_owned(),
         Some(Answer::Skipped) => "Skipped".to_owned(),
         Some(Answer::Told) => "Your child told you the answer".to_owned(),
         Some(Answer::Said(text)) => format!("Your child said: {text}"),
+        Some(Answer::Heard(text)) => {
+            format!("The app heard: {text}. Your child did not confirm it")
+        }
         Some(answer) => format!("Your child chose {}", answer.words()),
-    };
+    }
+}
+
+fn before_that(entry: Option<&Entry>) -> String {
+    let earlier: Vec<String> =
+        entry.map_or_default(|e| e.earlier.iter().map(Answer::words).collect());
+    if earlier.is_empty() {
+        String::new()
+    } else {
+        format!(". Before that: {}", earlier.join(", then "))
+    }
+}
+
+/// An answer to a question that is no longer on the worksheet.
+fn old_row(entry: &Entry) -> ChildRow {
+    ChildRow {
+        question: format!(
+            "From before the worksheet changed: {}. {}",
+            entry.id, entry.question
+        )
+        .into(),
+        child: format!("{}{}", in_words(Some(entry)), before_that(Some(entry))).into(),
+        why: SharedString::default(),
+        note: entry.grown_up.as_deref().unwrap_or_default().into(),
+        old: true,
+    }
+}
+
+/// What the grown-up reads about one question.
+fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
+    let entry = desk.work.as_ref().and_then(|w| w.entry(card));
+    let mut child = in_words(entry);
     if let (Some(Answer::Number(n)), Some(known)) =
         (entry.and_then(|e| e.answer.as_ref()), card.answer)
         && *n != known
     {
         child = format!("{child}. The app counted {known}");
     }
-    let earlier: Vec<String> =
-        entry.map_or_default(|e| e.earlier.iter().map(Answer::words).collect());
-    if !earlier.is_empty() {
-        child = format!("{child}. Before that: {}", earlier.join(", then "));
-    }
+    child.push_str(&before_that(entry));
     ChildRow {
         question: format!("{}. {}", card.id, card.source).into(),
         child: child.into(),
@@ -316,6 +355,7 @@ fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
             .and_then(|e| e.grown_up.as_deref())
             .unwrap_or_default()
             .into(),
+        old: false,
     }
 }
 
@@ -323,12 +363,13 @@ fn show_grown_up(guard: &GuiState, win: &MainWindow) {
     let desk = &guard.child;
     let ui = win.global::<ChildPage>();
     let answer = |c: &&Card| desk.work.as_ref().and_then(|w| w.answer(c)).cloned();
-    let skipped = desk
-        .cards
+    let given: Vec<Answer> = desk.cards.iter().filter_map(|c| answer(&c)).collect();
+    let skipped = given.iter().filter(|a| **a == Answer::Skipped).count();
+    let unsure = given
         .iter()
-        .filter(|c| answer(c) == Some(Answer::Skipped))
+        .filter(|a| matches!(a, Answer::Heard(_)))
         .count();
-    let answered = desk.cards.iter().filter_map(|c| answer(&c)).count() - skipped;
+    let answered = given.len() - skipped - unsure;
     let for_you = desk.sheet.cards.len() - desk.cards.len();
     let mut summary = if desk.cards.is_empty() {
         "There is no question here that a child can tap.".to_owned()
@@ -338,6 +379,20 @@ fn show_grown_up(guard: &GuiState, win: &MainWindow) {
             desk.cards.len()
         )
     };
+    if unsure > 0 {
+        let _ = write!(summary, " Not confirmed: {unsure}.");
+    }
+    let old: Vec<ChildRow> = desk
+        .work
+        .as_ref()
+        .map_or_default(|w| w.left_over(&desk.sheet).into_iter().map(old_row).collect());
+    if !old.is_empty() {
+        let _ = write!(
+            summary,
+            "\nAnswers from before the worksheet changed: {}. They are at the end of the list.",
+            old.len()
+        );
+    }
     for note in &desk.sheet.notes {
         summary.push('\n');
         summary.push_str(note);
@@ -345,9 +400,10 @@ fn show_grown_up(guard: &GuiState, win: &MainWindow) {
     ui.set_title(SharedString::from(&desk.title));
     ui.set_summary(summary.into());
     ui.set_can_start(!desk.cards.is_empty());
-    ui.set_started(answered + skipped > 0);
+    ui.set_started(!given.is_empty());
     ui.set_all_done(answered + skipped == desk.cards.len());
-    let rows: Vec<ChildRow> = desk.sheet.cards.iter().map(|c| row_for(desk, c)).collect();
+    let mut rows: Vec<ChildRow> = desk.sheet.cards.iter().map(|c| row_for(desk, c)).collect();
+    rows.extend(old);
     ui.set_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_mode(mode::GROWN_UP);
 }
@@ -449,13 +505,29 @@ fn show_page(guard: &mut GuiState, win: &MainWindow, before: &str) {
         Task::Say | Task::GrownUp { .. } => ui.set_kind(kind::SAY),
     }
     let saved = desk.work.as_ref().and_then(|w| w.answer(&card)).cloned();
-    show_answer(guard, win, saved.filter(|a| *a != Answer::Skipped));
+    match saved {
+        Some(Answer::Heard(text)) if card.task == Task::Say => {
+            show_answer(guard, win, None);
+            ask_heard(guard, win, &text);
+        }
+        Some(Answer::Heard(_) | Answer::Skipped) | None => show_answer(guard, win, None),
+        answer => show_answer(guard, win, answer),
+    }
     // A new story is read before its first question. The Story button reads it again.
     let desk = &mut guard.child;
     let told = desk.page > 0
         && desk.cards.get(desk.page - 1).and_then(|c| c.story.as_ref()) == card.story.as_ref();
     let story = card.story.as_deref().filter(|_| !told).unwrap_or_default();
     desk.say(&join(&join(before, story), &card.say));
+}
+
+/// Shows spoken words with the question whether they are right.
+fn ask_heard(guard: &mut GuiState, win: &MainWindow, text: &str) {
+    let ui = win.global::<ChildPage>();
+    guard.child.heard = Some(text.to_owned());
+    ui.set_heard(text.into());
+    ui.set_ask_heard(true);
+    ui.set_message("Is this what you said?".into());
 }
 
 fn join(a: &str, b: &str) -> String {
@@ -514,6 +586,9 @@ fn show_answer(guard: &mut GuiState, win: &MainWindow, answer: Option<Answer>) {
         ui.set_choices(ModelRc::new(VecModel::from(choices)));
     }
     ui.set_answered(answer.is_some());
+    if answer.is_some() {
+        desk.heard = None;
+    }
     desk.pending = answer;
     desk.by_voice = false;
 }
@@ -621,10 +696,14 @@ fn skip(guard: &mut GuiState, win: &MainWindow) {
     let Some(card) = guard.child.card().cloned() else {
         return;
     };
-    guard.child.pending = Some(Answer::Skipped);
+    // Skip means "go on". What is chosen or said already is kept.
+    let desk = &mut guard.child;
+    let heard = desk.heard.take().map(Answer::Heard);
+    let answer = desk.pending.take().or(heard).unwrap_or(Answer::Skipped);
+    desk.pending = Some(answer.clone());
     if saved(guard, win) {
         guard.child.page += 1;
-        show_page(guard, win, &card.thanks(&Answer::Skipped));
+        show_page(guard, win, &card.thanks(&answer));
     }
 }
 
@@ -662,10 +741,8 @@ fn heard(guard: &mut GuiState, win: &MainWindow, text: &str, unsure: bool) {
     };
     let (shown, spoken) = if card.task == Task::Say {
         let text = text.trim();
-        guard.child.heard = Some(text.to_owned());
         show_answer(guard, win, None);
-        ui.set_heard(text.into());
-        ui.set_ask_heard(true);
+        ask_heard(guard, win, text);
         let shown = "Is this what you said?";
         (shown.to_owned(), format!("{text}. {shown}"))
     } else {
@@ -686,10 +763,12 @@ fn heard(guard: &mut GuiState, win: &MainWindow, text: &str, unsure: bool) {
                 )
             }
             Some(answer) => {
+                guard.child.remember(&answer.words());
                 let line = format!("Did you say {}? Tap it, or talk again.", answer.words());
                 (line.clone(), line)
             }
             None => {
+                guard.child.remember(text.trim());
                 let line = "I am not sure what I heard. Tap your answer, or talk again.";
                 (line.to_owned(), choices_again(line.to_owned()))
             }
@@ -846,10 +925,11 @@ fn start(guard: &mut GuiState, win: &MainWindow) {
     if desk.cards.is_empty() {
         return;
     }
-    let open = desk
-        .cards
-        .iter()
-        .position(|c| desk.work.as_ref().is_none_or(|w| w.answer(c).is_none()));
+    let open = desk.cards.iter().position(|c| {
+        desk.work
+            .as_ref()
+            .is_none_or(|w| matches!(w.answer(c), None | Some(Answer::Heard(_))))
+    });
     desk.page = open.unwrap_or(0);
     show_page(guard, win, "");
 }

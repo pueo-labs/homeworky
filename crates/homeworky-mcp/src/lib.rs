@@ -390,7 +390,7 @@ pub struct QuizParams {
 pub struct QuizOutput {
     /// Job identifier.
     pub job_id: String,
-    /// Total question count (`>= 20`).
+    /// Total question count (20 or more, fewer for Kindergarten to grade 5).
     pub question_count: usize,
     /// Tone dial used.
     pub tone: String,
@@ -1036,10 +1036,10 @@ impl HomeworkyMcpServer {
         Ok(Json(out))
     }
 
-    /// Opt-in `Quiz me` study sheet generator (>= 20 questions with click-to-show answers).
+    /// Opt-in `Quiz me` study sheet generator (20 or more questions, fewer for Kindergarten to grade 5, with click-to-show answers).
     #[tool(
         name = "quiz",
-        description = "Opt-in Quiz me study sheet (>= 20 mixed questions with click-to-show answers) grounded in a job's sources, draft, and Quick lessons."
+        description = "Opt-in Quiz me study sheet (20 or more mixed questions, fewer for Kindergarten to grade 5, with click-to-show answers) grounded in a job's sources, draft, and Quick lessons."
     )]
     pub async fn quiz(
         &self,
