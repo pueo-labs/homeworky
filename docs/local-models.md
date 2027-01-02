@@ -48,7 +48,7 @@ Tip for 24 GB GPUs with long-context models (like `ministral-3:8b`, `devstral-sm
 **Context window and thinking controls (`--num-ctx`, `--think`, `--mode agent`):**
 - Ollama defaults to `context_length = 4096` on CPU or low-VRAM hosts (`vram-based default context`). `homeworky` probes Ollama `/api/ps` and `llama.cpp` `/props` automatically and warns if an estimated prompt + output budget exceeds the served context window.
 - Pass `--num-ctx 8192` (or `16384` for longer source-backed papers) and `--think off` on thinking-by-default models (`qwen3.5`, `gemma4`) so `homeworky` invokes Ollama's native `POST /api/chat` with `options.num_ctx` and `think: false` rather than burning completion tokens on hidden reasoning traces.
-- Pass `--mode agent` to run the native zero-dependency Rust Pi-style A+ Student agent harness (`--max-turns <n>`, `homeworky workflow <job-id> --session`), or leave the default `--mode auto` so short direct tasks (`<= 180` words) finish in 2-3 calls instead of 13.
+- Pass `--mode agent` to run the native zero-dependency Rust Pi-style A+ Student agent harness (`--max-turns <n>`, `homeworky workflow <job-id> --session`), or leave the default `--mode auto`, which writes moderate work (up to 1,000 words or 3 pages, no supplied readings) as one direct draft in 2 to 4 calls instead of about 12. `--mode classic` runs every stage.
 
 ---
 
