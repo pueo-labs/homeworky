@@ -557,7 +557,7 @@ fn sums_beside_each_other_are_read_downwards() {
         "  45    63\n+ 12\n----\n",
         "  45    63\n x 2   + 1\n",
         "  4    6    8\n+ 1  + 2\n---  ---\n",
-        "  4    6\n+ 1  + 2  + 3\n---  ---\n",
+        "  4    6\n +1   +2   +3\n",
     ] {
         assert_eq!(offered(odd).len(), 0, "{odd}");
     }
@@ -669,6 +669,7 @@ fn optional_help_and_talk_at_home_block_nothing() {
     for last in [
         "Explain to someone at home why you added one to your answers.",
         "Color the answers on the back of this page.",
+        "Color the biggest.",
         "Use the opposite sign if you need help.",
     ] {
         let text = format!("1. 4 + ____ = 9\n\n{last}\n");
