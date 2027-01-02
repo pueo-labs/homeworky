@@ -311,6 +311,7 @@ fn callbacks_drive_three_role_staging_profile_studio_and_route_opt_in() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn fill_mode_docx_export_fills_original_worksheet_template() {
     init_headless_platform();
     let root = temp_root("fill-docx");
