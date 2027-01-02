@@ -45,8 +45,8 @@ There are no scores, timers or marks. When the app worked out a number itself an
 Fixed rules know whole sentences, and only these kinds of questions in English worksheets:
 
 - count a row of the same thing and write how many
-- one sum with one number missing, up to 99, also several in a row, in two columns or written downwards
-- short number stories
+- one sum with one number missing, up to 99, also several in a row, in columns or written downwards, one or more beside each other
+- short number stories, and two sentences about somebody as the story for the questions under them
 - choose one or several words, or the word for a gap
 - sort items into named groups
 - yes or no, true or false, this or that, multiple choice
