@@ -61,6 +61,15 @@ fn check_formulas_command_reports_both_lists() {
     let (code, out) = check("$2(3) = 6$", true);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("\"checked\""), "{out}");
+    let chain = "$E = mc^2 = 2(3)^2 = 18$";
+    let (code, out) = check(chain, false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("partly checked (has a variable): E = mc² = 2(3)² = 18"),
+        "{out}"
+    );
+    let (_, out) = check(chain, true);
+    assert!(out.contains("\"partly_checked\": ["), "{out}");
     let (code, out) = check("It costs $5 and $10.", false);
     assert_eq!(code, 0);
     assert!(out.contains("No equations"), "{out}");

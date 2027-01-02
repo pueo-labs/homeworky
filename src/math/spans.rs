@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 
-use super::{MAX_FORMULA_BYTES, MathNode, parse_math};
+use super::text::flat_script;
+use super::{MAX_FORMULA_BYTES, MathNode, parse_with_tex};
 
 /// Markdown longer than this is not searched for formulas.
 const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
@@ -21,6 +22,10 @@ pub struct MathSpan {
     pub display: bool,
     /// Parsed formula, or `None` when it uses something outside the supported subset.
     pub math: Option<MathNode>,
+    /// Source between the delimiters, written so that other tools read it the same way.
+    tex: String,
+    /// Script that belongs to the word before it, as in `H$_2$O`.
+    attached: bool,
 }
 
 impl MathSpan {
@@ -34,19 +39,36 @@ impl MathSpan {
         }
     }
 
-    /// Source with plain dollar delimiters, as other Markdown tools expect.
+    /// Source with plain dollar delimiters and braces around every exponent, as other Markdown
+    /// tools expect. They read `x^10` as x to the first power, then 0.
     #[must_use]
     pub fn to_dollar_tex(&self) -> String {
         if self.math.is_none() {
             return self.raw.clone();
         }
-        let body = [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")]
-            .into_iter()
-            .find_map(|(open, close)| self.raw.strip_prefix(open)?.strip_suffix(close))
-            .unwrap_or(&self.raw)
-            .trim();
+        if let Some(runs) = self.script_runs() {
+            // Pandoc writes subscripts as `~2~` and superscripts as `^2^`.
+            return runs
+                .iter()
+                .map(|(place, text)| match place {
+                    ScriptPlace::Line => text.clone(),
+                    ScriptPlace::Below => format!("~{text}~"),
+                    ScriptPlace::Above => format!("^{text}^"),
+                })
+                .collect();
+        }
         let mark = if self.display { "$$" } else { "$" };
-        format!("{mark}{body}{mark}")
+        format!("{mark}{}{mark}", self.tex)
+    }
+
+    /// Text pieces when this is only a script on the word before it, as in `H$_2$O`. An equation
+    /// of its own would have an empty base there.
+    #[must_use]
+    pub fn script_runs(&self) -> Option<Vec<(ScriptPlace, String)>> {
+        self.math
+            .as_ref()
+            .filter(|_| self.attached)
+            .and_then(script_parts)
     }
 
     /// Words for read-aloud, or the unchanged source when unsupported.
@@ -56,6 +78,43 @@ impl MathSpan {
             .as_ref()
             .map_or_else(|| self.raw.clone(), MathNode::to_speech)
     }
+}
+
+/// Where a piece of [`MathSpan::script_runs`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptPlace {
+    /// On the line, such as a degree sign.
+    Line,
+    /// Subscript.
+    Below,
+    /// Superscript.
+    Above,
+}
+
+/// Scripts of a formula that has no base and no inner structure, or a single symbol.
+fn script_parts(math: &MathNode) -> Option<Vec<(ScriptPlace, String)>> {
+    let (base, sub, sup) = match math {
+        MathNode::Script { base, sub, sup } => (base, sub, sup),
+        // `\_` and `\$` are left alone, because they mean something in Markdown.
+        MathNode::Symbol { text, .. } if !text.is_ascii() || *text == "%" => {
+            return Some(vec![(ScriptPlace::Line, (*text).to_owned())]);
+        }
+        _ => return None,
+    };
+    if !base.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    if let Some(sub) = sub {
+        out.push((ScriptPlace::Below, flat_script(sub)?));
+    }
+    if let Some(sup) = sup {
+        out.push(match flat_script(sup)? {
+            degree if degree == "∘" => (ScriptPlace::Line, "°".to_owned()),
+            text => (ScriptPlace::Above, text),
+        });
+    }
+    Some(out)
 }
 
 /// Part of a line from [`MathDocument::pieces`].
@@ -97,6 +156,8 @@ impl MathDocument {
             md: markdown,
             pos: 0,
             line_end: 0,
+            text_before: false,
+            in_table: false,
             out: Self {
                 text: String::with_capacity(markdown.len()),
                 spans: Vec::new(),
@@ -168,10 +229,29 @@ pub fn markdown_math_to_unicode(markdown: &str) -> String {
 #[must_use]
 pub fn markdown_math_to_speech(markdown: &str) -> String {
     let doc = MathDocument::parse(markdown);
-    doc.render(&doc.text, |span| {
-        // Unsupported source stays as written, on one line so it is read as one piece.
-        span.to_speech().lines().collect::<Vec<_>>().join(" ")
-    })
+    let mut out = String::with_capacity(doc.text.len());
+    let mut after_script = false;
+    for piece in doc.pieces(&doc.text) {
+        match piece {
+            Piece::Text(text) => {
+                // `H$_2$O` is said as separate words.
+                if after_script && text.starts_with(char::is_alphanumeric) {
+                    out.push(' ');
+                }
+                out.push_str(text);
+                after_script = false;
+            }
+            Piece::Math(span) => {
+                if span.attached {
+                    out.push(' ');
+                }
+                // Unsupported source stays as written, on one line so it is read as one piece.
+                out.push_str(&span.to_speech().lines().collect::<Vec<_>>().join(" "));
+                after_script = span.attached;
+            }
+        }
+    }
+    out
 }
 
 struct Scanner<'a> {
@@ -179,6 +259,10 @@ struct Scanner<'a> {
     pos: usize,
     /// End of the line that holds `pos`, kept so a long line is only measured once.
     line_end: usize,
+    /// Whether the current line already has words, so a `$$` is not on its own line.
+    text_before: bool,
+    /// Whether the current line is a table row, where `\|` is an escaped `|`.
+    in_table: bool,
     out: MathDocument,
 }
 
@@ -197,17 +281,68 @@ impl<'a> Scanner<'a> {
 
     fn copy(&mut self, bytes: usize) {
         let end = self.pos + bytes;
-        self.out.text.push_str(&self.md[self.pos..end]);
+        let part = &self.md[self.pos..end];
+        self.out.text.push_str(part);
         self.pos = end;
+        let tail = part.rfind('\n').map_or(part, |i| {
+            self.text_before = false;
+            &part[i + 1..]
+        });
+        self.text_before |= tail
+            .contains(|c: char| !(c.is_whitespace() || c.is_ascii_digit() || ">*-+|.".contains(c)));
+    }
+
+    /// Notes whether the line that starts here belongs to a table.
+    fn enter_line(&mut self) {
+        let mut lines = self.rest().split('\n');
+        let line = lines.next().unwrap_or_default();
+        let row = line.trim_start_matches(['>', ' ', '\t']).trim_end();
+        let is_rule = |l: &str| {
+            l.contains('-')
+                && l.contains('|')
+                && l.chars()
+                    .all(|c| matches!(c, '|' | '-' | ':' | '>' | ' ' | '\t' | '\r'))
+        };
+        self.in_table = row.contains('|')
+            && (self.in_table
+                || (row.len() > 1 && row.starts_with('|') && row.ends_with('|'))
+                || lines.next().is_some_and(is_rule));
+    }
+
+    /// Parses `body` and returns the formula with TeX for other tools.
+    fn parse_body(&self, body: &str) -> (Option<MathNode>, String) {
+        let body = if self.in_table && body.contains("\\|") {
+            Cow::Owned(body.replace("\\|", "|"))
+        } else {
+            Cow::Borrowed(body)
+        };
+        let Ok((math, tex)) = parse_with_tex(&body) else {
+            return (None, String::new());
+        };
+        let tex = tex.split_whitespace().collect::<Vec<_>>().join(" ");
+        let tex = if self.in_table {
+            // A bare `|` would end the table cell.
+            tex.replace('|', "\\vert ").trim_end().to_owned()
+        } else {
+            tex
+        };
+        (Some(math), tex)
     }
 
     /// Records a formula and moves past it.
-    fn push_span(&mut self, bytes: usize, display: bool, math: Option<MathNode>) {
+    fn push_span(&mut self, bytes: usize, display: bool, (math, tex): (Option<MathNode>, String)) {
+        self.text_before = true;
         let raw = self.md[self.pos..self.pos + bytes].to_owned();
         self.out.text.push(MARK_OPEN);
         self.out.text.push_str(&self.out.spans.len().to_string());
         self.out.text.push(MARK_CLOSE);
-        self.out.spans.push(MathSpan { raw, display, math });
+        self.out.spans.push(MathSpan {
+            raw,
+            display,
+            math,
+            tex,
+            attached: false,
+        });
         self.pos += bytes;
     }
 
@@ -221,6 +356,7 @@ impl<'a> Scanner<'a> {
                 return;
             }
             if line_start {
+                self.enter_line();
                 if self.copy_code_fence() {
                     continue;
                 }
@@ -318,9 +454,6 @@ impl<'a> Scanner<'a> {
 
     fn try_inline_dollar(&mut self) -> bool {
         let previous = self.md[..self.pos].chars().next_back();
-        if previous.is_some_and(char::is_alphanumeric) {
-            return false;
-        }
         let line = self.rest_of_line();
         let bytes = line.as_bytes();
         let mut at = 1usize;
@@ -336,16 +469,47 @@ impl<'a> Scanner<'a> {
             return false;
         }
         let body = &line[1..at];
-        let next = line[at + 1..].chars().next();
-        if !is_inline_math(body, next) {
+        let after = &line[at + 1..];
+        if previous.is_some_and(|c| c.is_alphanumeric() || c == ')')
+            && body.starts_with(['^', '_', '\\'])
+        {
+            return self.try_attached_script(at + 1, body, after);
+        }
+        if previous.is_some_and(char::is_alphanumeric) {
             return false;
         }
-        let math = parse_math(body).ok();
+        // In `5 $ + 10 $ = 15 $` the sign follows its amount.
+        let after_amount = self.md[..self.pos]
+            .trim_end_matches(' ')
+            .ends_with(|c: char| c.is_ascii_digit());
+        if (after_amount && body.starts_with(' ')) || !is_inline_math(body, after) {
+            return false;
+        }
+        let math = self.parse_body(body);
         // Without a command it may not be math at all, so leave the Markdown alone.
-        if math.is_none() && !body.contains('\\') {
+        if math.0.is_none() && !body.contains('\\') {
             return false;
         }
         self.push_span(at + 1, false, math);
+        true
+    }
+
+    /// `H$_2$O`, `25$^\circ$C` and `10$^{-3}$`: one script on the word before it. `5$\times$10`
+    /// has one symbol there.
+    fn try_attached_script(&mut self, bytes: usize, body: &str, after: &str) -> bool {
+        let spaced = body.contains(char::is_whitespace) && !body.contains('\\');
+        let symbol = body.starts_with('\\');
+        if spaced || after.starts_with(|c: char| c == '$' || (!symbol && c.is_ascii_digit())) {
+            return false;
+        }
+        let parsed = self.parse_body(body);
+        if parsed.0.as_ref().and_then(script_parts).is_none() {
+            return false;
+        }
+        self.push_span(bytes, false, parsed);
+        if let Some(span) = self.out.spans.last_mut() {
+            span.attached = true;
+        }
         true
     }
 
@@ -355,17 +519,19 @@ impl<'a> Scanner<'a> {
             return false;
         };
         let body = self.unquoted(&rest[open.len()..length]);
-        let strong = has_math_sign(&body);
+        let strong = has_math_sign(&body) && !is_prose(&body);
+        let after = rest[length + close.len()..]
+            .trim_start_matches([' ', '\t'])
+            .chars()
+            .next();
+        let own_line =
+            !self.text_before && after.is_none_or(|c| matches!(c, '\n' | '\r' | '.' | ',' | '|'));
         let plausible = match open {
             // `\[S1\]` is an escaped citation, not a formula.
             "\\[" => strong,
             // `\(note\)` is an escaped remark. `\(x\)` and `\(HCl\)` are math.
-            "\\(" => {
-                strong
-                    || !body
-                        .split(|c: char| !c.is_alphabetic())
-                        .any(|w| w.len() > 3)
-            }
+            "\\(" => strong || longest_word(&body) <= 3,
+            _ if is_shell_like(&body, own_line) => false,
             _ => strong || (body.chars().any(char::is_alphanumeric) && !is_prose(&body)),
         };
         if !plausible {
@@ -375,7 +541,7 @@ impl<'a> Scanner<'a> {
         if open == "$$" && rest[end..].starts_with('$') {
             return false;
         }
-        let math = parse_math(&body).ok();
+        let math = self.parse_body(&body);
         self.push_span(end, display, math);
         true
     }
@@ -390,10 +556,11 @@ impl<'a> Scanner<'a> {
             return false;
         };
         let end = length + close.len();
-        let Ok(math) = parse_math(&self.unquoted(&rest[..end])) else {
+        let math = self.parse_body(&self.unquoted(&rest[..end]));
+        if math.0.is_none() {
             return false;
-        };
-        self.push_span(end, true, Some(math));
+        }
+        self.push_span(end, true, math);
         true
     }
 
@@ -468,8 +635,30 @@ fn has_math_sign(body: &str) -> bool {
     ])
 }
 
+/// Letters in the longest word.
+fn longest_word(body: &str) -> usize {
+    body.split(|c: char| !c.is_alphabetic())
+        .map(|w| w.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether the text between two `$$` is more likely shell source, where `$$` is the process
+/// number, as in `kill $$; echo $$`.
+fn is_shell_like(body: &str, own_line: bool) -> bool {
+    let trimmed = body.trim();
+    if trimmed.starts_with([';', ')', ',', '.']) {
+        return true;
+    }
+    if own_line || body.contains('\\') {
+        return false;
+    }
+    let spaced = body.contains(char::is_whitespace);
+    spaced && (longest_word(body) >= 3 || !has_math_sign(body))
+}
+
 /// Decides whether the text between two dollar signs is a formula and not money.
-fn is_inline_math(body: &str, next: Option<char>) -> bool {
+fn is_inline_math(body: &str, after: &str) -> bool {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return false;
@@ -482,13 +671,26 @@ fn is_inline_math(body: &str, next: Option<char>) -> bool {
     match padded {
         (false, false) => {}
         // `$ x = 5 $` is math. `$5 and $` is the gap between two prices.
-        (true, true) if signs => {}
+        // `$ 5 + $ 6` and `$ 20+ fee, b $` are amounts with words or an open sum.
+        (true, true)
+            if signs
+                && (body.contains('\\')
+                    || (longest_word(body) < 3
+                        && !trimmed.starts_with(['+', '*', '/', '=', '<', '>', ',', ';'])
+                        && !trimmed.ends_with(['+', '-', '*', '/', '=', '<', '>', ',', ';']))) => {}
         _ => return false,
     }
-    match next {
+    match after.chars().next() {
         Some(c) if c.is_ascii_digit() => return false,
-        Some(c) if c.is_alphabetic() && !(body.contains('\\') || trimmed.len() == 1) => {
-            return false;
+        Some(c) if c.is_alphabetic() && !body.contains('\\') => {
+            // `$n$th` is math. `$A$B` is two shell variables.
+            let suffix = after
+                .split(|c: char| !c.is_alphabetic())
+                .next()
+                .unwrap_or_default();
+            if trimmed.len() != 1 || !["th", "st", "nd", "rd", "s", "ths"].contains(&suffix) {
+                return false;
+            }
         }
         _ => {}
     }

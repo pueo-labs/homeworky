@@ -178,7 +178,21 @@ fn row_text(items: &[MathNode], tight: bool) -> String {
         if matches!(node, MathNode::Number(_)) && out.ends_with(|c: char| c.is_ascii_digit()) {
             out.push(' ');
         }
-        out.push_str(&node_text(node, next));
+        let text = node_text(node, next);
+        if text.starts_with(is_raised) && out.ends_with(|c: char| c.is_alphanumeric() || c == ')') {
+            // `2⁵√(x)` would read as a power of 2, and `2¹⁴C` as well.
+            if matches!(node, MathNode::Script { base, .. } if base.is_empty()) {
+                if out.ends_with(|c: char| c.is_ascii_digit()) {
+                    out.push(' ');
+                }
+            } else {
+                out.push('(');
+                out.push_str(&text);
+                out.push(')');
+                continue;
+            }
+        }
+        out.push_str(&text);
         if this == Role::Punctuation && !tight && next != Role::Empty {
             out.push(' ');
         }
@@ -383,6 +397,17 @@ fn small(node: &MathNode, map: fn(char) -> Option<char>) -> Option<String> {
     row_text(node.items(), true).chars().map(map).collect()
 }
 
+/// Plain text of a script that has no inner structure, such as `2-` or `max`.
+pub(super) fn flat_script(node: &MathNode) -> Option<String> {
+    let flat = !node.is_empty()
+        && node.items().iter().all(|n| match n {
+            MathNode::Number(_) | MathNode::Ident(_) | MathNode::Symbol { .. } => true,
+            MathNode::Text(t) => t.chars().all(char::is_alphanumeric),
+            _ => false,
+        });
+    flat.then(|| row_text(node.items(), true))
+}
+
 fn superscript(c: char) -> Option<char> {
     Some(match c {
         '0' => '⁰',
@@ -398,6 +423,13 @@ fn superscript(c: char) -> Option<char> {
         'x' => 'ˣ',
         _ => return None,
     })
+}
+
+fn is_raised(c: char) -> bool {
+    matches!(
+        c,
+        '⁰' | '¹' | '²' | '³' | '⁴'..='⁹' | '⁺' | '⁻' | '⁼' | 'ⁿ' | 'ⁱ' | 'ˣ'
+    )
 }
 
 fn subscript(c: char) -> Option<char> {

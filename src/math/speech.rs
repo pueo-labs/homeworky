@@ -48,11 +48,28 @@ fn speak_row(items: &[MathNode]) -> String {
             if mixed {
                 out.push("and".into());
             }
-            out.push(speak_node(&items[i], sign));
+            let arrow = matches!(
+                visible_before(items, i),
+                Some(MathNode::Symbol { text: "→", .. })
+            );
+            match side_of(&items[i]) {
+                // `x → 0^+` outside a limit.
+                Some((value @ MathNode::Number(_), side)) if arrow => {
+                    out.push(format!("{} {side}", speak(value)));
+                }
+                _ => out.push(speak_node(&items[i], sign)),
+            }
         }
         i += 1;
     }
     out.join(" ")
+}
+
+fn visible_before(items: &[MathNode], at: usize) -> Option<&MathNode> {
+    items[..at]
+        .iter()
+        .rev()
+        .find(|n| !matches!(role(n), Role::Space | Role::Empty))
 }
 
 fn speak(node: &MathNode) -> String {
@@ -65,12 +82,12 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
         MathNode::Number(t) | MathNode::Text(t) => t.clone(),
         MathNode::Ident(t) | MathNode::Bold(t) => letter_name(t),
         MathNode::Symbol { text, .. } => symbol_name(text, sign),
-        MathNode::Other(c) => c.to_string(),
+        MathNode::Other(c) => symbol_name(c.encode_utf8(&mut [0; 4]), sign),
         MathNode::Func(name) => function_words(name).to_owned(),
         MathNode::Space(_) => String::new(),
         MathNode::Fraction(num, den) => {
             let (n, d) = (speak(num), speak(den));
-            if num.items().len() <= 1 && den.items().len() <= 1 && !nested(num) && !nested(den) {
+            if is_atom(num) && is_atom(den) {
                 format!("{n} over {d}")
             } else {
                 format!("the fraction {n}, over {d}, end fraction")
@@ -83,7 +100,7 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
                 Some(MathNode::Number(n)) if n == "3" => "the cube root of".to_owned(),
                 Some(other) => format!("the root with index {} of", speak(other)),
             };
-            if body.items().len() <= 1 && !nested(body) {
+            if is_atom(body) {
                 format!("{name} {}", speak(body))
             } else {
                 format!("{name} {}, end root", speak(body))
@@ -92,6 +109,7 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
         MathNode::Script { base, sub, sup } => speak_script(base, sub.as_deref(), sup.as_deref()),
         MathNode::Fenced { open, close, body } => match (*open, *close) {
             ("|", "|") => format!("the absolute value of {}, end absolute value", speak(body)),
+            ("‖", "‖") => format!("the norm of {}, end norm", speak(body)),
             _ => format!(
                 "{} {} {}",
                 bracket_name(open),
@@ -110,7 +128,11 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
                 AccentKind::Dot => "dot",
                 AccentKind::DoubleDot => "double dot",
             };
-            format!("{} {mark}", speak(body))
+            if mark.is_empty() || is_atom(body) {
+                format!("{} {mark}", speak(body))
+            } else {
+                format!("{mark} over {}, end {mark}", speak(body))
+            }
         }
         MathNode::Over { base, over } => {
             format!("{} with {} above", speak_node(base, false), speak(over))
@@ -122,10 +144,11 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
             .collect::<Vec<_>>()
             .join("; then "),
         MathNode::Grid(kind, rows) => {
-            let (name, row_name) = if *kind == GridKind::Cases {
-                ("by cases", "case")
-            } else {
-                ("matrix", "row")
+            let (name, row_name) = match kind {
+                GridKind::Cases => ("by cases", "case"),
+                GridKind::Matrix { open: "|", .. } => ("determinant", "row"),
+                GridKind::Matrix { open: "‖", .. } => ("norm of the matrix", "row"),
+                _ => ("matrix", "row"),
             };
             let rows: Vec<String> = rows
                 .iter()
@@ -140,12 +163,69 @@ fn speak_node(node: &MathNode, sign: bool) -> String {
     }
 }
 
-/// Whether a single item has inner structure that needs a spoken end.
-fn nested(node: &MathNode) -> bool {
+/// Whether the node is one thing to say, so a listener cannot mistake where it ends.
+fn is_atom(node: &MathNode) -> bool {
     matches!(
-        node.items(),
-        [MathNode::Fraction(..) | MathNode::Root { .. } | MathNode::Grid(..)]
-    )
+        node,
+        MathNode::Number(_)
+            | MathNode::Ident(_)
+            | MathNode::Bold(_)
+            | MathNode::Text(_)
+            | MathNode::Func(_)
+            | MathNode::Symbol { .. }
+    ) || matches!(node, MathNode::Row(items) if matches!(items.as_slice(), [only] if is_atom(only)))
+}
+
+/// `from the right` when the node is a value such as `0^+`.
+fn side_of(node: &MathNode) -> Option<(&MathNode, &'static str)> {
+    let MathNode::Script {
+        base,
+        sub: None,
+        sup: Some(sup),
+    } = node
+    else {
+        return None;
+    };
+    match &**sup {
+        MathNode::Symbol { text: "+", .. } => Some((base, "from the right")),
+        MathNode::Symbol { text: "−", .. } => Some((base, "from the left")),
+        _ => None,
+    }
+}
+
+/// Target of a limit, where `a^+` is a side and not a charge.
+fn speak_target(sub: &MathNode) -> String {
+    let text = match sub.items() {
+        [before @ .., last] if let Some((value, side)) = side_of(last) => {
+            format!("{} {} {side}", speak_row(before), speak(value))
+        }
+        items => speak_row(items),
+    };
+    text.replace("goes to", "approaches")
+}
+
+/// Words for what a script stands on.
+fn speak_base(base: &MathNode) -> String {
+    match base {
+        MathNode::Root { body, .. } if is_atom(body) => format!("{}, end root", speak(base)),
+        MathNode::Fraction(..) | MathNode::Script { .. } | MathNode::Binomial(..) => {
+            format!("open parenthesis {} close parenthesis", speak(base))
+        }
+        MathNode::Row(items) if items.len() > 1 => {
+            format!("open parenthesis {} close parenthesis", speak(base))
+        }
+        _ => speak(base),
+    }
+}
+
+/// Whether a raised sign on this base is an electric charge.
+fn is_species(base: &MathNode) -> bool {
+    match base {
+        MathNode::Text(_) => true,
+        MathNode::Script { base, .. } => is_species(base),
+        MathNode::Fenced { body, .. } => body.items().iter().any(is_species),
+        _ => false,
+    }
 }
 
 fn speak_script(base: &MathNode, sub: Option<&MathNode>, sup: Option<&MathNode>) -> String {
@@ -153,32 +233,45 @@ fn speak_script(base: &MathNode, sub: Option<&MathNode>, sup: Option<&MathNode>)
     if matches!(base, MathNode::Func(name) if name == "lim")
         && let Some(sub) = sub
     {
-        let target = speak(sub).replace("goes to", "approaches");
-        return format!("the limit as {target} of");
+        return format!("the limit as {} of", speak_target(sub));
     }
-    let mut out = if base.is_empty() {
-        String::new()
-    } else {
-        speak(base)
-    };
+    let mut out = speak_base(base);
     if from_to {
         out = out.trim_end_matches(" of").to_owned();
     }
     if let Some(sub) = sub {
-        let link = if from_to { "from" } else { "sub" };
-        out = format!("{out} {link} {}", speak(sub));
+        let text = speak(sub);
+        out = match (from_to, is_atom(sub)) {
+            (true, _) => format!("{out} from {text}"),
+            (false, true) => format!("{out} sub {text}"),
+            (false, false) => format!("{out} sub {text}, end sub"),
+        };
     }
     if let Some(sup) = sup {
         let text = speak(sup);
+        let charge = is_species(base);
+        if charge
+            && let [MathNode::Number(size), MathNode::Symbol { text: sign, .. }] = sup.items()
+            && let Some(sign) = [("+", "plus"), ("−", "minus")]
+                .iter()
+                .find_map(|(s, word)| (s == sign).then_some(word))
+        {
+            return format!("{out} {size} {sign} charge");
+        }
         let suffix = match sup {
             _ if from_to => format!("to {text} of"),
             MathNode::Number(n) if n == "2" => "squared".into(),
             MathNode::Number(n) if n == "3" => "cubed".into(),
             MathNode::Symbol { text: "∘", .. } => "degrees".into(),
-            MathNode::Symbol { text: "+", .. } => "plus charge".into(),
-            MathNode::Symbol { text: "−", .. } => "minus charge".into(),
-            MathNode::Symbol { .. } => text,
-            other if other.items().len() <= 1 && !nested(other) => format!("to the power {text}"),
+            MathNode::Symbol { text: "∗", .. } => "star".into(),
+            MathNode::Symbol { text: "+", .. } if charge => "plus charge".into(),
+            MathNode::Symbol { text: "−", .. } if charge => "minus charge".into(),
+            MathNode::Symbol { text: "+", .. } => "superscript plus".into(),
+            MathNode::Symbol { text: "−", .. } => "superscript minus".into(),
+            MathNode::Symbol {
+                text: "′" | "°", ..
+            } => text,
+            other if is_atom(other) => format!("to the power {text}"),
             _ => format!("to the power {text}, end power"),
         };
         out = format!("{out} {suffix}");
@@ -224,7 +317,8 @@ fn bracket_name(text: &str) -> &'static str {
         "⌋" => "end floor",
         "⌈" => "the ceiling of",
         "⌉" => "end ceiling",
-        "|" | "‖" => "bar",
+        "|" => "bar",
+        "‖" => "double bar",
         _ => "",
     }
 }
@@ -255,7 +349,42 @@ fn symbol_name(text: &str, sign: bool) -> String {
         "⇔" => "if and only if",
         "∈" => "is in",
         "∉" => "is not in",
-        "⊂" | "⊆" => "is a subset of",
+        "⊂" => "is a subset of",
+        "⊆" => "is a subset of or equal to",
+        "⊃" => "is a superset of",
+        "⊇" => "is a superset of or equal to",
+        "⊄" => "is not a subset of",
+        "∋" => "contains",
+        "∥" => "is parallel to",
+        "⊥" => "is perpendicular to",
+        "∣" => "vertical bar",
+        "≪" => "is much less than",
+        "≫" => "is much greater than",
+        "≃" => "is similar or equal to",
+        "≢" => "is not congruent to",
+        "≮" => "is not less than",
+        "≯" => "is not greater than",
+        "←" => "comes from",
+        "↔" => "goes both ways to",
+        "⇐" => "is implied by",
+        "↦" => "maps to",
+        "↑" => "up arrow",
+        "↓" => "down arrow",
+        "¬" => "not",
+        "∧" => "and",
+        "∨" => "or",
+        "∖" => "without",
+        "⊕" => "circled plus",
+        "⊗" => "circled times",
+        "∘" => "composed with",
+        "⋃" => "the union of",
+        "⋂" => "the intersection of",
+        "∵" => "because",
+        "ℏ" => "h bar",
+        "ℓ" => "script l",
+        "✓" => "check mark",
+        "□" => "box",
+        "-" => "single bond",
         "∪" => "union",
         "∩" => "intersect",
         "∞" => "infinity",
@@ -276,7 +405,7 @@ fn symbol_name(text: &str, sign: bool) -> String {
         "%" => "percent",
         "°" => "degrees",
         "′" => "prime",
-        "…" | "⋯" => "and so on",
+        "…" | "⋯" | "⋮" | "⋱" => "and so on",
         ":" => "colon",
         "$" => "dollars",
         other => {

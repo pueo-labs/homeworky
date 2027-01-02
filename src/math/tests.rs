@@ -372,7 +372,7 @@ fn unclear_equations_are_not_flagged() {
         (r"$\sin(30) = 0.5$", NotChecked::Notation),
         (r"$17 \div 5 = 3 \text{ R } 2$", NotChecked::Notation),
         ("$101_2 = 5$", NotChecked::Notation),
-        ("$3,5 + 1 = 4,5$", NotChecked::Notation),
+        ("$3,5 + 1 = 4,5$", NotChecked::NumberFormat),
         ("$6 / 2(3) = 1$", NotChecked::Notation),
         (r"$10 + 5 = 3 \pmod{12}$", NotChecked::Notation),
         (r"$0.\overline{3} = \frac{1}{3}$", NotChecked::Notation),
@@ -389,7 +389,7 @@ fn unclear_equations_are_not_flagged() {
         ("A common mistake is $2 + 3 = 6$.", NotChecked::Context),
         ("In binary, $1 + 1 = 10$.", NotChecked::Context),
         (r"$\weird{2} + 2 = 5$", NotChecked::Notation),
-        (r"$50 + 10\% = 55$", NotChecked::Notation),
+        (r"$50 + 10\% = 55$", NotChecked::Percent),
     ] {
         let report = recompute_markdown(md);
         assert_eq!(report.mismatches, Vec::<String>::new(), "{md}");

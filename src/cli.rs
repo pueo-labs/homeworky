@@ -3534,6 +3534,19 @@ fn run_check_formulas<W: Write, E: Write>(
         }
     };
     let report = crate::math::recompute::recompute_markdown(&markdown);
+    let listed = |equations: &[(String, crate::math::recompute::NotChecked)]| {
+        JsonValue::Array(
+            equations
+                .iter()
+                .map(|(text, why)| {
+                    JsonValue::Object(vec![
+                        ("equation".into(), JsonValue::string(text)),
+                        ("reason".into(), JsonValue::string(why.reason())),
+                    ])
+                })
+                .collect(),
+        )
+    };
     if as_json {
         let doc = JsonValue::Object(vec![
             (
@@ -3548,28 +3561,20 @@ fn run_check_formulas<W: Write, E: Write>(
                 "to_check".into(),
                 JsonValue::Array(report.mismatches.iter().map(JsonValue::string).collect()),
             ),
-            (
-                "not_checked".into(),
-                JsonValue::Array(
-                    report
-                        .not_checked
-                        .iter()
-                        .map(|(text, why)| {
-                            JsonValue::Object(vec![
-                                ("equation".into(), JsonValue::string(text)),
-                                ("reason".into(), JsonValue::string(why.reason())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
+            ("partly_checked".into(), listed(&report.partly_checked)),
+            ("not_checked".into(), listed(&report.not_checked)),
         ]);
         let _ = write!(stdout, "{}", doc.to_pretty_string());
     } else if let Some(text) = report.to_markdown() {
         let _ = write!(stdout, "{}", sanitize_terminal_text(&text));
-        for (equation, why) in report.not_checked.iter().take(50) {
-            let equation = sanitize_terminal_text(equation);
-            let _ = writeln!(stdout, "  not checked ({}): {equation}", why.reason());
+        for (label, list) in [
+            ("partly checked", &report.partly_checked),
+            ("not checked", &report.not_checked),
+        ] {
+            for (equation, why) in list.iter().take(50) {
+                let equation = sanitize_terminal_text(equation);
+                let _ = writeln!(stdout, "  {label} ({}): {equation}", why.reason());
+            }
         }
     } else {
         let _ = writeln!(stdout, "No equations in math notation were found.");

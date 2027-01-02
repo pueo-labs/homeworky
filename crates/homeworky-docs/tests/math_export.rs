@@ -232,3 +232,51 @@ fn real_assignments_export_every_supported_formula() {
         assert!(!text.contains('\\'), "{name}: {text}");
     }
 }
+
+#[test]
+fn limits_bonds_and_exponents_keep_their_place_in_word() {
+    // `\limits` once moved the limits in front of the next term.
+    for (with, without) in [
+        (r"\sum\limits_{i=1}^{n} i", r"\sum_{i=1}^{n} i"),
+        (r"\int\limits_0^1 x", r"\int_0^1 x"),
+        (r"\lim\limits_{x \to 0} x", r"\lim_{x \to 0} x"),
+    ] {
+        let xml = omml(with);
+        assert!(!xml.contains("m:sPre"), "{xml}");
+        assert_eq!(xml, omml(without));
+    }
+    // A bond is not a raised minus sign.
+    let bond = omml(r"\ce{CH3-CH3}");
+    assert!(!bond.contains("m:sup"), "{bond}");
+    assert_eq!(run_text(&bond), "CH3-CH3");
+    assert!(omml("x^1.5").contains(">1.5</m:t></m:r></m:sup>"));
+}
+
+#[test]
+fn an_escaped_pipe_in_a_table_cell_is_one_bar() {
+    let xml = export(
+        "| a | b |\n| --- | --- |\n| $\\|x\\|$ | H$_2$O |\n",
+        "pipes.docx",
+    );
+    assert!(xml.contains("<m:begChr m:val=\"|\"/>"), "{xml}");
+    assert!(
+        !xml.contains('‖') && xml.contains("<w:vertAlign w:val=\"subscript\"/></w:rPr>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn a_figure_and_an_equation_share_one_document() {
+    use homeworky::figures::{example, render_blocks, write_figures};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("figure-and-math");
+    fs::create_dir_all(&dir).expect("dir");
+    let rendered = render_blocks(&format!(
+        "Élève: $x^2$\n\n```figure\n{}\n```\n\n$$\\frac{{1}}{{2}}$$\n",
+        example("bar_chart").expect("example")
+    ));
+    write_figures(&dir.join("figures"), &rendered).expect("figures");
+    let xml = export(&rendered.markdown, "figure-and-math/both.docx");
+    assert!(xml.contains("<m:sSup>") && xml.contains("<m:f>"), "{xml}");
+    assert!(xml.contains("Dog: 9; Cat: 7; Fish: 3"), "{xml}");
+    assert!(xml.contains("Élève: "), "{xml}");
+}

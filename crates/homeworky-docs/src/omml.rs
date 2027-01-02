@@ -246,6 +246,8 @@ fn push_node(out: &mut String, node: &MathNode) {
         MathNode::Row(items) => push_row(out, items),
         MathNode::Number(t) | MathNode::Ident(t) => push_run(out, t, Face::Math),
         MathNode::Bold(t) => push_run(out, t, Face::Bold),
+        // A chemical bond, which Word would otherwise space like a minus sign.
+        MathNode::Symbol { text: "-", .. } => push_run(out, "-", Face::Words),
         MathNode::Symbol { text, .. } => push_run(out, text, Face::Upright),
         MathNode::Other(c) => push_run(out, &c.to_string(), Face::Upright),
         MathNode::Func(t) => push_run(out, t, Face::Upright),

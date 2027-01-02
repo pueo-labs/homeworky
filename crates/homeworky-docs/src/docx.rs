@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
-use homeworky::math::{MathDocument, MathSpan, Piece};
+use homeworky::math::{MathDocument, MathSpan, Piece, ScriptPlace};
 use homeworky::paths::write_atomic;
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
@@ -692,12 +692,33 @@ fn emit_text(out: &mut String, text: &str, bold: bool, italic: bool, doc: &MathD
         match piece {
             Piece::Text(t) => emit_run(out, &t.replace("\\$", "$"), bold, italic, false),
             Piece::Math(span) => match &span.math {
+                Some(_) if let Some(runs) = span.script_runs() => {
+                    for (place, text) in runs {
+                        emit_script_run(out, &text, bold, italic, place);
+                    }
+                }
                 Some(math) => out.push_str(&inline_equation(math)),
                 // Unsupported source stays exactly as the writer typed it.
                 None => emit_run(out, &span.raw, bold, italic, false),
             },
         }
     }
+}
+
+/// Writes a raised or lowered part of a word, as in `H$_2$O`.
+fn emit_script_run(out: &mut String, text: &str, bold: bool, italic: bool, place: ScriptPlace) {
+    let align = match place {
+        ScriptPlace::Line => return emit_run(out, text, bold, italic, false),
+        ScriptPlace::Below => "subscript",
+        ScriptPlace::Above => "superscript",
+    };
+    let _ = write!(
+        out,
+        "<w:r><w:rPr>{}{}<w:vertAlign w:val=\"{align}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+        if bold { "<w:b/>" } else { "" },
+        if italic { "<w:i/>" } else { "" },
+        xml_escape(text)
+    );
 }
 
 fn emit_docx_table(lines: &[&str], start: usize, out: &mut String, doc: &MathDocument) -> usize {

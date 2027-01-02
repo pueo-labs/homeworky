@@ -23,6 +23,10 @@ pub enum NotChecked {
     Units,
     /// It uses notation this check does not evaluate.
     Notation,
+    /// Its decimal point or comma can be read two ways.
+    NumberFormat,
+    /// It adds a percent to a plain number, as in `200 - 20%`.
+    Percent,
     /// It only states a value.
     NoCalculation,
     /// The text around it says that it is wrong, or uses another number system.
@@ -38,6 +42,8 @@ impl NotChecked {
             Self::Rounding => "could be rounding",
             Self::Units => "units need a person",
             Self::Notation => "notation not supported by this check",
+            Self::NumberFormat => "the decimal mark can be read two ways",
+            Self::Percent => "the percent can be read two ways",
             Self::NoCalculation => "only states a value",
             Self::Context => "the text around it changes what it means",
         }
@@ -47,8 +53,10 @@ impl NotChecked {
 /// What was recomputed in one document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecomputeReport {
-    /// Equations with at least one equality that was recomputed.
+    /// Equations whose every calculation was recomputed.
     pub checked: usize,
+    /// Equations where only some of the calculations were recomputed, with the reason for the rest.
+    pub partly_checked: Vec<(String, NotChecked)>,
     /// Recomputed equalities that look wrong, in words a person can act on.
     pub mismatches: Vec<String>,
     /// Equations that were not checked, as readable text with the reason.
@@ -59,21 +67,19 @@ impl RecomputeReport {
     /// Number of equations found.
     #[must_use]
     pub fn total(&self) -> usize {
-        self.checked + self.not_checked.len()
+        self.recomputed() + self.not_checked.len()
+    }
+
+    /// Number of equations that were recomputed, in full or in part.
+    #[must_use]
+    pub fn recomputed(&self) -> usize {
+        self.checked + self.partly_checked.len()
     }
 
     /// Counts of unchecked equations by reason, such as `has a variable: 2`.
     #[must_use]
     pub fn not_checked_summary(&self) -> String {
-        let mut counts: BTreeMap<NotChecked, usize> = BTreeMap::new();
-        for (_, reason) in &self.not_checked {
-            *counts.entry(*reason).or_default() += 1;
-        }
-        counts
-            .iter()
-            .map(|(reason, n)| format!("{}: {n}", reason.reason()))
-            .collect::<Vec<_>>()
-            .join("; ")
+        reason_counts(&self.not_checked)
     }
 
     /// Short Markdown summary, or `None` when there are no equations.
@@ -83,9 +89,13 @@ impl RecomputeReport {
             return None;
         }
         let mut out = format!(
-            "Recomputed {} of {} equation(s) written in math notation. {} to check.\n",
+            "Recomputed {} of {} equation(s) written in math notation{}. {} to check.\n",
             self.checked,
             self.total(),
+            match self.partly_checked.len() {
+                0 => String::new(),
+                n => format!(", and {n} more in part"),
+            },
             self.mismatches.len()
         );
         for mismatch in self.mismatches.iter().take(20) {
@@ -94,11 +104,30 @@ impl RecomputeReport {
         if self.mismatches.len() > 20 {
             let _ = writeln!(out, "- And {} more.", self.mismatches.len() - 20);
         }
+        if !self.partly_checked.is_empty() {
+            let _ = writeln!(
+                out,
+                "- Partly checked ({}).",
+                reason_counts(&self.partly_checked)
+            );
+        }
         if !self.not_checked.is_empty() {
             let _ = writeln!(out, "- Not checked ({}).", self.not_checked_summary());
         }
         Some(out)
     }
+}
+
+fn reason_counts(equations: &[(String, NotChecked)]) -> String {
+    let mut counts: BTreeMap<NotChecked, usize> = BTreeMap::new();
+    for (_, reason) in equations {
+        *counts.entry(*reason).or_default() += 1;
+    }
+    counts
+        .iter()
+        .map(|(reason, n)| format!("{}: {n}", reason.reason()))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Recomputes the equalities in every formula of `markdown`.
@@ -114,15 +143,31 @@ pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
     if doc.spans.is_empty() {
         return report;
     }
-    let lines: Vec<&str> = doc.text.lines().filter(|l| !l.trim().is_empty()).collect();
-    for (i, line) in lines.iter().enumerate() {
+    let all: Vec<&str> = doc.text.lines().map(str::trim).collect();
+    let lines: Vec<(usize, &str)> = all
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty())
+        .collect();
+    // Whether the sentence that introduces the current list changes what its items mean.
+    let mut list_lead = false;
+    for (i, (number, line)) in lines.iter().enumerate() {
+        let prev = if i > 0 { lines[i - 1].1 } else { "" };
+        let item = is_list_item(line);
+        if !item {
+            list_lead = changes_meaning(line);
+        }
         // A formula on its own line is explained by its neighbors.
         let context = if doc.display_line(line).is_some() {
-            let next = lines.get(i + 1).copied().unwrap_or_default();
-            let prev = if i > 0 { lines[i - 1] } else { "" };
+            let next = lines.get(i + 1).map_or("", |l| l.1);
             changes_meaning(prev) || changes_meaning(next)
         } else {
+            // A sentence may be wrapped over two lines.
+            let wrapped = *number > 0 && !all[number - 1].is_empty() && !is_list_item(prev);
             changes_meaning(line)
+                || (item && list_lead)
+                || (!item && wrapped && changes_meaning(prev))
         };
         for piece in doc.pieces(line) {
             let Piece::Math(span) = piece else { continue };
@@ -139,9 +184,15 @@ pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
     report
 }
 
+fn is_list_item(line: &str) -> bool {
+    let after_number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    line.starts_with(['-', '*', '+', '|'])
+        || (after_number.len() < line.len() && after_number.starts_with(['.', ')']))
+}
+
 /// Phrases after which a false equality is intended, or digits are not base ten.
 fn changes_meaning(line: &str) -> bool {
-    const PHRASES: [&str; 20] = [
+    const PHRASES: [&str; 18] = [
         "incorrect",
         "wrong",
         "false",
@@ -159,32 +210,65 @@ fn changes_meaning(line: &str) -> bool {
         "boolean",
         "modulo",
         "modular",
-        "base 2",
-        "base 8",
-        "base 16",
+        "clock",
     ];
     let lower = line.to_lowercase();
-    PHRASES.iter().any(|p| lower.contains(p))
+    // `base 5` is another number system. `base 10` is the usual one.
+    let other_base = lower.match_indices("base ").any(|(at, word)| {
+        let digits: String = lower[at + word.len()..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        !digits.is_empty() && digits != "10"
+    });
+    other_base || PHRASES.iter().any(|p| lower.contains(p))
 }
 
 fn check_formula(node: &MathNode, context: bool, report: &mut RecomputeReport) {
-    let rows: Vec<Vec<MathNode>> = match node {
-        MathNode::Grid(GridKind::Aligned, rows) => rows.iter().map(|r| joined_cells(r)).collect(),
-        other => vec![other.items().to_vec()],
-    };
-    // A step that starts with `=` continues the line above it.
-    let mut statements: Vec<Vec<MathNode>> = Vec::new();
-    for row in rows {
-        let continues = row
+    // Each row, with whether its first column was left empty.
+    let rows: Vec<(Vec<MathNode>, bool)> = match node {
+        MathNode::Grid(GridKind::Aligned, rows) => rows
             .iter()
-            .find(|n| !is_blank(n))
-            .is_some_and(|n| equality(n).is_some());
+            .map(|r| {
+                let empty = r.len() > 1 && r[0].items().iter().all(is_blank);
+                (joined_cells(r), empty)
+            })
+            .collect(),
+        other => vec![(other.items().to_vec(), false)],
+    };
+    // A step that starts with `=` or `+`, or follows one that ends with an operator, continues
+    // the line above it.
+    let mut statements: Vec<Vec<MathNode>> = Vec::new();
+    let mut context = context;
+    for (row, open_left) in rows {
+        let first = row.iter().find(|n| !is_blank(n));
+        let continues = match first {
+            Some(node) if equality(node).is_some() => true,
+            Some(MathNode::Symbol { text: "−", .. }) => {
+                if !open_left && !statements.is_empty() && row.iter().any(is_relation) {
+                    // `-2 + 3 = 1` may be a new step or the rest of the one above.
+                    context = true;
+                }
+                open_left
+            }
+            Some(node) => is_operator(node),
+            None => false,
+        };
         match statements.last_mut() {
-            Some(last) if continues => last.extend(row),
+            Some(last)
+                if continues
+                    || last
+                        .iter()
+                        .rfind(|n| !is_blank(n))
+                        .is_some_and(|n| is_operator(n) || is_relation(n)) =>
+            {
+                last.extend(row);
+            }
             _ => statements.push(row),
         }
     }
     for statement in &statements {
+        let split_number = statement.windows(3).any(is_split_number);
         for part in statement.split(|n| {
             matches!(
                 n,
@@ -194,9 +278,29 @@ fn check_formula(node: &MathNode, context: bool, report: &mut RecomputeReport) {
                 } | MathNode::Space(true)
             )
         }) {
-            check_statement(part, context, report);
+            check_statement(part, context, split_number, report);
         }
     }
+}
+
+/// `1.234,56`, where the point separates thousands and the comma is the decimal mark.
+fn is_split_number(items: &[MathNode]) -> bool {
+    matches!(
+        items,
+        [MathNode::Number(whole), MathNode::Symbol { text: ",", .. }, MathNode::Number(_)]
+            if whole.split_once('.').is_some_and(|(_, tail)| tail.len() == 3)
+    )
+}
+
+/// Operator that needs something on both sides.
+fn is_operator(node: &MathNode) -> bool {
+    matches!(
+        node,
+        MathNode::Symbol {
+            class: SymbolClass::Binary | SymbolClass::Slash,
+            ..
+        }
+    )
 }
 
 fn is_blank(node: &MathNode) -> bool {
@@ -220,39 +324,72 @@ fn is_relation(node: &MathNode) -> bool {
     }
 }
 
-fn check_statement(items: &[MathNode], context: bool, report: &mut RecomputeReport) {
+fn check_statement(
+    items: &[MathNode],
+    context: bool,
+    split_number: bool,
+    report: &mut RecomputeReport,
+) {
     let mut sides: Vec<&[MathNode]> = Vec::new();
-    let mut links: Vec<Option<bool>> = Vec::new();
+    let mut links: Vec<&MathNode> = Vec::new();
     let mut start = 0usize;
     for (i, node) in items.iter().enumerate() {
         if is_relation(node) {
             sides.push(&items[start..i]);
-            links.push(equality(node));
+            links.push(node);
             start = i + 1;
         }
     }
     sides.push(&items[start..]);
-    if links.iter().all(Option::is_none) {
+    if links.iter().all(|link| equality(link).is_none()) {
         return;
     }
     let readable = || MathNode::Row(items.to_vec()).to_unicode();
+    if split_number {
+        report
+            .not_checked
+            .push((readable(), NotChecked::NumberFormat));
+        return;
+    }
     if context {
         report.not_checked.push((readable(), NotChecked::Context));
         return;
     }
-    let values: Vec<Result<Side, NotChecked>> = sides.iter().map(|s| evaluate_side(s)).collect();
-    let mut checked = false;
+    // `1.234,56` was split at its comma, and `+ 4 + 5 = 15` is the end of a longer sum.
+    let first = items.iter().find(|n| !is_blank(n));
+    let fragment = first.is_some_and(is_operator)
+        && !matches!(first, Some(MathNode::Symbol { text: "−", .. }));
+    let values: Vec<Result<Side, NotChecked>> = sides
+        .iter()
+        .map(|s| evaluate_side(s, Format::Point))
+        .collect();
+    let mut recomputed = false;
+    let mut name_reason: Option<NotChecked> = None;
     let mut reason: Option<NotChecked> = None;
     for (i, link) in links.iter().enumerate() {
-        let Some(approximate) = *link else { continue };
+        let Some(approximate) = equality(link) else {
+            if is_comparison(link) {
+                reason = reason.or(Some(NotChecked::Notation));
+            }
+            continue;
+        };
         let outcome = match (&values[i], &values[i + 1]) {
             (Ok(left), Ok(right)) => compare(left, right, approximate),
             (Err(why), _) | (_, Err(why)) => Err(*why),
         };
+        let outcome = match outcome {
+            Ok(Verdict::Different { .. }) if fragment => Err(NotChecked::Notation),
+            Ok(Verdict::Different { .. })
+                if other_format_agrees(sides[i], sides[i + 1], approximate) =>
+            {
+                Err(NotChecked::NumberFormat)
+            }
+            other => other,
+        };
         match outcome {
-            Ok(Verdict::Same) => checked = true,
+            Ok(Verdict::Same) => recomputed = true,
             Ok(Verdict::Different { left, right }) => {
-                checked = true;
+                recomputed = true;
                 let text = |s: &[MathNode]| MathNode::Row(s.to_vec()).to_unicode();
                 let sign = if approximate { "≈" } else { "=" };
                 let (shown_left, shown_right) = (text(sides[i]), text(sides[i + 1]));
@@ -267,20 +404,71 @@ fn check_statement(items: &[MathNode], context: bool, report: &mut RecomputeRepo
                     .mismatches
                     .push(format!("`{shown_left} {sign} {shown_right}`: {detail}"));
             }
+            // In `m = 8 / 4 = 2` the first link only gives the result a name.
+            Err(why) if i == 0 && links.len() > 1 && is_name(sides[0]) => {
+                name_reason = Some(why);
+            }
             Err(why) => {
-                // A named value such as `m = ...` says less than a real obstacle does.
-                let weaker = matches!(reason, None | Some(NotChecked::NoCalculation));
-                if weaker {
+                // A plain value says less than a real obstacle does.
+                if matches!(reason, None | Some(NotChecked::NoCalculation)) {
                     reason = Some(why);
                 }
             }
         }
     }
-    if checked {
-        report.checked += 1;
-    } else if let Some(reason) = reason {
-        report.not_checked.push((readable(), reason));
+    match (recomputed, reason.or(name_reason.filter(|_| !recomputed))) {
+        (true, None) => report.checked += 1,
+        (true, Some(why)) => report.partly_checked.push((readable(), why)),
+        (false, Some(why)) => report.not_checked.push((readable(), why)),
+        (false, None) => {}
     }
+}
+
+/// Inequality or other claim between two values, which is not recomputed.
+fn is_comparison(node: &MathNode) -> bool {
+    !matches!(
+        node,
+        MathNode::Symbol {
+            text: "⇒" | "⇔" | "→" | "↔" | "⇐",
+            ..
+        }
+    )
+}
+
+/// Whether the side only names a result, such as `A_1`, `f(2)` or `\text{Area}`.
+fn is_name(items: &[MathNode]) -> bool {
+    let mut visible = items.iter().filter(|n| !is_blank(n));
+    let named = |n: &MathNode| match n {
+        MathNode::Ident(_) | MathNode::Bold(_) | MathNode::Text(_) | MathNode::Accent(..) => true,
+        MathNode::Script {
+            base, sup: None, ..
+        } => {
+            matches!(
+                **base,
+                MathNode::Ident(_) | MathNode::Text(_) | MathNode::Bold(_)
+            )
+        }
+        _ => false,
+    };
+    visible.next().is_some_and(named)
+        && visible.all(|n| named(n) || matches!(n, MathNode::Fenced { open: "(", .. }))
+}
+
+/// Whether the equality holds when points and commas are read another way, as in
+/// `1.000 + 500 = 1.500`, where the point separates thousands.
+fn other_format_agrees(left: &[MathNode], right: &[MathNode], approximate: bool) -> bool {
+    [Format::Comma, Format::AllThousands, Format::AllDecimal]
+        .into_iter()
+        .any(|format| {
+            let (Ok(left), Ok(right)) = (evaluate_side(left, format), evaluate_side(right, format))
+            else {
+                return false;
+            };
+            !matches!(
+                compare(&left, &right, approximate),
+                Ok(Verdict::Different { .. }) | Err(NotChecked::Notation | NotChecked::Units)
+            )
+        })
 }
 
 fn is_literal(side: &Result<Side, NotChecked>) -> bool {
@@ -401,6 +589,10 @@ struct Quantity {
     units: Vec<String>,
     /// Units were added that do not match.
     mixed: bool,
+    /// Largest error that rounding the written decimals can cause in `plain`.
+    slack: f64,
+    /// A percent that was not applied to anything yet.
+    percent: bool,
 }
 
 impl Quantity {
@@ -410,18 +602,24 @@ impl Quantity {
             si: Some((value, SiDimension::dimensionless())),
             units: Vec::new(),
             mixed: false,
+            slack: 0.0,
+            percent: false,
         }
     }
 
     fn times(self, rhs: &Self) -> Result<Self, NotChecked> {
-        self.product(rhs, Number::times, SiDimension::checked_mul, "")
+        let (a, b) = (self.plain.to_f64().abs(), rhs.plain.to_f64().abs());
+        let slack = a * rhs.slack + b * self.slack + self.slack * rhs.slack;
+        self.product(rhs, Number::times, SiDimension::checked_mul, "", slack)
     }
 
     fn over(self, rhs: &Self) -> Result<Self, NotChecked> {
         if rhs.plain.to_f64() == 0.0 {
             return Err(NotChecked::Notation);
         }
-        self.product(rhs, Number::over, SiDimension::checked_div, "per ")
+        let (a, b) = (self.plain.to_f64().abs(), rhs.plain.to_f64().abs());
+        let slack = (self.slack + a * rhs.slack / b) / b;
+        self.product(rhs, Number::over, SiDimension::checked_div, "per ", slack)
     }
 
     fn product(
@@ -430,7 +628,10 @@ impl Quantity {
         number: fn(Number, Number) -> Result<Number, NotChecked>,
         dimension: fn(SiDimension, SiDimension) -> Option<SiDimension>,
         prefix: &str,
+        slack: f64,
     ) -> Result<Self, NotChecked> {
+        self.slack = slack;
+        self.percent = false;
         self.plain = number(self.plain, rhs.plain)?;
         self.si = match (self.si, rhs.si) {
             (Some((a, da)), Some((b, db))) => match (number(a, b), dimension(da, db)) {
@@ -441,13 +642,14 @@ impl Quantity {
         };
         self.units
             .extend(rhs.units.iter().map(|u| format!("{prefix}{u}")));
-        self.units.sort();
+        self.units = simplified_units(&self.units);
         self.mixed |= rhs.mixed;
         Ok(self)
     }
 
     fn plus(mut self, rhs: &Self) -> Result<Self, NotChecked> {
         self.mixed |= rhs.mixed || self.units != rhs.units;
+        self.slack += rhs.slack;
         self.plain = self.plain.plus(rhs.plain)?;
         self.si = match (self.si, rhs.si) {
             (Some((a, da)), Some((b, db))) if da == db => a.plus(b).ok().map(|v| (v, da)),
@@ -466,6 +668,42 @@ impl Quantity {
     }
 }
 
+/// Cancels and groups unit names: `in` times `in` is `in^2`, and `mi/h` times `h` is `mi`.
+fn simplified_units(units: &[String]) -> Vec<String> {
+    let mut powers: BTreeMap<String, i32> = BTreeMap::new();
+    for unit in units {
+        let (mut sign, mut name) = (1, unit.as_str());
+        while let Some(rest) = name.strip_prefix("per ") {
+            sign = -sign;
+            name = rest;
+        }
+        for (i, part) in name.split('/').enumerate() {
+            let sign = if i == 0 { sign } else { -sign };
+            let part = part.replace('²', "^2").replace('³', "^3");
+            let (base, power) = part.split_once('^').unwrap_or((&part, "1"));
+            let Ok(power @ -9..=9) = power.parse::<i32>() else {
+                *powers.entry(part.clone()).or_default() += sign;
+                continue;
+            };
+            let base = if base.len() > 3 {
+                base.strip_suffix('s').unwrap_or(base)
+            } else {
+                base
+            };
+            *powers.entry(base.to_owned()).or_default() += sign * power;
+        }
+    }
+    powers
+        .into_iter()
+        .filter(|(_, power)| *power != 0)
+        .map(|(name, power)| match power {
+            1 => name,
+            p if p > 0 => format!("{name}^{p}"),
+            p => format!("per {name}^{}", -p),
+        })
+        .collect()
+}
+
 /// One evaluated side of an equality.
 struct Side {
     value: Quantity,
@@ -479,14 +717,18 @@ struct Side {
 /// What the side contains that limits a strict comparison.
 #[derive(Clone, Copy, Default)]
 struct Traits {
-    decimals: bool,
     percent: bool,
-    mixed_number: bool,
-    /// Combined relative uncertainty of the decimals, if they were rounded.
-    spread: f64,
+    /// Why a difference on this side is not certain to be an error.
+    doubt: Option<NotChecked>,
+    /// Factor of a percent sign or a word such as `million`.
+    scale: Option<f64>,
+    /// Size of the last written place of the finest decimal.
+    finest: Option<f64>,
     /// Fewest significant figures of a decimal.
     figures: usize,
     numbers: usize,
+    /// Has the number 100.
+    hundred: bool,
 }
 
 enum Verdict {
@@ -494,12 +736,26 @@ enum Verdict {
     Different { left: String, right: String },
 }
 
-fn evaluate_side(items: &[MathNode]) -> Result<Side, NotChecked> {
+/// How points and commas in numbers are read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// `1,234.5`, the only one that can confirm or flag an answer.
+    Point,
+    /// `1.234,5`
+    Comma,
+    /// `1.234` and `1,234` are both one thousand.
+    AllThousands,
+    /// `1.234` and `1,234` are both a little over one.
+    AllDecimal,
+}
+
+fn evaluate_side(items: &[MathNode], format: Format) -> Result<Side, NotChecked> {
     let visible: Vec<&MathNode> = items.iter().filter(|n| !is_blank(n)).collect();
     if visible.is_empty() {
         return Err(NotChecked::Notation);
     }
     let mut eval = Evaluator {
+        format,
         traits: Traits::default(),
     };
     let value = eval.row(&visible)?;
@@ -507,7 +763,7 @@ fn evaluate_side(items: &[MathNode]) -> Result<Side, NotChecked> {
         return Err(NotChecked::Variable);
     }
     let (last_place, figures) = match literal_place(&visible) {
-        Some((place, figures)) => (Some(place), figures),
+        Some((place, figures)) => (Some(place * eval.traits.scale.unwrap_or(1.0)), figures),
         None => (None, 0),
     };
     Ok(Side {
@@ -565,6 +821,7 @@ fn literal_place(visible: &[&MathNode]) -> Option<(f64, usize)> {
             },
         ] if matches!(&**base, MathNode::Number(ten) if ten == "10") => {
             let mut eval = Evaluator {
+                format: Format::Point,
                 traits: Traits::default(),
             };
             let refs: Vec<&MathNode> = power.items().iter().collect();
@@ -582,6 +839,7 @@ fn literal_place(visible: &[&MathNode]) -> Option<(f64, usize)> {
 }
 
 struct Evaluator {
+    format: Format,
     traits: Traits,
 }
 
@@ -597,6 +855,11 @@ impl Evaluator {
             };
             at += 1;
             let next = self.term(items, &mut at)?;
+            // `200 - 20%` is a discount to most writers, and 199.8 to a calculator.
+            let is_one = |q: &Quantity| q.plain.same_as(Number::integer(1));
+            if total.percent != next.percent && !is_one(&total) {
+                self.traits.doubt = Some(NotChecked::Percent);
+            }
             total = total.plus(&if minus { next.negated()? } else { next })?;
         }
         if at < items.len() {
@@ -682,7 +945,8 @@ impl Evaluator {
             }
             let fraction = self.single(items[*at])?;
             value = value.plus(&fraction)?;
-            self.traits.mixed_number = true;
+            // `2 1/2` can also be a product.
+            self.traits.doubt = self.traits.doubt.or(Some(NotChecked::Notation));
             *at += 1;
         }
         while let Some(MathNode::Symbol {
@@ -691,10 +955,7 @@ impl Evaluator {
         }) = items.get(*at)
         {
             value = match *text {
-                "%" => {
-                    self.traits.percent = true;
-                    value
-                }
+                "%" => self.percent(&value)?,
                 "!" => Quantity::number(factorial(value.plain).ok_or(NotChecked::Notation)?),
                 _ => return Err(NotChecked::Notation),
             };
@@ -703,21 +964,58 @@ impl Evaluator {
         Ok(value)
     }
 
+    /// Applies a percent sign.
+    fn percent(&mut self, value: &Quantity) -> Result<Quantity, NotChecked> {
+        self.traits.percent = true;
+        let mut value = value
+            .clone()
+            .over(&Quantity::number(Number::integer(100)))?;
+        value.percent = true;
+        self.scaled(0.01);
+        Ok(value)
+    }
+
+    fn scaled(&mut self, factor: f64) {
+        self.traits.scale = Some(self.traits.scale.unwrap_or(1.0) * factor);
+    }
+
+    /// Value of a unit, a percent, or a number word such as `million`.
+    fn unit(&mut self, text: &str) -> Result<Quantity, NotChecked> {
+        let lower = text.trim().to_lowercase();
+        let (first, rest) = lower.split_once(' ').unwrap_or((&lower, ""));
+        if matches!(first, "percent" | "pct") && rest.is_empty() {
+            return self.percent(&Quantity::number(Number::integer(1)));
+        }
+        let Some((num, den)) = number_word(first) else {
+            return unit_quantity(text);
+        };
+        let size = ExactRat::new(num, den).ok_or(NotChecked::Notation)?;
+        self.scaled(size.to_f64());
+        let size = Quantity::number(Number::Exact(size));
+        if rest.is_empty() {
+            Ok(size)
+        } else {
+            size.times(&unit_quantity(rest)?)
+        }
+    }
+
     fn single(&mut self, node: &MathNode) -> Result<Quantity, NotChecked> {
         if let Some(unit) = unit_text(node) {
-            return unit_quantity(&unit);
+            return self.unit(&unit);
         }
         match node {
             MathNode::Number(text) => {
-                let value = number_value(text).ok_or(NotChecked::Notation)?;
+                let text = &in_point_format(text, self.format).ok_or(NotChecked::NumberFormat)?;
+                let value = number_value(text).ok_or(NotChecked::NumberFormat)?;
                 self.traits.numbers += 1;
+                self.traits.hundred |= text == "100";
+                let mut quantity = Quantity::number(value);
                 if let Some((_, fraction)) = text.split_once('.') {
-                    self.traits.decimals = true;
                     let places = i32::try_from(fraction.len()).unwrap_or(30);
-                    let size = value.to_f64().abs();
-                    if size > 0.0 {
-                        self.traits.spread += 0.5 * 10_f64.powi(-places) / size;
-                    }
+                    let place = 10_f64.powi(-places);
+                    quantity.slack = 0.5 * place;
+                    self.traits.finest =
+                        Some(self.traits.finest.map_or(place, |finest| finest.min(place)));
                     let figures = text
                         .trim_start_matches(['0', '.', ','])
                         .chars()
@@ -728,7 +1026,7 @@ impl Evaluator {
                         least => least.min(figures),
                     };
                 }
-                Ok(Quantity::number(value))
+                Ok(quantity)
             }
             MathNode::Ident(name) if name == "π" => {
                 self.traits.numbers += 1;
@@ -772,13 +1070,60 @@ impl Evaluator {
     }
 }
 
+/// Rewrites a number from `format` to `1,234.5`.
+fn in_point_format(text: &str, format: Format) -> Option<String> {
+    let grouped = |mark: char| {
+        let mut parts = text.split(mark);
+        let first = parts.next().unwrap_or_default();
+        let mut rest = parts.peekable();
+        rest.peek().is_some()
+            && (1..=3).contains(&first.len())
+            && !first.starts_with('0')
+            && rest.all(|g| g.len() == 3)
+    };
+    match format {
+        Format::Point => Some(text.to_owned()),
+        _ if !text.contains([',', '.']) => Some(text.to_owned()),
+        // A number with both marks is not read another way.
+        _ if text.contains(',') && text.contains('.') => None,
+        Format::Comma if text.contains(',') => Some(text.replace(',', ".")),
+        Format::Comma | Format::AllThousands if grouped('.') => Some(text.replace('.', "")),
+        Format::AllDecimal => Some(text.replace(',', ".")),
+        Format::AllThousands => Some(text.to_owned()),
+        Format::Comma => None,
+    }
+    .filter(|t| t.matches('.').count() <= 1)
+}
+
+/// Value of a counting word, as a fraction.
+fn number_word(word: &str) -> Option<(i128, i128)> {
+    Some(match word {
+        "ones" => (1, 1),
+        "tens" => (10, 1),
+        "dozen" | "dozens" => (12, 1),
+        "hundred" | "hundreds" => (100, 1),
+        "thousand" | "thousands" => (1_000, 1),
+        "million" | "millions" => (1_000_000, 1),
+        "billion" | "billions" => (1_000_000_000, 1),
+        "trillion" | "trillions" => (1_000_000_000_000, 1),
+        "tenth" | "tenths" => (1, 10),
+        "hundredth" | "hundredths" => (1, 100),
+        "thousandth" | "thousandths" => (1, 1_000),
+        _ => return None,
+    })
+}
+
 fn number_value(text: &str) -> Option<Number> {
     if text.contains(',') {
         // `3,5` is a list or a decimal comma; only `1,234` is a thousands comma.
         let whole = text.split('.').next().unwrap_or(text);
         let mut groups = whole.split(',');
         let first = groups.next()?;
-        if first.is_empty() || first.len() > 3 || !groups.all(|g| g.len() == 3) {
+        if first.starts_with('0')
+            || first.is_empty()
+            || first.len() > 3
+            || !groups.all(|g| g.len() == 3)
+        {
             return None;
         }
     }
@@ -805,9 +1150,20 @@ fn square_root(value: &Quantity) -> Result<Quantity, NotChecked> {
         && let (Some(num), Some(den)) = (whole_root(r.num), whole_root(r.den))
         && let Some(root) = ExactRat::new(num, den)
     {
-        return Ok(Quantity::number(Number::Exact(root)));
+        return Ok(rooted(Number::Exact(root), value.slack));
     }
-    Ok(Quantity::number(Number::Approximate(size.sqrt())))
+    Ok(rooted(Number::Approximate(size.sqrt()), value.slack))
+}
+
+fn rooted(root: Number, slack: f64) -> Quantity {
+    let size = root.to_f64();
+    let mut out = Quantity::number(root);
+    out.slack = if size > 0.0 {
+        slack / (2.0 * size)
+    } else {
+        slack
+    };
+    out
 }
 
 fn whole_root(value: i128) -> Option<i128> {
@@ -905,15 +1261,20 @@ fn unit_quantity(unit: &str) -> Result<Quantity, NotChecked> {
     Ok(Quantity {
         plain: one,
         si: parse_si_unit(unit).map(|u| (Number::Exact(u.scale_to_si), u.dimension)),
-        units: vec![words.join(" ")],
+        units: simplified_units(&[words.join(" ")]),
         mixed: false,
+        slack: 0.0,
+        percent: false,
     })
 }
 
 fn compare(left: &Side, right: &Side, approximate: bool) -> Result<Verdict, NotChecked> {
     if left.last_place.is_some() && right.last_place.is_some() {
-        let converts = !left.value.units.is_empty() && !right.value.units.is_empty();
-        if !converts || left.value.units == right.value.units {
+        let converts = (!left.value.units.is_empty() && !right.value.units.is_empty())
+            || left.traits.scale != right.traits.scale;
+        if !converts
+            || (left.value.units == right.value.units && left.traits.scale == right.traits.scale)
+        {
             return Err(NotChecked::NoCalculation);
         }
     }
@@ -921,26 +1282,64 @@ fn compare(left: &Side, right: &Side, approximate: bool) -> Result<Verdict, NotC
     let Some((a, b)) = a.zip(b) else {
         return Ok(Verdict::Same);
     };
-    if left.traits.percent || right.traits.percent {
-        let hundred = Number::integer(100);
-        let scaled = a.times(hundred).is_ok_and(|v| v.same_as(b))
-            || b.times(hundred).is_ok_and(|v| v.same_as(a));
-        return if scaled {
-            Ok(Verdict::Same)
-        } else {
-            Err(NotChecked::Notation)
-        };
+    if let Some(doubt) = left.traits.doubt.or(right.traits.doubt) {
+        return Err(doubt);
     }
-    if left.traits.mixed_number || right.traits.mixed_number {
-        return Err(NotChecked::Notation);
+    // `3/5 × 100 = 60%` multiplies by 100 and also writes the sign.
+    let twice = |work: &Side, answer: &Side| {
+        work.traits.hundred
+            && !work.traits.percent
+            && answer.traits.percent
+            && answer.last_place.is_some()
+    };
+    if twice(left, right) || twice(right, left) {
+        let hundred = Number::integer(100);
+        let (work, answer, x, y) = if twice(left, right) {
+            (left, right, a, b)
+        } else {
+            (right, left, b, a)
+        };
+        let answer = Side {
+            last_place: answer.last_place.map(|p| p * 100.0),
+            value: answer.value.clone(),
+            traits: Traits {
+                percent: false,
+                ..answer.traits
+            },
+            ..*answer
+        };
+        return decide(work, &answer, x, y.times(hundred)?, approximate);
+    }
+    decide(left, right, a, b, approximate)
+}
+
+/// Compares two numbers, where either side may be rounded.
+fn decide(
+    left: &Side,
+    right: &Side,
+    a: Number,
+    b: Number,
+    approximate: bool,
+) -> Result<Verdict, NotChecked> {
+    if a.same_as(b) {
+        return Ok(Verdict::Same);
     }
     match rounding(left, right, a, b, approximate) {
         Some(true) => Ok(Verdict::Same),
         Some(false) => Err(NotChecked::Rounding),
-        None => Ok(Verdict::Different {
-            left: a.shown(),
-            right: b.shown(),
-        }),
+        None => {
+            let percent = [left, right]
+                .iter()
+                .any(|s| s.last_place.is_some() && s.traits.percent);
+            let show = |n: Number| match n.times(Number::integer(100)) {
+                Ok(hundredfold) if percent => format!("{}%", hundredfold.shown()),
+                _ => n.shown(),
+            };
+            Ok(Verdict::Different {
+                left: show(a),
+                right: show(b),
+            })
+        }
     }
 }
 
@@ -958,7 +1357,7 @@ fn comparable(left: &Side, right: &Side) -> Result<Pair, NotChecked> {
         if a.same_as(b) {
             return Ok((None, None));
         }
-        if plain_same {
+        if plain_same && !l.mixed && !r.mixed {
             return Err(NotChecked::Units);
         }
         // Use the written numbers when both sides share a scale, so rounding can be judged.
@@ -972,21 +1371,46 @@ fn comparable(left: &Side, right: &Side) -> Result<Pair, NotChecked> {
         let scale = b.over(r.plain)?;
         return Ok((Some(a.over(scale)?), Some(r.plain)));
     }
+    if l.mixed || r.mixed {
+        // `5 km + 300 m = 305` adds the numbers and forgets the units.
+        let (sum, answer) = if l.mixed { (l, r) } else { (r, l) };
+        return match sum.si {
+            Some((value, _)) if plain_same && answer.units.is_empty() => {
+                Ok((Some(value), Some(answer.plain)))
+            }
+            _ => Err(NotChecked::Units),
+        };
+    }
+    if both_units && l.units != r.units {
+        return Err(NotChecked::Units);
+    }
     if plain_same {
         return Ok((None, None));
-    }
-    if l.mixed || r.mixed || (both_units && l.units != r.units) {
-        return Err(NotChecked::Units);
     }
     // `5 × 3 = 16 cm²` leaves the units off the work. The reverse may hide a conversion.
     let unit_on_answer =
         |work: &Side, answer: &Side| work.value.units.is_empty() && answer.last_place.is_some();
     let same_units = l.units == r.units;
-    if same_units || unit_on_answer(left, right) || unit_on_answer(right, left) {
+    if same_units {
+        Ok((Some(l.plain), Some(r.plain)))
+    } else if unit_on_answer(left, right) || unit_on_answer(right, left) {
+        if may_convert(l.plain.to_f64(), r.plain.to_f64()) {
+            return Err(NotChecked::Units);
+        }
         Ok((Some(l.plain), Some(r.plain)))
     } else {
         Err(NotChecked::Units)
     }
+}
+
+/// Whether two sizes may differ by a unit, as in `1/4 = 25 cents` or `1/4 = 15 minutes`.
+fn may_convert(a: f64, b: f64) -> bool {
+    let (small, large) = (a.abs().min(b.abs()), a.abs().max(b.abs()));
+    if small == 0.0 {
+        return false;
+    }
+    let ratio = large / small;
+    ratio >= 10.0 || (ratio > 1.5 && (ratio - ratio.round()).abs() <= 0.01 * ratio)
 }
 
 /// `Some(true)` when the numbers agree to the written places, `Some(false)` when rounding may
@@ -996,7 +1420,7 @@ fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) 
     let gap = (x - y).abs();
     let relative = relative_gap(x, y);
     let inexact = |n: Number| matches!(n, Number::Approximate(_));
-    let decimals = left.traits.decimals || right.traits.decimals;
+    let decimals = left.traits.finest.is_some() || right.traits.finest.is_some();
     let (work, answer) = if right.last_place.is_some() {
         (left, right)
     } else {
@@ -1015,8 +1439,20 @@ fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) 
         if gap < place * (1.0 - 1e-9) {
             return Some(false);
         }
-        // More figures than the inputs carry means the writer kept unrounded values.
-        if answer.figures > work.traits.figures && relative <= work.traits.spread {
+        // More figures or places than the inputs carry means the writer kept unrounded values.
+        let size = work.value.plain.to_f64().abs();
+        let scale = if size > 0.0 {
+            work_value.to_f64().abs() / size
+        } else {
+            1.0
+        };
+        let finer = work
+            .traits
+            .finest
+            .is_some_and(|finest| place < finest * scale * (1.0 - 1e-9));
+        if (finer || answer.figures > work.traits.figures)
+            && gap <= work.value.slack * scale * (1.0 + 1e-9)
+        {
             return Some(false);
         }
     } else if relative < 0.01 && !(a.is_whole() && b.is_whole()) {

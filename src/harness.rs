@@ -1392,6 +1392,13 @@ fn evaluate_draft_checks(
     }
 
     let formulas = recompute_markdown(&draft);
+    if !formulas.partly_checked.is_empty() {
+        let _ = writeln!(
+            out,
+            "Formulas recomputed only in part: {}.",
+            formulas.partly_checked.len()
+        );
+    }
     if !formulas.not_checked.is_empty() {
         let _ = writeln!(
             out,
@@ -3929,7 +3936,7 @@ pub fn verify_inline_arithmetic_in_text(text: &str) -> (usize, Vec<String>) {
         }
     }
     let formulas = recompute_document(&doc);
-    checked += formulas.checked;
+    checked += formulas.recomputed();
     mismatches.extend(formulas.mismatches);
     (checked, mismatches)
 }

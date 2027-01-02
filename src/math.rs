@@ -15,7 +15,9 @@ mod text;
 
 mod spans;
 
-pub use spans::{MathDocument, MathSpan, Piece, markdown_math_to_speech, markdown_math_to_unicode};
+pub use spans::{
+    MathDocument, MathSpan, Piece, ScriptPlace, markdown_math_to_speech, markdown_math_to_unicode,
+};
 
 /// Longest formula source that is parsed, in bytes. Longer input is left as it is.
 pub const MAX_FORMULA_BYTES: usize = 8 * 1024;
@@ -213,6 +215,12 @@ impl std::error::Error for MathError {}
 /// Returns [`MathError`] when the source is too long, too deep, malformed, or uses a command
 /// outside the supported subset.
 pub fn parse_math(source: &str) -> Result<MathNode, MathError> {
+    parse_with_tex(source).map(|(node, _)| node)
+}
+
+/// Parses a formula and returns it with TeX that other tools read the same way: `x^10` becomes
+/// `x^{10}`, and `\ce{}` is written out.
+fn parse_with_tex(source: &str) -> Result<(MathNode, String), MathError> {
     if source.len() > MAX_FORMULA_BYTES {
         return Err(MathError::TooLong);
     }
@@ -221,6 +229,7 @@ pub fn parse_math(source: &str) -> Result<MathNode, MathError> {
         pos: 0,
         depth: 0,
         upright: false,
+        edits: Vec::new(),
     };
     let node = parser.parse_cells(None)?;
     if parser.pos < parser.chars.len() {
@@ -229,7 +238,15 @@ pub fn parse_math(source: &str) -> Result<MathNode, MathError> {
     if node.is_empty() {
         return Err(MathError::Malformed("empty formula"));
     }
-    Ok(node)
+    let mut tex = String::with_capacity(source.len());
+    let mut at = 0usize;
+    for (start, end, text) in &parser.edits {
+        tex.extend(&parser.chars[at..*start]);
+        tex.push_str(text);
+        at = *end;
+    }
+    tex.extend(&parser.chars[at..]);
+    Ok((node, tex))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,6 +262,8 @@ struct Parser {
     pos: usize,
     depth: usize,
     upright: bool,
+    /// Source ranges that other tools would read differently, with what to write instead.
+    edits: Vec<(usize, usize, String)>,
 }
 
 impl Parser {
@@ -316,8 +335,15 @@ impl Parser {
                     if matches!(name.as_str(), "\\" | "end" | "right" | "cr") {
                         break;
                     }
-                    if matches!(name.as_str(), "middle") {
+                    // These change only the look. Dropping them here keeps the limits of
+                    // `\sum\limits_{i}` on the sum.
+                    if is_layout_only(&name) {
+                        let start = self.pos;
                         self.skip_command(&name);
+                        if name == "limits" || name == "nolimits" {
+                            // Not every tool knows these.
+                            self.edits.push((start, self.pos, String::new()));
+                        }
                         continue;
                     }
                     let node = self.parse_command(&name)?;
@@ -408,7 +434,19 @@ impl Parser {
     fn parse_script(&mut self, items: &mut Vec<MathNode>) -> Result<(), MathError> {
         let is_sup = self.peek() == Some('^');
         self.pos += 1;
-        let arg = Box::new(self.parse_arg(true)?);
+        let on_text = items.last().is_some_and(is_upright);
+        let start = self.pos;
+        let arg = Box::new(match self.take_bare_script(on_text)? {
+            Some(arg) => {
+                if self.pos - start > 1 {
+                    let source: String = self.chars[start..self.pos].iter().collect();
+                    self.edits
+                        .push((start, self.pos, format!("{{{}}}", source.trim())));
+                }
+                arg
+            }
+            None => self.parse_arg()?,
+        });
         let attaches = match items.last() {
             None | Some(MathNode::Space(_)) => false,
             Some(MathNode::Symbol { class, .. }) => !matches!(
@@ -435,9 +473,55 @@ impl Parser {
         Ok(())
     }
 
-    /// Parses one argument. In a script, `x^10` and `x^-1` take the whole number, which is
-    /// what the writer means even though TeX would take one character.
-    fn parse_arg(&mut self, script: bool) -> Result<MathNode, MathError> {
+    /// Takes a script without braces. `x^10`, `x^1.5` and `x^-1` take the whole number and `e^-x`
+    /// takes the letter too, which is what the writer means even though TeX would take one
+    /// character. A charge on upright text, as in `\text{OH}^-`, stays a sign.
+    fn take_bare_script(&mut self, on_text: bool) -> Result<Option<MathNode>, MathError> {
+        let start = self.pos;
+        self.skip_spaces();
+        let negative = matches!(self.peek(), Some('-' | '−'));
+        if negative {
+            self.pos += 1;
+        }
+        let arg = match self.peek() {
+            Some(c) if c.is_ascii_digit() => {
+                let mut number = self.take_digits();
+                if self.peek() == Some('.') && self.peek_at(1).is_some_and(|d| d.is_ascii_digit()) {
+                    self.pos += 1;
+                    number.push('.');
+                    number.push_str(&self.take_digits());
+                }
+                MathNode::Number(number)
+            }
+            Some(c) if negative && !on_text && c.is_alphabetic() => {
+                self.pos += 1;
+                // `e^-kt` can mean two things.
+                if self.peek().is_some_and(char::is_alphanumeric) {
+                    return Err(MathError::Malformed("exponent without braces"));
+                }
+                MathNode::Ident(c.to_string())
+            }
+            Some('\\') if negative && !on_text => {
+                if self.command_name().is_some_and(|n| greek(&n).is_some()) {
+                    return Err(MathError::Malformed("exponent without braces"));
+                }
+                self.pos = start;
+                return Ok(None);
+            }
+            _ => {
+                self.pos = start;
+                return Ok(None);
+            }
+        };
+        Ok(Some(if negative {
+            MathNode::Row(vec![MathNode::symbol("−", SymbolClass::Binary), arg])
+        } else {
+            arg
+        }))
+    }
+
+    /// Parses one argument: a group, a command or a single character.
+    fn parse_arg(&mut self) -> Result<MathNode, MathError> {
         self.skip_spaces();
         self.enter()?;
         let node = match self.peek() {
@@ -460,20 +544,9 @@ impl Parser {
             Some('}' | ']' | '&' | '^' | '_' | '$' | '#') => {
                 return Err(MathError::Malformed("missing argument"));
             }
-            Some('-') if script && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) => {
-                self.pos += 1;
-                MathNode::Row(vec![
-                    MathNode::symbol("−", SymbolClass::Binary),
-                    MathNode::Number(self.take_digits()),
-                ])
-            }
             Some(c) if c.is_ascii_digit() => {
-                if script {
-                    MathNode::Number(self.take_digits())
-                } else {
-                    self.pos += 1;
-                    MathNode::Number(c.to_string())
-                }
+                self.pos += 1;
+                MathNode::Number(c.to_string())
             }
             Some(_) => self.parse_plain()?,
         };
@@ -547,6 +620,10 @@ impl Parser {
             return Ok(MathNode::Text(run));
         }
         self.pos += 1;
+        if c == '%' {
+            // A bare percent sign starts a comment in TeX.
+            self.edits.push((self.pos - 1, self.pos, r"\%".into()));
+        }
         if let Some((text, class)) = plain_symbol(c) {
             return Ok(MathNode::symbol(text, class));
         }
@@ -571,23 +648,20 @@ impl Parser {
             return Ok(MathNode::Func(func.into()));
         }
         if let Some(kind) = accent(name) {
-            return Ok(MathNode::Accent(kind, Box::new(self.parse_arg(false)?)));
+            return Ok(MathNode::Accent(kind, Box::new(self.parse_arg()?)));
         }
         match name {
             "," | ":" | ";" | " " | ">" | "thinspace" | "medspace" | "thickspace" => {
                 Ok(MathNode::Space(false))
             }
             "quad" | "qquad" => Ok(MathNode::Space(true)),
-            "!" | "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits"
-            | "nonumber" | "notag" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl"
-            | "Bigr" | "biggl" | "biggr" => Ok(MathNode::Row(Vec::new())),
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
-                let num = Box::new(self.parse_arg(false)?);
-                Ok(MathNode::Fraction(num, Box::new(self.parse_arg(false)?)))
+                let num = Box::new(self.parse_arg()?);
+                Ok(MathNode::Fraction(num, Box::new(self.parse_arg()?)))
             }
             "binom" | "dbinom" | "tbinom" => {
-                let top = Box::new(self.parse_arg(false)?);
-                Ok(MathNode::Binomial(top, Box::new(self.parse_arg(false)?)))
+                let top = Box::new(self.parse_arg()?);
+                Ok(MathNode::Binomial(top, Box::new(self.parse_arg()?)))
             }
             "sqrt" => self.parse_root(),
             "text" | "textrm" | "textbf" | "textit" | "textnormal" | "mbox" | "textsf" => {
@@ -595,7 +669,7 @@ impl Parser {
             }
             "operatorname" => Ok(MathNode::Func(self.take_text_group()?)),
             "mathrm" | "mathsf" | "mathit" | "mathnormal" | "rm" => self.parse_upright(name),
-            "mathbf" | "boldsymbol" | "bm" => match self.parse_arg(false)? {
+            "mathbf" | "boldsymbol" | "bm" => match self.parse_arg()? {
                 MathNode::Ident(letter) => Ok(MathNode::Bold(letter)),
                 other => Ok(other),
             },
@@ -607,16 +681,16 @@ impl Parser {
             }
             "left" => self.parse_left_right(),
             "overset" | "stackrel" => {
-                let over = Box::new(self.parse_arg(false)?);
-                let base = Box::new(self.parse_arg(false)?);
+                let over = Box::new(self.parse_arg()?);
+                let base = Box::new(self.parse_arg()?);
                 Ok(MathNode::Over { base, over })
             }
             "xrightarrow" => Ok(MathNode::Over {
-                over: Box::new(self.parse_arg(false)?),
+                over: Box::new(self.parse_arg()?),
                 base: Box::new(MathNode::symbol("→", SymbolClass::Relation)),
             }),
             "pmod" => {
-                let modulus = self.parse_arg(false)?;
+                let modulus = self.parse_arg()?;
                 Ok(MathNode::Row(vec![
                     MathNode::Space(false),
                     MathNode::Fenced {
@@ -629,8 +703,11 @@ impl Parser {
             "tag" => Ok(MathNode::Text(format!(" ({})", self.take_text_group()?))),
             "not" => self.parse_not(),
             "ce" => {
+                let start = self.pos - 1 - name.len();
                 let source = self.take_raw_group()?;
-                parse_chemistry(&source)
+                let (node, tex) = parse_chemistry(&source)?;
+                self.edits.push((start, self.pos, tex));
+                Ok(node)
             }
             "begin" => self.parse_environment(),
             _ => Err(MathError::Unsupported(format!("\\{name}"))),
@@ -677,7 +754,7 @@ impl Parser {
         };
         Ok(MathNode::Root {
             index,
-            body: Box::new(self.parse_arg(false)?),
+            body: Box::new(self.parse_arg()?),
         })
     }
 
@@ -687,7 +764,7 @@ impl Parser {
         }
         let before = self.upright;
         self.upright = name != "mathit" && name != "mathnormal";
-        let node = self.parse_arg(false);
+        let node = self.parse_arg();
         self.upright = before;
         node
     }
@@ -886,8 +963,30 @@ impl Parser {
     }
 }
 
+/// TeX for a sign that stands right after an atom. It is a charge only at the end of a species,
+/// and a minus between two atoms is a bond.
+fn chemistry_sign(sign: char, rest: &[char]) -> Result<String, MathError> {
+    let after: String = rest.iter().take(4).collect();
+    let ends = after.is_empty()
+        || after.starts_with(|c: char| c.is_whitespace() || matches!(c, ')' | ']'))
+        || ["(aq)", "(s)", "(l)", "(g)", "->", "<-", "<=>"]
+            .iter()
+            .any(|end| after.starts_with(end));
+    if ends {
+        Ok(format!("^{{{sign}}}"))
+    } else if sign == '-'
+        && after.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '(' | '['))
+    {
+        Ok(BOND.to_string())
+    } else {
+        Err(MathError::Unsupported("\\ce charge".into()))
+    }
+}
+
 /// Parses the everyday part of `\ce{...}`: formulas, counts, charges, states and arrows.
-fn parse_chemistry(source: &str) -> Result<MathNode, MathError> {
+///
+/// Returns the formula and the plain TeX for it.
+fn parse_chemistry(source: &str) -> Result<(MathNode, String), MathError> {
     let chars: Vec<char> = source.trim().chars().collect();
     let mut latex = String::new();
     let mut i = 0usize;
@@ -937,9 +1036,7 @@ fn parse_chemistry(source: &str) -> Result<MathNode, MathError> {
                 continue;
             }
             '+' | '-' if i > 0 && !chars[i - 1].is_whitespace() => {
-                latex.push_str("^{");
-                latex.push(c);
-                latex.push('}');
+                latex.push_str(&chemistry_sign(c, &chars[i + 1..])?);
             }
             '^' | '_' => {
                 latex.push(c);
@@ -971,7 +1068,45 @@ fn parse_chemistry(source: &str) -> Result<MathNode, MathError> {
         }
         i += 1;
     }
-    parse_math(&latex)
+    let (node, tex) = parse_with_tex(&latex)?;
+    Ok((node, tex.replace(BOND, r"\text{-}").trim_end().to_owned()))
+}
+
+/// Whether the item is upright text such as `\text{OH}`, with or without scripts.
+fn is_upright(node: &MathNode) -> bool {
+    match node {
+        MathNode::Text(_) => true,
+        MathNode::Script { base, .. } => is_upright(base),
+        _ => false,
+    }
+}
+
+/// Unicode hyphen that stands for a single bond between two atoms.
+const BOND: char = '\u{2010}';
+
+/// Commands that only change size or placement.
+fn is_layout_only(name: &str) -> bool {
+    matches!(
+        name,
+        "!" | "displaystyle"
+            | "textstyle"
+            | "scriptstyle"
+            | "limits"
+            | "nolimits"
+            | "nonumber"
+            | "notag"
+            | "middle"
+            | "big"
+            | "Big"
+            | "bigg"
+            | "Bigg"
+            | "bigl"
+            | "bigr"
+            | "Bigl"
+            | "Bigr"
+            | "biggl"
+            | "biggr"
+    )
 }
 
 fn bracket_partner(open: &str) -> Option<&'static str> {
@@ -997,6 +1132,7 @@ fn plain_symbol(c: char) -> Option<(&'static str, SymbolClass)> {
         '×' => ("×", Binary),
         '÷' => ("÷", Binary),
         '·' | '⋅' => ("·", Binary),
+        BOND => ("-", Ordinary),
         '±' => ("±", Binary),
         '/' => ("/", Slash),
         '=' => ("=", Relation),
@@ -1240,5 +1376,7 @@ fn alphabet_letter(style: &str, letter: &str) -> Option<String> {
         .map(String::from)
 }
 
+#[cfg(test)]
+mod regression_tests;
 #[cfg(test)]
 mod tests;
