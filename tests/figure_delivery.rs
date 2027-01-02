@@ -228,6 +228,72 @@ fn retune_keeps_the_figures_of_the_archived_draft() {
     assert!(copies >= 2, "{copies} copies");
 }
 
+#[test]
+fn a_blocked_figures_folder_does_not_cost_the_deliverable() {
+    let temp = Temp::new("blocked");
+    let (data, intake) = take_in(&temp, "# Pets\n1. Draw a bar graph.\n");
+    let output = intake.layout.output_dir().to_path_buf();
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("figures"), "in the way").unwrap();
+    let route = Writer {
+        draft: format!("## Pets\n\nDogs won the survey.\n\n```figure\n{PETS}\n```\n"),
+        writing_prompts: Mutex::new(Vec::new()),
+    };
+    let opts = PipelineRunOptions {
+        writer: (&route, "mock-model".into()),
+        judge: (&route, "mock-model".into()),
+        versions: 1,
+        max_loops: 0,
+        voice: VoiceOptions::default(),
+        resume: false,
+    };
+    let result = run_full_pipeline(&data, &intake.layout, &opts).expect("pipeline");
+    let text = fs::read_to_string(result.delivery.deliverable_path).expect("deliverable");
+    assert!(text.contains("Dogs won the survey."), "{text}");
+    assert!(
+        text.contains("Figure 1 could not be drawn") && !text.contains("figure-1.svg"),
+        "{text}"
+    );
+    let handoff = fs::read_to_string(output.join("handoff.md")).expect("handoff");
+    assert!(
+        handoff.contains("`figure-1` was NOT drawn") && handoff.contains("could not be written"),
+        "{handoff}"
+    );
+    assert!(!handoff.contains("Fix `figures/"), "{handoff}");
+    let kept = fs::read_to_string(output.join("figures")).unwrap();
+    assert_eq!(kept, "in the way");
+}
+
+#[test]
+fn a_study_guide_retune_still_reports_the_figures() {
+    let temp = Temp::new("guide");
+    let (data, intake) = take_in(&temp, "# Pets\n1. Draw a bar graph.\n");
+    let route = Writer {
+        draft: format!(
+            "## Pets\n\nHere.\n\n```figure\n{PETS}\n```\n\nAnd.\n\n```figure\n{IMPOSSIBLE}\n```\n"
+        ),
+        writing_prompts: Mutex::new(Vec::new()),
+    };
+    let opts = PipelineRunOptions {
+        writer: (&route, "mock-model".into()),
+        judge: (&route, "mock-model".into()),
+        versions: 1,
+        max_loops: 0,
+        voice: VoiceOptions::default(),
+        resume: false,
+    };
+    run_full_pipeline(&data, &intake.layout, &opts).expect("pipeline");
+    let feedback = "Redo the study guide";
+    run_retune(&intake.layout, feedback, None, None, &opts.voice).expect("retune");
+    let handoff = fs::read_to_string(intake.layout.handoff_path()).expect("handoff");
+    assert!(
+        handoff.contains("`figure-2` was NOT drawn") && handoff.contains("`figures/figure-1.svg`"),
+        "{handoff}"
+    );
+    let guide = fs::read_to_string(intake.layout.study_guide_path()).expect("guide");
+    assert!(!guide.contains("\"kind\""), "{guide}");
+}
+
 /// Writes an impossible figure, tries to finish, then repairs it.
 struct Agent {
     turn: AtomicU64,
@@ -394,6 +460,13 @@ fn the_command_draws_a_file_and_standard_input() {
     assert_eq!(fs::read_to_string(&svg).unwrap(), render(PETS).unwrap().svg);
     // Drawing again replaces our own file.
     assert_eq!(cli(&["figure", &spec], "").0, 0);
+
+    // Not when somebody changed it.
+    let edited = fs::read_to_string(&svg).unwrap().replace("Dog", "Hound");
+    fs::write(&svg, &edited).unwrap();
+    let (code, _, err) = cli(&["figure", &spec], "");
+    assert!(code == 2 && err.contains("edited"), "{code} {err}");
+    assert_eq!(fs::read_to_string(&svg).unwrap(), edited);
 
     let named = temp.0.join("other.svg").to_string_lossy().into_owned();
     let (code, out, _) = cli(&["figure", "-", "--out", &named, "--json"], PETS);

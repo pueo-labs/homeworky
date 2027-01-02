@@ -19,20 +19,23 @@
 mod blocks;
 mod canvas;
 mod charts;
+mod claims;
 pub mod cli;
 mod counting;
 mod diagram;
 mod expr;
+mod fences;
 mod geometry;
 mod number;
 mod number_line;
 mod plane;
 mod plot;
+mod requests;
 mod spec;
 
 pub use blocks::{
-    DrawnFigure, FigureProblem, RenderedBlocks, check_blocks, keep_blocks_note, keeps_figures,
-    prose_only, render_blocks, same_blocks, write_figures, writer_note,
+    DrawnFigure, FigureProblem, RenderedBlocks, blocks_not_saved, check_blocks, keep_blocks_note,
+    keeps_figures, prose_only, render_blocks, same_blocks, write_figures, writer_note,
 };
 
 use crate::json;

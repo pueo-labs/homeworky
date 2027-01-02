@@ -155,8 +155,9 @@ pub(super) fn bar(value: &JsonValue, title: &str) -> Result<Drawn, String> {
     let low = bars.cells().map(|b| b.2 - b.3).fold(0.0, f64::min);
     let high = bars.cells().map(|b| b.2 + b.3).fold(0.0, f64::max);
     // Zero is always on the axis, so bar length is proportional to the value.
-    let scale = if low == 0.0 && high == 0.0 {
-        Scale::covering(0.0, 1.0, 5.0)?
+    let high = if low == 0.0 && high == 0.0 { 1.0 } else { high };
+    let scale = if bars.cells().all(|b| b.2.fract() == 0.0) {
+        Scale::counting(low, high, 6.0)?
     } else {
         Scale::covering(low, high, 6.0)?
     };
@@ -610,7 +611,8 @@ pub(super) fn scatter(value: &JsonValue, title: &str) -> Result<Drawn, String> {
 struct Fit {
     slope: f64,
     intercept: f64,
-    r2: f64,
+    /// `None` when all y values are the same, because there is no variation to explain.
+    r2: Option<f64>,
 }
 
 /// Ordinary least squares.
@@ -631,21 +633,36 @@ fn least_squares(samples: &[Sample]) -> Result<Fit, String> {
     if sxx <= 0.0 {
         return Err("a best fit line needs points with different x values".into());
     }
+    // Adding up equal values leaves a tiny remainder, which is not variation.
+    if syy <= n * my * my * 1e-24 {
+        return Ok(Fit {
+            slope: 0.0,
+            intercept: points[0].1,
+            r2: None,
+        });
+    }
     let slope = sxy / sxx;
     Ok(Fit {
         slope,
         intercept: slope.mul_add(-mx, my),
-        r2: if syy > 0.0 {
-            sxy * sxy / (sxx * syy)
-        } else {
-            1.0
-        },
+        r2: Some(sxy * sxy / (sxx * syy)),
     })
 }
 
 impl Fit {
+    /// The equation, with R squared when there is one.
+    fn describe(&self) -> String {
+        let equation = self.equation();
+        self.r2.map_or(equation.clone(), |r2| {
+            format!("{equation}, R\u{b2} {}", equals_rounded(r2))
+        })
+    }
+
     fn equation(&self) -> String {
         let short = |v: f64| show(format!("{v:.3e}").parse().unwrap_or(v));
+        if self.r2.is_none() {
+            return format!("y = {}", show(self.intercept));
+        }
         let sign = if self.intercept < 0.0 {
             "\u{2212}"
         } else {
@@ -739,8 +756,18 @@ fn xy_chart(value: &JsonValue, title: &str, joined: bool) -> Result<Drawn, Strin
         }
     };
     let y = pick_scale(&f, "y_range", "y_scale", &ys, true)?;
-    let cut = !y.log && y.low > 0.0;
-    let start = show(y.low);
+    let cut = if y.log {
+        None
+    } else if y.low > 0.0 {
+        Some(format!(
+            "The vertical axis starts at {}, not 0.",
+            show(y.low)
+        ))
+    } else if y.high < 0.0 {
+        Some("The vertical axis does not include 0.".to_owned())
+    } else {
+        None
+    };
 
     let mut c = Canvas::new(title);
     c.halo = true;
@@ -760,11 +787,7 @@ fn xy_chart(value: &JsonValue, title: &str, joined: bool) -> Result<Drawn, Strin
         entries.push((
             0,
             Swatch::DashedLine,
-            format!(
-                "Best fit: {}, R\u{b2} {}",
-                fit.equation(),
-                equals_rounded(fit.r2)
-            ),
+            format!("Best fit: {}", fit.describe()),
         ));
     }
     let first = c.top;
@@ -799,24 +822,15 @@ fn xy_chart(value: &JsonValue, title: &str, joined: bool) -> Result<Drawn, Strin
     if has_errors {
         bottom = note(&mut c, bottom, &format!("Error bars: {error_label}"));
     }
-    if cut {
-        bottom = note(
-            &mut c,
-            bottom,
-            &format!("The vertical axis starts at {start}, not 0."),
-        );
+    if let Some(cut) = &cut {
+        bottom = note(&mut c, bottom, cut);
     }
     let mut alt = xy_alt(&series, &names, joined, &x_label, &y_label);
     if has_errors {
         let _ = write!(alt, " Error bars: {error_label}.");
     }
     if let Some(fit) = &fit {
-        let _ = write!(
-            alt,
-            " Calculated best fit line: {}, R\u{b2} {}.",
-            fit.equation(),
-            equals_rounded(fit.r2)
-        );
+        let _ = write!(alt, " Calculated best fit line: {}.", fit.describe());
     }
     if plot.y.log || plot.x.log {
         alt.push_str(" Logarithmic scale.");
@@ -971,8 +985,7 @@ pub(super) fn histogram(value: &JsonValue, title: &str) -> Result<Drawn, String>
         if v.abs() < width * 1e-9 { 0.0 } else { v }
     };
     let most = counts.iter().copied().fold(0.0, f64::max);
-    let mut y = Scale::covering(0.0, most.max(1.0), 6.0)?;
-    y.ticks.retain(|(v, _)| (v - v.round()).abs() < 1e-9);
+    let y = Scale::counting(0.0, most.max(1.0), 6.0)?;
     let x = Scale {
         low: start,
         high: width.mul_add(n, start),

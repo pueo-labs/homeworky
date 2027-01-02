@@ -1,7 +1,8 @@
 //! Number lines with points, intervals and jumps.
 
 use super::canvas::{Anchor, Canvas, INK, Rect, SIZE, SOFT, STYLES, WIDTH, text_width};
-use super::number::{Num, Ticks, leading_number, show};
+use super::claims::{claim, contradicts};
+use super::number::{Num, Ticks, show};
 use super::spec::Fields;
 use super::{Drawn, top};
 use crate::json::JsonValue;
@@ -115,9 +116,7 @@ fn read(f: &Fields<'_>) -> Result<Content, String> {
             return Err(format!("jump {} does not move", i + 1));
         }
         let mut label = p.text("label")?;
-        if let Some(n) = leading_number(&label)
-            && (n.abs() - size.abs()).abs() > size.abs() * 1e-6
-        {
+        if claim(&label).is_some_and(|c| !c.allows_move(size)) {
             return Err(format!(
                 "jump {} is labeled {label} but moves {}",
                 i + 1,
@@ -181,7 +180,7 @@ fn axis(f: &Fields<'_>, content: &Content) -> Result<(f64, f64, TickList), Strin
         stepped(lo, hi, step)?
     } else {
         let ticks = if auto {
-            let (ticks, low, high) = Ticks::covering(lo, hi, 16.0)?;
+            let (ticks, low, high) = Ticks::covering(lo, hi, 16.0, false)?;
             (lo, hi) = (low, high);
             ticks
         } else {
@@ -464,9 +463,7 @@ fn point_lanes(
     let mut out = Vec::new();
     for i in order {
         let p = &points[i];
-        if let Some(n) = leading_number(&p.label)
-            && (n - p.value.value).abs() > p.value.value.abs() * 1e-3 + 1e-9
-        {
+        if contradicts(&p.label, p.value.value) {
             return Err(format!(
                 "the point at {} is labeled {}",
                 p.value.show(),

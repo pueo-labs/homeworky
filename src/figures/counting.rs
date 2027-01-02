@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 
 use super::canvas::{Anchor, Canvas, INK, MARGIN, Rect, SIZE, STYLES, WIDTH, px, text_width, wrap};
-use super::number::{leading_number, show};
+use super::claims::contradicts;
 use super::spec::{Fields, number};
 use super::{Drawn, top};
 use crate::json::JsonValue;
@@ -415,22 +415,13 @@ fn read_fraction(item: &JsonValue, at: &str) -> Result<Fraction, String> {
     if fraction.wholes() > 6 {
         return Err(format!("{at} needs more than 6 wholes"));
     }
-    if let Some((a, b)) = fraction.label.split_once('/')
-        && let (Ok(a), Ok(b)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
-        && u64::from(a) * u64::from(fraction.parts) != u64::from(b) * u64::from(fraction.shaded)
-    {
+    if contradicts(
+        &fraction.label,
+        f64::from(fraction.shaded) / f64::from(fraction.parts),
+    ) {
         return Err(format!(
             "{at} is labeled {} but shows {}",
             fraction.label,
-            fraction.name()
-        ));
-    }
-    if let Some(n) = leading_number(&fraction.label)
-        && (n - f64::from(fraction.shaded) / f64::from(fraction.parts)).abs() > 1e-6
-    {
-        return Err(format!(
-            "{at} is labeled {} but shows {}",
-            show(n),
             fraction.name()
         ));
     }

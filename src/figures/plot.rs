@@ -51,13 +51,22 @@ impl Scale {
 
     /// A linear axis rounded outward so every value fits between the first and last tick.
     pub(super) fn covering(low: f64, high: f64, target: f64) -> Result<Self, String> {
+        Self::rounded_out(low, high, target, false)
+    }
+
+    /// Like [`Scale::covering`], with ticks at whole numbers only.
+    pub(super) fn counting(low: f64, high: f64, target: f64) -> Result<Self, String> {
+        Self::rounded_out(low, high, target, true)
+    }
+
+    fn rounded_out(low: f64, high: f64, target: f64, whole: bool) -> Result<Self, String> {
         let (low, high) = if low < high {
             (low, high)
         } else {
             let pad = if low == 0.0 { 1.0 } else { low.abs() * 0.5 };
             (low - pad, high + pad)
         };
-        let (ticks, low, high) = Ticks::covering(low, high, target)?;
+        let (ticks, low, high) = Ticks::covering(low, high, target, whole)?;
         Ok(Self {
             low,
             high,

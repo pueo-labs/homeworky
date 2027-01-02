@@ -128,6 +128,8 @@ fn normalize(raw: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Token {
     Number(f64),
+    /// `pi` or `e`, which may follow a number as in `2pi`.
+    Const(f64),
     X,
     Func(Func),
     Sym(char),
@@ -137,6 +139,7 @@ impl Token {
     fn show(self) -> String {
         match self {
             Self::Number(n) => format!("the number {n}"),
+            Self::Const(_) => "\"pi\" or \"e\"".into(),
             Self::X => "\"x\"".into(),
             Self::Func(_) => "a function".into(),
             Self::Sym(c) => format!("\"{c}\""),
@@ -146,7 +149,7 @@ impl Token {
     fn starts_value(self) -> bool {
         matches!(
             self,
-            Self::Number(_) | Self::X | Self::Func(_) | Self::Sym('(')
+            Self::Number(_) | Self::Const(_) | Self::X | Self::Func(_) | Self::Sym('(')
         )
     }
 }
@@ -166,6 +169,14 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
             let n = word
                 .parse()
                 .map_err(|_| format!("\"{word}\" is not a number"))?;
+            // `2e-3` is a small number to some readers and 2 times e minus 3 to others.
+            if let ['e' | 'E', '+' | '-', d, ..] = chars[i..]
+                && d.is_ascii_digit()
+            {
+                return Err(format!(
+                    "\"{word}e\" is not clear; write a decimal number, or {word}*e for the constant e"
+                ));
+            }
             out.push(Token::Number(n));
         } else if c.is_alphabetic() {
             while i < chars.len() && chars[i].is_alphabetic() {
@@ -201,13 +212,13 @@ fn push_name(word: &str, out: &mut Vec<Token>) -> Result<(), String> {
             return Ok(());
         }
         rest = if let Some(r) = rest.strip_prefix("pi") {
-            out.push(Token::Number(std::f64::consts::PI));
+            out.push(Token::Const(std::f64::consts::PI));
             r
         } else if let Some(r) = rest.strip_prefix('x') {
             out.push(Token::X);
             r
         } else if let Some(r) = rest.strip_prefix('e') {
-            out.push(Token::Number(std::f64::consts::E));
+            out.push(Token::Const(std::f64::consts::E));
             r
         } else {
             return Err(format!(
@@ -267,10 +278,11 @@ impl Parser {
                 if divided {
                     return Err("it is not clear what is divided; write (1/2)*x or 1/(2*x)".into());
                 }
-                if matches!(self.peek(), Some(Token::Number(_)))
-                    && matches!(self.tokens.get(self.pos - 1), Some(Token::Number(_)))
-                {
-                    return Err("two numbers stand next to each other".into());
+                // `x2` could be x times 2 or x squared.
+                if matches!(self.peek(), Some(Token::Number(_))) {
+                    return Err(
+                        "a number stands right after another value; put * or ^ between them".into(),
+                    );
                 }
                 left = Node::Op('*', Box::new(left), Box::new(self.power(depth)?));
             } else {
@@ -305,7 +317,7 @@ impl Parser {
         let token = self.peek().ok_or("the formula stops too early")?;
         self.pos += 1;
         match token {
-            Token::Number(n) => Ok(Node::Number(n)),
+            Token::Number(n) | Token::Const(n) => Ok(Node::Number(n)),
             Token::X => Ok(Node::X),
             Token::Func(f) => {
                 if !self.take('(') {
@@ -431,6 +443,9 @@ mod tests {
             ("sinh(x)", 0.5, 0.521_095_305_493_747_4),
             ("cosh(x)", 0.5, 1.127_625_965_206_380_7),
             ("tanh(x)", 0.5, 0.462_117_157_260_009_8),
+            ("2pi", 0.0, std::f64::consts::TAU),
+            ("3e^x - 1", 0.0, 2.0),
+            ("2*e-3", 0.0, 2.0 * std::f64::consts::E - 3.0),
             ("cbrt(x)", -27.0, -3.0),
             ("abs(x)", -2.5, 2.5),
             ("exp(x)", 0.5, 1.648_721_270_700_128),
@@ -454,6 +469,9 @@ mod tests {
             "x)",
             "sin x",
             "1 2",
+            "2e-3x",
+            "2e5",
+            "x2",
             "x; rm",
             "import os",
             "|x|",

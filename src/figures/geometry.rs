@@ -5,7 +5,8 @@ use std::f64::consts::PI;
 use super::canvas::{
     Anchor, Canvas, INK, MARGIN, Rect, SIZE, STYLES, WIDTH, label_box, px, text_width, wrap,
 };
-use super::number::{leading_number, show, show_rounded};
+use super::claims::{claim, contradicts};
+use super::number::{show, show_rounded};
 use super::spec::Fields;
 use super::{Drawn, top};
 use crate::json::JsonValue;
@@ -35,11 +36,12 @@ impl Given {
         self.sides.iter().chain(&self.angles).flatten().count()
     }
 
-    /// First given measure that `t` contradicts, as a message.
+    /// First given measure that `t` contradicts by more than rounding explains, as a message.
     fn conflict(&self, t: &Solved) -> Option<String> {
+        let spread = self.spread(t);
         for i in 0..3 {
             if let Some(s) = self.sides[i]
-                && (s - t.sides[i]).abs() > s * 0.01
+                && (s - t.sides[i]).abs() > half_unit(s).min(s * 0.01) + spread.sides[i] + s * 1e-6
             {
                 return Some(format!(
                     "side {} is given as {}, but the other measures make it {}",
@@ -49,7 +51,7 @@ impl Given {
                 ));
             }
             if let Some(a) = self.angles[i]
-                && (a - t.angles[i]).abs() > 0.6
+                && (a - t.angles[i]).abs() > angle_rounding(a) + spread.angles[i] + 1e-6
             {
                 return Some(format!(
                     "angle {} is given as {}{DEG}, but the other measures make it {}{DEG}",
@@ -60,6 +62,67 @@ impl Given {
             }
         }
         None
+    }
+
+    /// How far each measure of `t` can move when the given measures are rounded numbers.
+    fn spread(&self, t: &Solved) -> Solved {
+        let mut out = Solved {
+            sides: [0.0; 3],
+            angles: [0.0; 3],
+        };
+        for k in 0..6 {
+            let mut moved = *self;
+            let slot = if k < 3 {
+                &mut moved.sides[k]
+            } else {
+                &mut moved.angles[k - 3]
+            };
+            let Some(v) = *slot else { continue };
+            let by = if k >= 3 {
+                angle_rounding(v)
+            } else if v.fract() == 0.0 {
+                // Whole side lengths are taken as exact.
+                0.0
+            } else {
+                half_unit(v)
+            };
+            if by == 0.0 {
+                continue;
+            }
+            *slot = Some(v + by);
+            let far = |s: &Solved| {
+                (0..3)
+                    .map(|i| (s.angles[i] - t.angles[i]).abs())
+                    .sum::<f64>()
+            };
+            let Some(near) = candidates(&moved)
+                .ok()
+                .and_then(|all| all.into_iter().min_by(|a, b| far(a).total_cmp(&far(b))))
+            else {
+                continue;
+            };
+            for i in 0..3 {
+                out.sides[i] += (near.sides[i] - t.sides[i]).abs();
+                out.angles[i] += (near.angles[i] - t.angles[i]).abs();
+            }
+        }
+        out
+    }
+}
+
+/// Half a unit of the last decimal a number is written with.
+fn half_unit(v: f64) -> f64 {
+    let text = v.to_string();
+    let decimals = text.split_once('.').map_or(0, |(_, d)| d.len());
+    0.5 * 10f64.powi(-i32::try_from(decimals).unwrap_or(0))
+}
+
+/// How far an angle may be rounded. A right angle is meant exactly.
+fn angle_rounding(a: f64) -> f64 {
+    if (a - 90.0).abs() < 1e-9 {
+        0.0
+    } else {
+        half_unit(a)
     }
 }
 
@@ -90,6 +153,15 @@ fn from_sides(sides: [f64; 3]) -> Solved {
 
 /// Every triangle that fits three of the given measures.
 fn candidates(g: &Given) -> Result<Vec<Solved>, String> {
+    // With a right angle and its two legs, the third side is a rounded result, not a measure.
+    if g.sides.iter().all(Option::is_some)
+        && let Some(k) = (0..3).find(|k| g.angles[*k].is_some_and(|a| (a - 90.0).abs() < 1e-9))
+    {
+        let mut legs = Given::default();
+        (legs.sides, legs.angles[k]) = (g.sides, Some(90.0));
+        legs.sides[k] = None;
+        return candidates(&legs);
+    }
     if let [Some(a), Some(b), Some(c)] = g.sides {
         let mut sorted = [a, b, c];
         sorted.sort_by(f64::total_cmp);
@@ -115,7 +187,8 @@ fn candidates(g: &Given) -> Result<Vec<Solved>, String> {
         }
         let angles = angles.map(|a| a.unwrap_or(0.0));
         let sum: f64 = angles.iter().sum();
-        if angles.iter().any(|a| *a <= 0.0) || (sum - 180.0).abs() > 0.6 {
+        let rounding: f64 = g.angles.iter().flatten().map(|a| angle_rounding(*a)).sum();
+        if angles.iter().any(|a| *a <= 0.0) || (sum - 180.0).abs() > rounding.min(0.6) + 1e-9 {
             return Err(format!(
                 "the angles of a triangle add up to 180{DEG}; these do not leave a triangle ({})",
                 known
@@ -278,9 +351,14 @@ fn checked_label(
     else {
         return Ok(None);
     };
-    if let Some(n) = leading_number(&text)
-        && (n - value).abs() > value.abs() * 0.01
-    {
+    let is_angle = ANGLE_KEYS.contains(&key);
+    if claim(&text).is_some_and(|c| {
+        !(if is_angle {
+            c.allows_angle(value)
+        } else {
+            c.allows(value)
+        })
+    }) {
         return Err(format!(
             "{key} is labeled {text}, but it is {}",
             show_rounded(value, 2)
@@ -685,9 +763,7 @@ pub(super) fn circle(value: &JsonValue, title: &str) -> Result<Drawn, String> {
         _ => return Err("give \"radius\" or \"diameter\", one of them".into()),
     };
     let given = f.text("label")?;
-    if let Some(n) = leading_number(&given)
-        && (n - size).abs() > size * 0.01
-    {
+    if contradicts(&given, size) {
         return Err(format!(
             "the {key} is labeled {given}, but it is {}",
             show(size)
@@ -756,9 +832,7 @@ fn read_wedges(f: &Fields<'_>) -> Result<Vec<Wedge>, String> {
                 "{at} must be more than 0{DEG} and at most 360{DEG}"
             ));
         }
-        if let Some(n) = leading_number(&w.1)
-            && (n - w.0).abs() > 1e-6
-        {
+        if claim(&w.1).is_some_and(|c| !c.allows_angle(w.0)) {
             return Err(format!(
                 "{at} is labeled {}, but it is {}{DEG}",
                 w.1,
@@ -841,7 +915,7 @@ pub(super) fn angles(value: &JsonValue, title: &str) -> Result<Drawn, String> {
     let parts: Vec<String> = wedges
         .iter()
         .map(|w| {
-            if w.label.is_empty() || leading_number(&w.label).is_some() {
+            if w.label.is_empty() || claim(&w.label).is_some() {
                 w.shown.clone()
             } else {
                 // The picture does not give an unknown away, so the alt text does not either.

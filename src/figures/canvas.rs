@@ -466,15 +466,36 @@ impl Canvas {
                 ));
             }
         }
-        Ok(format!(
+        let svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" data-figure=\"1\" role=\"img\" aria-label=\"{t}\" font-family=\"Arial, Helvetica, 'Liberation Sans', 'Noto Sans', 'DejaVu Sans', sans-serif\" fill=\"{INK}\">\n<title>{t}</title>\n<desc>{d}</desc>\n<rect width=\"{w}\" height=\"{h}\" fill=\"#ffffff\"/>\n{body}</svg>\n",
             w = px(WIDTH),
             h = px(height),
             t = escape(&self.title),
             d = escape(alt),
             body = self.body
-        ))
+        );
+        Ok(seal(&svg))
     }
+}
+
+const UNSEALED: &str = "data-figure=\"1\"";
+
+/// Puts a checksum of the drawing in its first tag, so a later edit by hand can be noticed.
+fn seal(svg: &str) -> String {
+    let sum = crate::passages::sha256_hex(svg.as_bytes());
+    svg.replacen(UNSEALED, &format!("data-figure=\"{}\"", &sum[..16]), 1)
+}
+
+/// Whether `svg` is a drawing of ours that nobody changed since.
+pub(super) fn is_untouched(svg: &str) -> bool {
+    const NAME: &str = "data-figure=\"";
+    let Some(start) = svg.find(NAME).map(|i| i + NAME.len()) else {
+        return false;
+    };
+    let Some(end) = svg[start..].find('"').map(|i| i + start) else {
+        return false;
+    };
+    seal(&format!("{}1{}", &svg[..start], &svg[end..])) == svg
 }
 
 fn preview(text: &str) -> String {

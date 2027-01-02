@@ -276,6 +276,19 @@ fn run_optional_retonr(
     (inspect, lint, outcome)
 }
 
+/// Draws the figure blocks of `body` into the output folder. A folder that cannot be written
+/// costs the pictures, never the deliverable: each block then leaves a visible note.
+fn save_figures(layout: &JobLayout, body: &str) -> crate::figures::RenderedBlocks {
+    let figures = crate::figures::render_blocks(body);
+    match crate::figures::write_figures(&layout.output_dir().join("figures"), &figures) {
+        Ok(()) => figures,
+        Err(e) => crate::figures::blocks_not_saved(
+            body,
+            &format!("the `figures` folder could not be written ({e})"),
+        ),
+    }
+}
+
 /// Runs Stage 9 (`Voice` + delivery) while recording any unresolved `remaining_gaps` in `receipt.json`.
 ///
 /// # Errors
@@ -308,8 +321,7 @@ pub fn run_voice_and_deliver_with_gaps(
     // 1. Write finished deliverable FIRST into sibling output/<job-id>/, with each figure block
     //    drawn to output/<job-id>/figures/. `final_body` keeps the blocks for provenance.
     layout.create_output_dir().map_err(DraftError::Path)?;
-    let figures = crate::figures::render_blocks(&final_body);
-    crate::figures::write_figures(&layout.output_dir().join("figures"), &figures)?;
+    let figures = save_figures(layout, &final_body);
     let body = figures.markdown.as_str();
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
     let deliverable_path = match mode {
@@ -1117,11 +1129,27 @@ fn build_handoff_md(
 fn write_handoff_figures(out: &mut String, figures: &crate::figures::RenderedBlocks) {
     use std::fmt::Write as _;
 
-    if figures.drawn.is_empty() && figures.problems.is_empty() {
+    if figures.drawn.is_empty() && figures.problems.is_empty() && figures.left_as_text == 0 {
         return;
     }
     let _ = writeln!(out, "## Figures");
+    if figures.left_as_text > 0 {
+        let _ = writeln!(
+            out,
+            "- {} figure block(s) stand inside another code block and were left as text. Move them out of it to have them drawn.",
+            figures.left_as_text
+        );
+    }
     for p in &figures.problems {
+        if figures.unsaved {
+            let _ = writeln!(
+                out,
+                "- `{}` was NOT drawn: {}. Its spec is still in the draft.",
+                p.name,
+                escape_md_table_cell(&p.reason)
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "- `{}` was NOT drawn: {}. Fix `figures/{}.json`, then run `homeworky figure` on it, or draw it yourself.",
@@ -3102,6 +3130,20 @@ pub struct RetuneResult {
     pub handoff_path: PathBuf,
 }
 
+/// The figures of the last delivery, for a run that does not draw them again.
+fn delivered_figures(layout: &JobLayout, draft: &str) -> crate::figures::RenderedBlocks {
+    let figures = crate::figures::render_blocks(draft);
+    let dir = layout.output_dir().join("figures");
+    let missing = |name: &str| !dir.join(format!("{name}.svg")).is_file();
+    if figures.drawn.iter().any(|f| missing(&f.name)) {
+        return crate::figures::blocks_not_saved(
+            draft,
+            "its picture is missing from the `figures` folder",
+        );
+    }
+    figures
+}
+
 fn rerun_study_guide_only(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -3112,12 +3154,13 @@ fn rerun_study_guide_only(
     let draft_text = fs::read_to_string(layout.draft_dir().join("full-draft.md"))
         .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
         .unwrap_or_default();
+    let figures = delivered_figures(layout, &draft_text);
     let existing_qa = QaReport::read_from_file(&layout.qa_report_path());
     let guide = generate_study_guide(
         reqs,
         profile,
         &sources,
-        &draft_text,
+        &figures.markdown,
         existing_qa.as_ref(),
         voice_options.fun_tone,
     );
@@ -3140,12 +3183,12 @@ fn rerun_study_guide_only(
         reqs,
         profile,
         &deliverable_path,
-        &draft_text,
+        &figures.markdown,
         &sources,
         existing_qa.as_ref(),
         None,
         Some(&provenance),
-        &crate::figures::RenderedBlocks::default(),
+        &figures,
     );
     write_atomic(&layout.handoff_path(), handoff.as_bytes())?;
     Ok(())

@@ -98,7 +98,9 @@ pub(super) fn pretty_math(text: &str) -> String {
                 let end = (i + 1..chars.len())
                     .find(|&j| !chars[j].is_ascii_digit())
                     .unwrap_or(chars.len());
-                let plain = end > i + 1 && chars.get(end).is_none_or(|c| *c != '.');
+                let plain = end > i + 1
+                    && chars.get(end).is_none_or(|c| *c != '.')
+                    && !in_power_chain(&chars, i, end);
                 if plain {
                     out.extend(chars[i + 1..end].iter().map(|c| superscript(*c)));
                     i = end;
@@ -120,6 +122,20 @@ pub(super) fn pretty_math(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Whether the power at `at`, with digits up to `end`, is stacked on another one. Raised digits
+/// would run together there: `2^3^2` is not 2 to the 32.
+fn in_power_chain(chars: &[char], at: usize, end: usize) -> bool {
+    let raised = |c: &char| matches!(c, '\u{b2}' | '\u{b3}');
+    let after = chars[end..].iter().find(|c| !c.is_whitespace());
+    let mut before = chars[..at]
+        .iter()
+        .rev()
+        .filter(|c| !c.is_whitespace())
+        .skip_while(|c| c.is_ascii_digit());
+    after.is_some_and(|c| *c == '^' || raised(c))
+        || before.next().is_some_and(|c| *c == '^' || raised(c))
 }
 
 fn superscript(c: char) -> char {
@@ -255,8 +271,17 @@ impl Ticks {
     }
 
     /// Ticks that start at or below `min` and end at or above `max`, with the range they cover.
-    pub(super) fn covering(min: f64, max: f64, target: f64) -> Result<(Self, f64, f64), String> {
-        let step = Self::nice(min, max, target)?.step;
+    ///
+    /// With `whole`, ticks fall on whole numbers only, as counts of things need.
+    pub(super) fn covering(
+        min: f64,
+        max: f64,
+        target: f64,
+        whole: bool,
+    ) -> Result<(Self, f64, f64), String> {
+        let step = Self::nice(min, max, target)?
+            .step
+            .max(if whole { 1.0 } else { 0.0 });
         let first = (min / step + 1e-6).floor();
         let last = (max / step - 1e-6).ceil();
         let ticks = Self::from_count(first, last - first, step);
@@ -300,28 +325,6 @@ impl Ticks {
                 }
             })
             .collect()
-    }
-}
-
-/// Reads a label as a number when it starts with one, as in `5`, `-3`, `+4` or `5 cm`.
-pub(super) fn leading_number(label: &str) -> Option<f64> {
-    let text = label.trim().replace(MINUS, "-");
-    let text = text.strip_prefix('+').unwrap_or(&text);
-    let end = text
-        .char_indices()
-        .find(|(i, c)| !(c.is_ascii_digit() || *c == '.' || (*c == '-' && *i == 0)))
-        .map_or(text.len(), |(i, _)| i);
-    let rest = text[end..].trim_start();
-    // `3x`, `2(x + 1)` and `3/4` are not the plain number in front of them.
-    let spaced = rest.len() < text.len() - end;
-    let is_unit = rest.is_empty()
-        || rest.starts_with(['\u{b0}', '%'])
-        || (spaced && rest.starts_with(char::is_alphabetic))
-        || ["mm", "cm", "m", "km", "in", "ft", "yd", "mi"].contains(&rest);
-    if is_unit {
-        text[..end].parse().ok()
-    } else {
-        None
     }
 }
 
@@ -384,15 +387,5 @@ mod tests {
             assert_eq!(unique.len(), labels.len(), "{labels:?}");
         }
         assert!(Ticks::nice(1e15, 1e15 + 1.0, 6.0).is_err());
-    }
-
-    #[test]
-    fn leading_numbers_ignore_algebra() {
-        assert_eq!(leading_number("5 cm"), Some(5.0));
-        assert_eq!(leading_number("+4"), Some(4.0));
-        assert_eq!(leading_number("40\u{b0}"), Some(40.0));
-        for algebra in ["x", "3x", "2(x+1)", "3/4", ""] {
-            assert_eq!(leading_number(algebra), None, "{algebra}");
-        }
     }
 }

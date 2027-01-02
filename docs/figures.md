@@ -13,9 +13,13 @@ homeworky figure --list                          lists the kinds
 homeworky figure --example triangle              prints a working spec to start from
 ```
 
-The exit code is 0 when the figure was drawn, 1 when the spec was refused and 2 for wrong usage. An existing SVG is only replaced when homeworky drew it.
+The exit code is 0 when the figure was drawn, 1 when the spec was refused and 2 for wrong usage. An existing SVG is only replaced when homeworky drew it and nobody changed it since.
 
-In a draft, put the same JSON in a fenced code block with the language `figure`. At delivery each block becomes `output/<job-id>/figures/figure-1.svg`, with its spec beside it as `figure-1.json`, and the deliverable shows the image with its alt text. A block that cannot be drawn leaves a line in the deliverable and the reason in `handoff.md`. When an assignment asks for a graph, diagram or drawing, the draft writer is told how to write these blocks.
+In a draft, put the same JSON in a fenced code block with the language `figure`. At delivery each block becomes `output/<job-id>/figures/figure-1.svg`, with its spec beside it as `figure-1.json`, and the deliverable shows the image with its alt text. A block that cannot be drawn leaves a line in the deliverable and the reason in `handoff.md`. So does every block when the `figures` folder cannot be written.
+
+A block ends after its JSON object. Text inside the block, or after a block whose closing fence is missing, stays in the deliverable. Blocks in a quote are drawn, and a `markdown` fence around figure blocks is removed. A figure block inside any other code block is left as text, and `handoff.md` says so.
+
+When an assignment asks for a graph, diagram or drawing, the draft writer is told how to write these blocks.
 
 The Word export from the desktop app shows the figures as pictures and saves a PNG copy of each one in the same `figures` folder.
 
@@ -23,7 +27,10 @@ The Word export from the desktop app shows the figures as pictures and saves a P
 
 - `kind` and `title` are required. Unknown or repeated fields are refused.
 - A number can be written as a number or as text such as `"3/4"`, `"1 1/2"` or `"2*pi"`. Text keeps the fraction in the label.
-- A label that states a number must match the value it labels. A label such as `x` or `?` is fine, and then neither the picture nor the alt text gives the value away.
+- A label that states a number must match the value it labels, up to the rounding in the label. This covers points and jumps on a number line, fractions, sides, angles, and the radius or diameter of a circle. It reads forms such as `5 cm`, `x = 5`, `1 1/2`, `75%`, `1,500`, `5√2` and `π/2`. A jump label with a sign must have the right sign.
+- On the plane, a label such as `y = 2x + 1` on a line or function must be the equation of that curve, and a point label such as `(2, 5)` must be its place.
+- Other labels are shown as written and not checked. That includes names and algebra such as `x`, `3x + 2` or `Day 7`, equations in other forms such as `2x + 3y = 6`, and the labels of intervals, segments, vectors, polygons and diagrams.
+- A label such as `x` or `?` keeps the value secret: neither the picture nor the alt text gives it away.
 - Labels hold at most 120 characters, and a spec at most 64 KiB.
 - If labels cannot be placed without overlapping, the figure is refused with the label named.
 - SVG files hold no scripts, links or outside references. Colors differ in brightness as well as hue, and lines also differ by dash pattern, so figures work in grayscale.
@@ -58,13 +65,13 @@ The Word export from the desktop app shows the figures as pictures and saves a P
 
 Charts need `x_label` and `y_label`. Put units in the label, as in `Height (cm)`. Use `null` for a missing value. It is shown as missing, never as zero.
 
-`bar_chart`: `categories` with `values`, or `series` of `name`, `values` and optional `errors`. Optional `errors`, `error_label` and `horizontal`. Bars always start at zero.
+`bar_chart`: `categories` with `values`, or `series` of `name`, `values` and optional `errors`. Optional `errors`, `error_label` and `horizontal`. Bars always start at zero. When every value is whole, so are the ticks.
 
 ```json
 {"kind":"bar_chart","title":"Rain","x_label":"Month","y_label":"Rain (mm)","categories":["Jan","Feb","Mar"],"series":[{"name":"2023","values":[80,65,null]},{"name":"2024","values":[92,50,71]}]}
 ```
 
-`line_chart` and `scatter`: `points` as `[x, y]` or `[x, y, error]`, or `series` of `name` and `points`. Optional `x_range`, `y_range`, `x_scale` and `y_scale` (`log`) and `error_label`. A line chart can use `categories` with `values` instead. A scatter chart can add `"fit":"linear"`, a computed least squares line with its equation. If the vertical axis of a line chart does not start at 0, a note says so.
+`line_chart` and `scatter`: `points` as `[x, y]` or `[x, y, error]`, or `series` of `name` and `points`. Optional `x_range`, `y_range`, `x_scale` and `y_scale` (`log`) and `error_label`. A line chart can use `categories` with `values` instead. A scatter chart can add `"fit":"linear"`, a computed least squares line with its equation, and R² unless all y values are equal. If the vertical axis does not include 0, a note says so.
 
 ```json
 {"kind":"scatter","title":"Study time and score","x_label":"Hours","y_label":"Score (%)","points":[[1,62],[2,70],[4,81]],"fit":"linear"}
@@ -86,7 +93,7 @@ Charts need `x_label` and `y_label`. Put units in the label, as in `Height (cm)`
 - `segments`: `from`, `to`, `label`, `arrow` (use it for vectors)
 - `polygons`: `points`, `label`
 
-An expression may use `x`, `pi`, `e`, `+ - * / ^`, parentheses and sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, sqrt, cbrt, abs, ln, log (base 10), exp, floor and ceil. Angles are in radians. Gaps and asymptotes are left open.
+An expression may use `x`, `pi`, `e`, `+ - * / ^`, parentheses and sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, sqrt, cbrt, abs, ln, log (base 10), exp, floor and ceil. Angles are in radians. Gaps and asymptotes are left open. `2pi` and `3e^x` are fine, but `x2` and `2e-3` are refused as unclear.
 
 ```json
 {"kind":"plane","title":"Sine","x":["-2*pi","2*pi"],"y":[-2,2],"functions":[{"expr":"sin(x)"}],"points":[{"at":["pi/2",1],"label":"Peak","show_coordinates":false}]}
@@ -94,7 +101,7 @@ An expression may use `x`, `pi`, `e`, `+ - * / ^`, parentheses and sin, cos, tan
 
 ## Geometry
 
-`triangle`: three of the sides `a`, `b`, `c` and the angles `A`, `B`, `C` in degrees, with at least one side. Side `a` is opposite angle `A`. Measures that fit two triangles, or none, are refused. Optional `unit`, `labels`, `vertices` and `show_computed`, which also shows the measures that were worked out.
+`triangle`: three of the sides `a`, `b`, `c` and the angles `A`, `B`, `C` in degrees, with at least one side. Side `a` is opposite angle `A`. Measures that fit two triangles, or none, are refused. Extra measures must agree up to rounding: whole sides and a right angle count as exact when others are worked out from them. Optional `unit`, `labels`, `vertices` and `show_computed`, which also shows the measures that were worked out.
 
 ```json
 {"kind":"triangle","title":"Solve the triangle","a":9,"b":6,"C":110,"unit":"cm","show_computed":true}

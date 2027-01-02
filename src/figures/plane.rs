@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use super::canvas::{
     Anchor, Canvas, INK, MARGIN, Rect, SIZE, STYLES, WIDTH, label_box, text_width, wrap,
 };
+use super::claims::{Equation, contradicts, equation, stated_pair};
 use super::expr::Expr;
 use super::number::{Num, pretty_math, show};
 use super::plot::{Plot, Scale, Swatch, clip, edge_look, legend, x_title, y_title};
@@ -13,6 +14,8 @@ use super::{Drawn, top};
 use crate::json::JsonValue;
 
 const SAMPLES: u32 = 1_200;
+/// Smallest step that is left open, in page units. Smaller ones cannot be seen.
+const SMALLEST_JUMP: f64 = 0.5;
 const MAX_SIDE: f64 = 600.0;
 const MIN_SIDE: f64 = 260.0;
 
@@ -87,9 +90,19 @@ fn read_dot(v: &JsonValue, at: &str) -> Result<Dot, String> {
         });
     }
     let p = Fields::new(v, at, &["at", "label", "open", "show_coordinates"])?;
+    let (place, label) = (p.need_pair("at")?, p.text("label")?);
+    if let Some((x, y)) = stated_pair(&label)
+        && ((x - place.0.value).abs() > place.0.value.abs() * 1e-3 + 1e-9
+            || (y - place.1.value).abs() > place.1.value.abs() * 1e-3 + 1e-9)
+    {
+        return Err(format!(
+            "{at} is labeled {label}, but it is at {}",
+            show_pair(&place)
+        ));
+    }
     Ok(Dot {
-        at: p.need_pair("at")?,
-        label: p.text("label")?,
+        at: place,
+        label,
         open: p.flag("open")?.unwrap_or(false),
         coordinates: p.flag("show_coordinates")?.unwrap_or(true),
     })
@@ -123,6 +136,9 @@ fn read_line(v: &JsonValue, at: &str) -> Result<Line, String> {
         let name = format!("Line through {} and {}", show_pair(&p1), show_pair(&p2));
         (dy, -dx, dy.mul_add(p1.0.value, -dx * p1.1.value), name)
     };
+    if line_label_differs(&label, a, b, c) {
+        return Err(format!("{at} is labeled {label}, but it is {name}"));
+    }
     let name = if label.is_empty() {
         name
     } else if p.has("through") {
@@ -131,6 +147,18 @@ fn read_line(v: &JsonValue, at: &str) -> Result<Line, String> {
         format!("{label}: {name}")
     };
     Ok(Line { a, b, c, name })
+}
+
+/// Whether `label` gives an equation of another line than `a x + b y = c`.
+fn line_label_differs(label: &str, a: f64, b: f64, c: f64) -> bool {
+    let left = label.split('=').next().unwrap_or("").trim();
+    let names_x = label.contains('=') && left.eq_ignore_ascii_case("x");
+    if b == 0.0 {
+        return names_x && contradicts(label, c / a)
+            || equation(label, |_| 0.0) != Equation::None && left == "y";
+    }
+    names_x && super::claims::claim(label).is_some()
+        || equation(label, |x| (c - a * x) / b) == Equation::Differs
 }
 
 fn slope_form(m: &Num, k: &Num) -> String {
@@ -176,6 +204,9 @@ fn read_function(v: &JsonValue, at: &str) -> Result<Function, String> {
     };
     let formula = format!("y {sign} {}", pretty_math(body));
     let label = p.text("label")?;
+    if equation(&label, |x| expr.eval(x)) == Equation::Differs {
+        return Err(format!("{at} is labeled {label}, but it is {formula}"));
+    }
     Ok(Function {
         expr,
         name: if label.is_empty() {
@@ -526,7 +557,7 @@ pub(super) fn draw(value: &JsonValue, title: &str) -> Result<Drawn, String> {
     zero_axes(&mut c, &plot);
 
     let mut ink = axis_ink(&plot);
-    draw_polygons(&mut c, &plot, &content.polygons, &mut ink);
+    draw_polygons(&mut c, &plot, &content.polygons, &mut ink)?;
     for (i, line) in content.lines.iter().enumerate() {
         let (a, b) = line_ends(line, &plot)
             .ok_or_else(|| format!("line {} does not cross the part shown", i + 1))?;
@@ -544,7 +575,7 @@ pub(super) fn draw(value: &JsonValue, title: &str) -> Result<Drawn, String> {
             }
         }
     }
-    draw_segments(&mut c, &plot, &content.segments, &mut ink);
+    draw_segments(&mut c, &plot, &content.segments, &mut ink)?;
     draw_dots(&mut c, &plot, &content, &ink)?;
     let bottom = x_title(&mut c, plot.area, labels_end, &x_name);
     Ok(Drawn {
@@ -648,7 +679,28 @@ fn line_ends(line: &Line, plot: &Plot) -> Option<((f64, f64), (f64, f64))> {
         .filter(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) > 1.0)
 }
 
-fn draw_polygons(c: &mut Canvas, plot: &Plot, polygons: &[Polygon], ink: &mut Vec<(f64, f64)>) {
+/// Places a label at the first free spot. One without a spot is an error, never left out.
+fn place_label(
+    c: &mut Canvas,
+    text: &str,
+    spots: &[(f64, f64)],
+    bounds: Rect,
+    ink: &[(f64, f64)],
+) -> Result<(), String> {
+    if c.place(text, spots, bounds, ink) {
+        return Ok(());
+    }
+    Err(format!(
+        "there is no room for the label \"{text}\"; use fewer points, shorter labels, or \"show_coordinates\": false"
+    ))
+}
+
+fn draw_polygons(
+    c: &mut Canvas,
+    plot: &Plot,
+    polygons: &[Polygon],
+    ink: &mut Vec<(f64, f64)>,
+) -> Result<(), String> {
     for p in polygons {
         let pts: Vec<(f64, f64)> = p
             .points
@@ -663,17 +715,19 @@ fn draw_polygons(c: &mut Canvas, plot: &Plot, polygons: &[Polygon], ink: &mut Ve
         if !p.label.is_empty() {
             let n = pts.len() as f64;
             let (sx, sy) = pts.iter().fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
-            c.place(
-                &p.label,
-                &around((sx / n, sy / n), &p.label, 0.0),
-                plot.area,
-                ink,
-            );
+            let spots = around((sx / n, sy / n), &p.label, 0.0);
+            place_label(c, &p.label, &spots, plot.area, ink)?;
         }
     }
+    Ok(())
 }
 
-fn draw_segments(c: &mut Canvas, plot: &Plot, segments: &[Segment], ink: &mut Vec<(f64, f64)>) {
+fn draw_segments(
+    c: &mut Canvas,
+    plot: &Plot,
+    segments: &[Segment],
+    ink: &mut Vec<(f64, f64)>,
+) -> Result<(), String> {
     for s in segments {
         let a = plot.point(s.from.0.value, s.from.1.value);
         let b = plot.point(s.to.0.value, s.to.1.value);
@@ -686,9 +740,15 @@ fn draw_segments(c: &mut Canvas, plot: &Plot, segments: &[Segment], ink: &mut Ve
     for s in segments.iter().filter(|s| !s.label.is_empty()) {
         let a = plot.point(s.from.0.value, s.from.1.value);
         let b = plot.point(s.to.0.value, s.to.1.value);
-        let mid = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
-        c.place(&s.label, &around(mid, &s.label, 8.0), plot.area, ink);
+        // Beside the middle, or else nearer to one end.
+        let spots: Vec<(f64, f64)> = [0.5, 0.3, 0.7]
+            .iter()
+            .map(|t| (t * (b.0 - a.0) + a.0, t * (b.1 - a.1) + a.1))
+            .flat_map(|p| around(p, &s.label, 8.0))
+            .collect();
+        place_label(c, &s.label, &spots, plot.area, ink)?;
     }
+    Ok(())
 }
 
 /// Places around a point to try for a label, nearest first.
@@ -735,11 +795,7 @@ fn draw_dots(
         };
         let at = plot.point(d.at.0.value, d.at.1.value);
         let bounds = plot.area.grown(-2.0);
-        if !c.place(&text, &around(at, &text, 9.0), bounds, ink) {
-            return Err(format!(
-                "there is no room for the label \"{text}\"; use fewer points, shorter labels, or \"show_coordinates\": false"
-            ));
-        }
+        place_label(c, &text, &around(at, &text, 9.0), bounds, ink)?;
     }
     Ok(())
 }
@@ -790,7 +846,7 @@ fn trace(f: &Function, plot: &Plot) -> Result<Vec<Vec<(f64, f64)>>, String> {
                     {
                         bent += 1;
                     }
-                    if (p.1 - q.1).abs() > 24.0
+                    if (p.1 - q.1).abs() > SMALLEST_JUMP
                         && let Some((left, right)) = jump(&page, px, x)
                     {
                         run.push(left);
@@ -832,7 +888,6 @@ fn jump(
     mut b: f64,
 ) -> Option<(PagePoint, PagePoint)> {
     let (mut pa, mut pb) = (page(a)?, page(b)?);
-    let first = (pa.1 - pb.1).abs();
     for _ in 0..48 {
         let m = f64::midpoint(a, b);
         let Some(pm) = page(m) else {
@@ -844,7 +899,7 @@ fn jump(
             (a, pa) = (m, pm);
         }
     }
-    ((pa.1 - pb.1).abs() > first * 0.5).then_some((pa, pb))
+    ((pa.1 - pb.1).abs() > SMALLEST_JUMP).then_some((pa, pb))
 }
 
 /// Last defined place between `inside`, where the function has a value, and `outside`.

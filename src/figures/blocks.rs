@@ -2,9 +2,12 @@
 //! writer about them.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
+use super::fences::{Piece, split};
+use super::requests::{asks_for_drawing, kinds_named};
 use super::{example, render};
 use crate::paths::write_atomic;
 
@@ -40,105 +43,95 @@ pub struct FigureProblem {
 pub struct RenderedBlocks {
     /// The draft, with an image line where each block was.
     pub markdown: String,
+    /// Blocks that were left alone because they stand inside other code.
+    pub left_as_text: usize,
+    /// Set when the figures could not be written to disk.
+    pub unsaved: bool,
     /// Figures that were drawn.
     pub drawn: Vec<DrawnFigure>,
     /// Blocks that were not.
     pub problems: Vec<FigureProblem>,
 }
 
-enum Piece<'a> {
-    Line(&'a str),
-    Block(String),
+/// Draws every figure block in `markdown` and puts an image line in its place.
+///
+/// A block that cannot be drawn becomes a short visible line, and is listed in `problems`. Text
+/// that stands inside a block stays in the draft. A draft without blocks is returned unchanged.
+#[must_use]
+pub fn render_blocks(markdown: &str) -> RenderedBlocks {
+    replace_blocks(markdown, render)
 }
 
-/// Splits a draft into lines and figure blocks. Other fenced code is passed through untouched,
-/// so an example of a block inside a longer fence is not drawn.
-fn pieces(markdown: &str) -> Vec<Piece<'_>> {
-    let lines: Vec<&str> = markdown.lines().collect();
-    let mut out = Vec::new();
-    let mut code: Option<(char, usize)> = None;
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let fence = fence(line);
-        if let Some((mark, size)) = code {
-            if fence.is_some_and(|(m, n, info)| m == mark && n >= size && info.is_empty()) {
-                code = None;
-            }
-        } else if let Some((mark, size, info)) = fence {
-            if info
-                .split_whitespace()
-                .next()
-                .is_some_and(|w| w.eq_ignore_ascii_case("figure"))
-            {
-                let end = block_end(&lines, i + 1, mark, size);
-                out.push(Piece::Block(lines[i + 1..end.0].join("\n")));
-                i = end.1;
-                continue;
-            }
-            code = Some((mark, size));
-        }
-        out.push(Piece::Line(line));
-        i += 1;
-    }
+/// Like [`render_blocks`], for when the figures cannot be saved: every block becomes the visible
+/// line, with `reason` as its problem unless the block is wrong in itself.
+#[must_use]
+pub fn blocks_not_saved(markdown: &str, reason: &str) -> RenderedBlocks {
+    let mut out = replace_blocks(markdown, |spec| {
+        render(spec).and_then(|_| Err(reason.to_owned()))
+    });
+    out.unsaved = true;
     out
 }
 
-/// Fence character, length and info string when `line` is a code fence.
-fn fence(line: &str) -> Option<(char, usize, &str)> {
-    let text = line.trim();
-    let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let size = text.chars().take_while(|c| *c == mark).count();
-    (size >= 3).then(|| (mark, size, text[size..].trim()))
-}
-
-/// Where a block's content ends and where the text after it starts. A fence that is never closed
-/// ends at the first blank line, so it cannot swallow the rest of the draft.
-fn block_end(lines: &[&str], start: usize, mark: char, size: usize) -> (usize, usize) {
-    for (i, line) in lines.iter().enumerate().skip(start) {
-        if let Some((m, n, info)) = fence(line) {
-            if m == mark && n >= size && info.is_empty() {
-                return (i, i + 1);
-            }
-            break;
-        }
-    }
-    let end = (start..lines.len())
-        .find(|&i| lines[i].trim().is_empty() || fence(lines[i]).is_some())
-        .unwrap_or(lines.len());
-    (end, end)
-}
-
-/// Draws every figure block in `markdown` and puts an image line in its place.
-///
-/// A block that cannot be drawn becomes a short visible line, and is listed in `problems`.
-#[must_use]
-pub fn render_blocks(markdown: &str) -> RenderedBlocks {
+fn replace_blocks(
+    markdown: &str,
+    draw: impl Fn(&str) -> Result<super::Figure, String>,
+) -> RenderedBlocks {
     let mut out = RenderedBlocks::default();
-    let mut lines: Vec<String> = Vec::new();
+    if !may_have_blocks(markdown) {
+        markdown.clone_into(&mut out.markdown);
+        return out;
+    }
+    let pieces = split(markdown);
+    out.left_as_text = pieces.left_as_text;
+    let line_end = if markdown.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut text = String::with_capacity(markdown.len());
     let mut number = 0;
-    for piece in pieces(markdown) {
-        let spec = match piece {
-            Piece::Line(line) => {
-                lines.push(line.to_owned());
+    // Quote mark of the image just written, while it still needs a blank line after it.
+    let mut after_image: Option<&str> = None;
+    for piece in pieces.list {
+        let (spec, quote) = match piece {
+            Piece::Text(line) => {
+                if let Some(quote) = after_image.take()
+                    && !is_blank(&line)
+                {
+                    text.push_str(quote.trim_end());
+                    text.push_str(line_end);
+                }
+                match line {
+                    Cow::Borrowed(l) => text.push_str(l),
+                    Cow::Owned(l) => {
+                        text.push_str(l.trim_end_matches('\n'));
+                        text.push_str(line_end);
+                    }
+                }
                 continue;
             }
-            Piece::Block(spec) => spec,
+            Piece::Block { spec, quote } => (spec, quote),
         };
         number += 1;
         let name = format!("figure-{number}");
         let result = if number > MAX_FIGURES {
             Err(format!("a draft can hold at most {MAX_FIGURES} figures"))
         } else {
-            render(&spec)
+            draw(&spec)
         };
         // Blank lines around the image keep it a paragraph of its own.
-        if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-            lines.push(String::new());
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push_str(line_end);
         }
+        if text.lines().next_back().is_some_and(|l| !is_blank(l)) {
+            text.push_str(quote.trim_end());
+            text.push_str(line_end);
+        }
+        text.push_str(quote);
         match result {
             Ok(fig) => {
-                lines.push(format!("![{}](figures/{name}.svg)", image_text(&fig.alt)));
+                let _ = write!(text, "![{}](figures/{name}.svg)", image_text(&fig.alt));
                 out.drawn.push(DrawnFigure {
                     name,
                     title: fig.title,
@@ -147,19 +140,23 @@ pub fn render_blocks(markdown: &str) -> RenderedBlocks {
                 });
             }
             Err(reason) => {
-                lines.push(format!(
+                let _ = write!(
+                    text,
                     "_Figure {number} could not be drawn. See handoff.md for the reason._"
-                ));
+                );
                 out.problems.push(FigureProblem { name, reason, spec });
             }
         }
-        lines.push(String::new());
+        text.push_str(line_end);
+        after_image = Some(quote);
     }
-    out.markdown = lines.join("\n");
-    if markdown.ends_with('\n') && !out.markdown.ends_with('\n') {
-        out.markdown.push('\n');
-    }
+    out.markdown = text;
     out
+}
+
+/// Whether a line holds nothing, apart from quote marks.
+fn is_blank(line: &str) -> bool {
+    line.chars().all(|c| c.is_whitespace() || c == '>')
 }
 
 /// Escapes alt text for the brackets of a Markdown image.
@@ -241,25 +238,27 @@ pub fn prose_only(text: &str) -> Cow<'_, str> {
     if !may_have_blocks(text) || !(has_block || has_image) {
         return Cow::Borrowed(text);
     }
-    let kept: Vec<&str> = pieces(text)
-        .into_iter()
-        .filter_map(|p| match p {
-            Piece::Line(l) if !(l.starts_with("![") && l.contains("](figures/figure-")) => Some(l),
-            _ => None,
-        })
-        .collect();
-    Cow::Owned(kept.join("\n"))
+    let mut kept = String::with_capacity(text.len());
+    for piece in split(text).list {
+        if let Piece::Text(l) = piece
+            && !(l.starts_with("![") && l.contains("](figures/figure-"))
+        {
+            kept.push_str(&l);
+        }
+    }
+    Cow::Owned(kept)
 }
 
 fn block_specs(text: &str) -> Vec<String> {
     if !may_have_blocks(text) {
         return Vec::new();
     }
-    pieces(text)
+    split(text)
+        .list
         .into_iter()
         .filter_map(|p| match p {
-            Piece::Block(spec) => Some(spec.trim().to_owned()),
-            Piece::Line(_) => None,
+            Piece::Block { spec, .. } => Some(spec.trim().to_owned()),
+            Piece::Text(_) => None,
         })
         .collect()
 }
@@ -292,273 +291,14 @@ pub fn keep_blocks_note(draft: &str) -> &'static str {
     }
 }
 
-/// Words that ask for one kind of figure, matched as whole words in the folded assignment.
-const TRIGGERS: [(&str, &[&str]); 14] = [
-    (
-        "number_line",
-        &[
-            "number line",
-            "recta numerica",
-            "droite graduee",
-            "zahlenstrahl",
-            "zahlengerade",
-        ],
-    ),
-    ("ten_frame", &["ten frame", "ten frames", "tens frame"]),
-    (
-        "fractions",
-        &[
-            "fraction bar",
-            "fraction bars",
-            "fraction circle",
-            "fraction circles",
-            "fraction model",
-            "shade the fraction",
-        ],
-    ),
-    (
-        "bar_chart",
-        &[
-            "bar graph",
-            "bar chart",
-            "bar diagram",
-            "grafico de barras",
-            "diagramme en barres",
-            "diagramme en batons",
-            "balkendiagramm",
-            "saulendiagramm",
-        ],
-    ),
-    (
-        "histogram",
-        &["histogram", "histograma", "histogramme", "histogramm"],
-    ),
-    (
-        "scatter",
-        &[
-            "scatter plot",
-            "scatterplot",
-            "scatter graph",
-            "scatter diagram",
-            "line of best fit",
-            "nuage de points",
-        ],
-    ),
-    (
-        "line_chart",
-        &[
-            "line graph",
-            "line chart",
-            "graph the data",
-            "plot the data",
-            "graph your data",
-            "plot your data",
-            "graph your results",
-            "graph the results",
-        ],
-    ),
-    (
-        "plane",
-        &[
-            "coordinate plane",
-            "coordinate grid",
-            "graph the function",
-            "graph the equation",
-            "graph the line",
-            "graph each",
-            "graph the system",
-            "graph the inequality",
-            "plot the points",
-            "plot the point",
-            "plot the function",
-            "sketch the graph",
-            "sketch the curve",
-            "graph of",
-            "graph y",
-            "graph f",
-            "representar graficamente",
-            "representacion grafica",
-            "tracer la courbe",
-            "courbe representative",
-            "funktionsgraph",
-        ],
-    ),
-    (
-        "right_triangle",
-        &["right triangle", "pythagorean", "pythagoras"],
-    ),
-    (
-        "cycle",
-        &[
-            "cycle diagram",
-            "life cycle",
-            "water cycle",
-            "rock cycle",
-            "carbon cycle",
-            "nitrogen cycle",
-            "cell cycle",
-        ],
-    ),
-    (
-        "chain",
-        &[
-            "food chain",
-            "flow chart",
-            "flowchart",
-            "flow diagram",
-            "process diagram",
-        ],
-    ),
-    (
-        "timeline",
-        &[
-            "timeline",
-            "time line",
-            "linea del tiempo",
-            "frise chronologique",
-            "zeitstrahl",
-            "zeitleiste",
-        ],
-    ),
-    (
-        "objects",
-        &[
-            "draw a picture to show",
-            "draw pictures to show",
-            "draw circles",
-            "draw dots",
-            "draw counters",
-        ],
-    ),
-    (
-        "triangle",
-        &[
-            "draw a triangle",
-            "draw the triangle",
-            "draw triangle",
-            "sketch the triangle",
-            "construct a triangle",
-        ],
-    ),
-];
-
-/// General words that ask for a drawing of some kind.
-const GENERAL: [&str; 32] = [
-    "draw",
-    "sketch",
-    "diagram",
-    "diagrams",
-    "graph",
-    "graphs",
-    "chart",
-    "charts",
-    "illustrate",
-    "make a picture",
-    "dibuja",
-    "dibujar",
-    "diagrama",
-    "grafica",
-    "grafico",
-    "dessine",
-    "dessiner",
-    "schema",
-    "graphique",
-    "zeichne",
-    "zeichnen",
-    "diagramm",
-    "skizze",
-    "skizziere",
-    "\u{56f3}\u{3092}",
-    "\u{30b0}\u{30e9}\u{30d5}",
-    "\u{63cf}\u{304d}\u{306a}\u{3055}\u{3044}",
-    "\u{6570}\u{76f4}\u{7dda}",
-    "\u{adf8}\u{b798}\u{d504}",
-    "\u{adf8}\u{b9ac}",
-    "\u{753b}\u{56fe}",
-    "\u{56fe}\u{8868}",
-];
-
-/// Phrases that use those words without asking for a drawing.
-const NOT_DRAWING: [&str; 16] = [
-    "draw conclusions",
-    "draw a conclusion",
-    "draw on evidence",
-    "draw on",
-    "draw upon",
-    "draw from",
-    "draw evidence",
-    "draw inferences",
-    "draw an inference",
-    "draw connections",
-    "draw a comparison",
-    "draw attention",
-    "graph theory",
-    "graph algorithm",
-    "graph traversal",
-    "single paragraph graph",
-];
-
-/// Lowercases, drops accents and turns everything but letters and digits into single spaces.
-fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push(' ');
-    for c in text.chars().flat_map(char::to_lowercase) {
-        let c = match c {
-            '\u{e0}'..='\u{e5}' => 'a',
-            '\u{e7}' => 'c',
-            '\u{e8}'..='\u{eb}' => 'e',
-            '\u{ec}'..='\u{ef}' => 'i',
-            '\u{f1}' => 'n',
-            '\u{f2}'..='\u{f6}' => 'o',
-            '\u{f9}'..='\u{fc}' => 'u',
-            // Combining accents after a plain letter.
-            '\u{300}'..='\u{36f}' => continue,
-            c => c,
-        };
-        if c.is_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with(' ') {
-            out.push(' ');
-        }
-    }
-    if !out.ends_with(' ') {
-        out.push(' ');
-    }
-    out
-}
-
-fn has_phrase(folded: &str, phrase: &str) -> bool {
-    if phrase.is_ascii() {
-        folded.contains(&format!(" {phrase} "))
-    } else {
-        // Scripts without spaces.
-        folded.contains(phrase)
-    }
-}
-
 /// Short instructions for a writer when `assignment` asks for a graph, diagram or drawing.
 ///
 /// Returns `None` otherwise, so other prompts stay the size they were. At most three examples
 /// are included, chosen by what the assignment names.
 #[must_use]
 pub fn writer_note(assignment: &str) -> Option<String> {
-    let mut folded = fold(assignment);
-    for phrase in NOT_DRAWING {
-        folded = folded.replace(&format!(" {phrase} "), " ");
-    }
-    let mut kinds: Vec<&str> = TRIGGERS
-        .iter()
-        .filter(|(_, words)| words.iter().any(|w| has_phrase(&folded, w)))
-        .map(|(kind, _)| *kind)
-        .collect();
-    let general = GENERAL.iter().any(|w| has_phrase(&folded, w));
-    // A topic such as the water cycle or a right triangle is not a request for a picture.
-    let only_topics = kinds
-        .iter()
-        .all(|k| matches!(*k, "cycle" | "right_triangle"));
-    if only_topics && !general {
-        return None;
-    }
+    let asking = asks_for_drawing(assignment)?;
+    let mut kinds = kinds_named(&asking);
     if kinds.is_empty() {
         kinds = vec!["bar_chart", "plane", "chain"];
     }

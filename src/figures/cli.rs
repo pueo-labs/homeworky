@@ -10,6 +10,9 @@ use crate::paths::write_atomic;
 /// One-line usage for help output.
 pub const FIGURE_USAGE: &str = "usage: homeworky figure <spec.json | -> [--out <file.svg>] [--json] | figure --list | figure --example <kind>";
 
+/// More than any drawing needs. A longer file is not one of ours.
+const MAX_SVG_BYTES: u64 = 16 * 1024 * 1024;
+
 struct Args {
     spec: String,
     out: Option<PathBuf>,
@@ -69,20 +72,20 @@ fn target(args: &Args) -> Result<PathBuf, String> {
     }
     if path.exists() && !is_our_drawing(&path) {
         return Err(format!(
-            "{} already exists and was not drawn by homeworky; choose another name with --out",
+            "{} already exists and was edited or not drawn by homeworky; choose another name with --out",
             path.display()
         ));
     }
     Ok(path)
 }
 
-/// Whether `path` is an earlier drawing, which is safe to replace.
+/// Whether `path` is an earlier drawing that nobody edited, which is safe to replace.
 fn is_our_drawing(path: &Path) -> bool {
-    let mut head = Vec::new();
+    let mut text = String::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take(200).read_to_end(&mut head))
+        .and_then(|f| f.take(MAX_SVG_BYTES).read_to_string(&mut text))
         .is_ok()
-        && String::from_utf8_lossy(&head).contains("data-figure=\"1\"")
+        && super::canvas::is_untouched(&text)
 }
 
 /// Runs `homeworky figure`. Returns 0 when drawn, 1 when refused and 2 for wrong usage.
