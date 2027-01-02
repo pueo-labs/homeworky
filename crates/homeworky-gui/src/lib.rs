@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod buddies;
 pub mod markdown;
+pub mod voice;
 pub mod workspace;
 
 use std::collections::HashSet;
@@ -157,6 +158,8 @@ pub struct GuiState {
     pub tutor_transcript: Vec<String>,
     /// Unsaved preview shown when the learner clicks Preview & save note.
     pub tutor_pending_preview: Option<TutorNotePreview>,
+    /// Push to talk: microphone, speech tool and the transcript being checked.
+    pub voice: voice::VoiceDesk,
 }
 
 impl GuiState {
@@ -214,6 +217,7 @@ impl GuiState {
             tutor_session: None,
             tutor_transcript: Vec::new(),
             tutor_pending_preview: None,
+            voice: voice::VoiceDesk::default(),
         }
     }
 
@@ -933,6 +937,7 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_study_buddy_callbacks(win, state);
     wire_tutor_callbacks(win, state);
     wire_course_studio_callbacks(win, state);
+    voice::wire_voice_callbacks(win, state);
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -959,6 +964,10 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                     w.set_quiz_revealed(false);
                     w.set_question_answer_id(SharedString::default());
                     w.set_question_answer_text(SharedString::default());
+                    // Words spoken for another assignment must not land in this one.
+                    if w.get_voice_target() != voice::target::ASSIGNMENT {
+                        guard.voice.cancel(&w);
+                    }
                     guard.sync_to_window(&w);
                 }
             }

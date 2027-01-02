@@ -90,6 +90,58 @@ component StudioButton inherits Rectangle {
     }
 }
 
+// Push to talk. Hold it and let go to stop, or press once to start and once more to stop.
+component TalkButton inherits Rectangle {
+    in property <bool> listening: false;
+    in property <string> what;
+    in property <length> btn-height: 36px;
+    callback pressed();
+    callback released();
+
+    width: 84px;
+    height: btn-height;
+    border-radius: 7px;
+    background: listening ? StudioTheme.status-warn
+              : touch.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-subtle;
+    border-width: 1px;
+    border-color: listening ? StudioTheme.status-warn : StudioTheme.border;
+    accessible-role: button;
+    accessible-label: listening ? "Stop listening" : "Talk instead of typing: " + what;
+    accessible-action-default => { root.pressed(); }
+
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down { root.pressed(); }
+                if event.kind == PointerEventKind.up { root.released(); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.listening ? StudioTheme.bg-surface : StudioTheme.accent;
+            }
+        }
+        Text {
+            text: root.listening ? "Stop" : "Talk";
+            color: root.listening ? StudioTheme.bg-surface : StudioTheme.fg-primary;
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
 component StudioInput inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "";
@@ -384,6 +436,22 @@ export component MainWindow inherits Window {
     in-out property <[string]> course-materials: [];
     in-out property <[string]> course-history: [];
 
+    // Voice input. Phases: 0 off, 1 listening, 2 writing down, 3 check the words, 4 problem, 5 setup
+    in-out property <int> voice-phase: 0;
+    // The box the words are for: 1 assignment, 2 answer, 3 change request, 4 quiz answer
+    in-out property <int> voice-target: 0;
+    in-out property <int> voice-seconds: 0;
+    in-out property <float> voice-level: 0;
+    in-out property <string> voice-transcript: "";
+    in-out property <string> voice-message: "";
+    in-out property <string> voice-tool-path: "";
+    in-out property <string> voice-model-path: "";
+    property <bool> voice-on: voice-phase == 1;
+    property <string> voice-target-name: voice-target == 1 ? "your assignment"
+        : voice-target == 2 ? "your answer"
+        : voice-target == 3 ? "your change"
+        : "your quiz answer";
+
     // Quiet status message
     in-out property <string> status-message: "Ready";
 
@@ -458,6 +526,22 @@ export component MainWindow inherits Window {
     callback browse-course-doc();
     callback add-course-doc-path(string);
     callback remember-active-job-in-course();
+    callback voice-press(int);
+    callback voice-release();
+    callback voice-stop();
+    callback voice-cancel();
+    callback voice-tick();
+    callback voice-use();
+    callback voice-read-back();
+    callback voice-open-setup();
+    callback voice-save-setup();
+    callback voice-browse-model();
+
+    Timer {
+        interval: 100ms;
+        running: voice-phase == 1 || voice-phase == 2;
+        triggered => { root.voice-tick(); }
+    }
 
     background: StudioTheme.bg-root;
 
@@ -466,6 +550,10 @@ export component MainWindow inherits Window {
         height: 100%;
         key-pressed(event) => {
             if event.text == Key.Escape {
+                if voice-phase != 0 {
+                    root.voice-cancel();
+                    return accept;
+                }
                 if compact && sidebar-open {
                     sidebar-open = false;
                     return accept;
@@ -1395,6 +1483,13 @@ export component MainWindow inherits Window {
                                 a11y-label: "Retune feedback";
                                 accepted(val) => { root.submit-retune(val); }
                             }
+                            TalkButton {
+                                what: "what to change";
+                                btn-height: 36px;
+                                listening: voice-on && voice-target == 3;
+                                pressed => { root.voice-press(3); }
+                                released => { root.voice-release(); }
+                            }
                             StudioButton {
                                 label: "Retune";
                                 primary: true;
@@ -1689,6 +1784,13 @@ export component MainWindow inherits Window {
                                             a11y-label: "Answer text";
                                             accepted(val) => { root.submit-question-answer(question-answer-id, val); }
                                         }
+                                        TalkButton {
+                                            what: "your answer";
+                                            btn-height: 36px;
+                                            listening: voice-on && voice-target == 2;
+                                            pressed => { root.voice-press(2); }
+                                            released => { root.voice-release(); }
+                                        }
                                         StudioButton {
                                             label: "Save";
                                             btn-height: 36px;
@@ -1972,12 +2074,23 @@ export component MainWindow inherits Window {
                                 wrap: word-wrap;
                             }
 
-                            StudioInput {
-                                box-height: 42px;
-                                text <=> quiz-user-input;
-                                placeholder: "Type your answer or skip anytime...";
-                                a11y-label: "Quiz answer input";
-                                accepted(val) => { root.check-quiz-answer(val); }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                StudioInput {
+                                    horizontal-stretch: 1;
+                                    box-height: 42px;
+                                    text <=> quiz-user-input;
+                                    placeholder: "Type your answer or skip anytime...";
+                                    a11y-label: "Quiz answer input";
+                                    accepted(val) => { root.check-quiz-answer(val); }
+                                }
+                                TalkButton {
+                                    what: "your quiz answer";
+                                    btn-height: 42px;
+                                    listening: voice-on && voice-target == 4;
+                                    pressed => { root.voice-press(4); }
+                                    released => { root.voice-release(); }
+                                }
                             }
 
                             HorizontalLayout {
@@ -2185,11 +2298,22 @@ export component MainWindow inherits Window {
 
                                 VerticalLayout {
                                     spacing: 4px;
-                                    Text {
-                                        text: "Assignment Prompt or Notes";
-                                        color: StudioTheme.fg-secondary;
-                                        font-size: 12px;
-                                        font-weight: 600;
+                                    HorizontalLayout {
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: "Assignment Prompt or Notes";
+                                            color: StudioTheme.fg-secondary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        TalkButton {
+                                            what: "the assignment";
+                                            btn-height: 28px;
+                                            listening: voice-on && voice-target == 1;
+                                            pressed => { root.voice-press(1); }
+                                            released => { root.voice-release(); }
+                                        }
                                     }
                                     StudioTextArea {
                                         min-box-height: 76px;
@@ -3432,6 +3556,149 @@ export component MainWindow inherits Window {
                                         wrap: word-wrap;
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Voice Panel: says plainly when the microphone is on, and shows the words before use.
+            if voice-phase != 0 : Rectangle {
+                background: StudioTheme.bg-surface;
+                accessible-role: groupbox;
+                accessible-label: "Voice input";
+                height: voice-body.preferred-height;
+
+                voice-body := VerticalLayout {
+                    Rectangle {
+                        height: voice-on ? 3px : 1px;
+                        background: voice-on ? StudioTheme.status-warn : StudioTheme.border;
+                    }
+                    VerticalLayout {
+                        padding-left: gutter;
+                        padding-right: gutter;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 9px;
+                            if voice-on : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 12px;
+                                    height: 12px;
+                                    border-radius: 6px;
+                                    background: StudioTheme.status-warn;
+                                }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: voice-phase == 1 ? "Microphone is on for " + voice-target-name + "  -  " + voice-seconds + " s"
+                                    : voice-phase == 2 ? "Writing down what you said..."
+                                    : voice-phase == 3 ? "Is this what you said?"
+                                    : voice-phase == 4 ? "That did not work"
+                                    : "Set up voice input";
+                                color: voice-on ? StudioTheme.status-warn : StudioTheme.fg-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: text;
+                                accessible-label: self.text;
+                            }
+                        }
+
+                        // Moves with the voice, so the person can see they are heard.
+                        if voice-on : Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: StudioTheme.bg-subtle;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(voice-level, 0.0, 1.0);
+                                border-radius: 4px;
+                                background: StudioTheme.accent-fill;
+                            }
+                        }
+
+                        if voice-phase == 3 : StudioTextArea {
+                            height: 84px;
+                            min-box-height: 84px;
+                            text <=> voice-transcript;
+                            placeholder: "No words yet";
+                            a11y-label: "What was heard. Fix any wrong word here.";
+                        }
+
+                        if voice-phase == 5 : VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "Model file"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                StudioInput {
+                                    horizontal-stretch: 1;
+                                    box-height: 32px;
+                                    text <=> voice-model-path;
+                                    placeholder: "Where ggml-base.bin is on this computer";
+                                    a11y-label: "Speech model file";
+                                }
+                                StudioButton {
+                                    label: "Browse...";
+                                    btn-height: 32px;
+                                    clicked => { root.voice-browse-model(); }
+                                }
+                            }
+                            Text { text: "Speech program (leave empty if whisper-cli is installed)"; color: StudioTheme.fg-secondary; font-size: 11.5px; font-weight: 600; wrap: word-wrap; }
+                            StudioInput {
+                                box-height: 32px;
+                                text <=> voice-tool-path;
+                                placeholder: "Where whisper-cli is on this computer";
+                                a11y-label: "Speech program path";
+                            }
+                        }
+
+                        Text {
+                            text: voice-message != "" ? voice-message
+                                : voice-phase == 1 ? "Let go to stop, or press Stop. The sound stays on this computer and is not saved."
+                                : voice-phase == 2 ? "This happens on this computer. Nothing is sent."
+                                : "Fix any wrong word above. Use This only fills the box. It does not send anything.";
+                            color: StudioTheme.fg-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        FlexboxLayout {
+                            spacing: 8px;
+                            if voice-phase == 1 : StudioButton {
+                                label: "Stop";
+                                primary: true;
+                                clicked => { root.voice-stop(); }
+                            }
+                            if voice-phase == 3 : StudioButton {
+                                label: "Use This";
+                                primary: true;
+                                clicked => { root.voice-use(); }
+                            }
+                            if voice-phase == 3 : StudioButton {
+                                label: "Read It Back";
+                                clicked => { root.voice-read-back(); }
+                            }
+                            if voice-phase == 3 || voice-phase == 4 : StudioButton {
+                                label: "Try Again";
+                                clicked => { root.voice-press(voice-target); }
+                            }
+                            if voice-phase == 4 : StudioButton {
+                                label: "Voice Settings";
+                                clicked => { root.voice-open-setup(); }
+                            }
+                            if voice-phase == 5 : StudioButton {
+                                label: "Save";
+                                primary: true;
+                                clicked => { root.voice-save-setup(); }
+                            }
+                            StudioButton {
+                                label: voice-phase == 1 || voice-phase == 2 ? "Cancel" : "Close";
+                                clicked => { root.voice-cancel(); }
                             }
                         }
                     }
