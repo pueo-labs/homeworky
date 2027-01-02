@@ -859,11 +859,17 @@ fn extract_task_answer_for_task(
     }
 
     // 5. Numbered item prefix match (`1. `, `1) `, `**1.`).
-    if let Some(snippet) = extract_numbered_line_answer(body, task.number) {
+    if let Some(snippet) = extract_numbered_line_answer(body, task.number, total_tasks) {
         return snippet;
     }
 
-    // 6. Clean substantive fallback (never returns bare horizontal rules `---`).
+    // 6. With several questions, an answer that cannot be found stays empty. The start of the
+    //    draft belongs to another question, and these answers are written into forms.
+    if total_tasks > 1 {
+        return String::new();
+    }
+
+    // 7. Clean substantive fallback (never returns bare horizontal rules `---`).
     let clean_lines: Vec<String> = body
         .lines()
         .map(str::trim)
@@ -892,46 +898,54 @@ fn extract_task_answer_by_id(body: &str, task_id: &str) -> Option<String> {
     None
 }
 
-/// Returns the whole answer to numbered question `number`: everything up to the next question.
+/// Returns the whole answer to the question at position `number` of `total`: everything up to
+/// the next question.
 ///
 /// These snippets go into Word and ODT forms, so they must not run into the next answer,
-/// stop early, or be shortened.
-fn extract_numbered_line_answer(body: &str, number: u64) -> Option<String> {
-    let starts = |line: &str, n: u64| {
-        [
-            format!("{n}. "),
-            format!("{n}) "),
-            format!("**{n}."),
-            format!("**{n})"),
-        ]
-        .iter()
-        .any(|p| line.trim().starts_with(p.as_str()))
+/// stop early, or be shortened. When numbering restarts, as in "Part B", the position decides,
+/// and only if the draft has an answer for every question. Otherwise there is no answer.
+fn extract_numbered_line_answer(body: &str, number: u64, total: usize) -> Option<String> {
+    let item_number = |line: &str| -> Option<u64> {
+        let text = line.trim_start().trim_start_matches("**");
+        let digits = text.chars().take_while(char::is_ascii_digit).count();
+        let rest = &text[digits..];
+        let marked = rest.starts_with(". ") || rest.starts_with(") ");
+        let bold = line.trim_start().starts_with("**") && rest.starts_with(['.', ')']);
+        (marked || bold).then(|| text[..digits].parse().ok())?
     };
     let indent = |line: &str| line.len() - line.trim_start().len();
     let lines: Vec<&str> = body.lines().collect();
-    for (idx, line) in lines.iter().enumerate() {
-        if !starts(line, number) {
-            continue;
-        }
-        let rest = &lines[idx + 1..];
-        let end = rest
-            .iter()
-            .position(|l| {
-                l.trim_start().starts_with('#')
-                    || (starts(l, number + 1) && indent(l) <= indent(line))
-            })
-            .unwrap_or(rest.len());
-        let joined = std::iter::once(line)
-            .chain(&rest[..end])
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && !is_rule_only(l))
-            .collect::<Vec<_>>()
-            .join(" | ");
-        if !joined.is_empty() {
-            return Some(joined);
-        }
-    }
-    None
+    let numbered: Vec<(usize, u64)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| Some((idx, item_number(line)?)))
+        .collect();
+    // Indented numbers are steps inside an answer.
+    let outer = numbered.iter().map(|(idx, _)| indent(lines[*idx])).min()?;
+    let items: Vec<(usize, u64)> = numbered
+        .into_iter()
+        .filter(|(idx, _)| indent(lines[*idx]) == outer)
+        .collect();
+    let at = if items.windows(2).all(|pair| pair[0].1 < pair[1].1) {
+        items.iter().position(|(_, n)| *n == number)?
+    } else if items.len() == total {
+        usize::try_from(number).ok()?.checked_sub(1)?
+    } else {
+        return None;
+    };
+    let start = items.get(at)?.0;
+    let limit = items.get(at + 1).map_or(lines.len(), |(idx, _)| *idx);
+    let end = lines[start + 1..limit]
+        .iter()
+        .position(|l| l.trim_start().starts_with('#'))
+        .map_or(limit, |offset| start + 1 + offset);
+    let joined = lines[start..end]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !is_rule_only(l))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (!joined.is_empty()).then_some(joined)
 }
 
 /// Fills the `Date: ____` blank on a worksheet's own `Name: ... Date: ...` line.
@@ -3587,29 +3601,31 @@ fn append_retune_log(
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_numbered_line_answer, fill_header_date_blank};
+    use super::{
+        extract_numbered_line_answer, extract_task_answer_for_task, fill_header_date_blank,
+    };
 
     #[test]
     fn numbered_answers_stop_at_the_next_question_and_keep_every_line() {
         // From a live kindergarten run: answer 1 included answer 2, and answer 3 lost its last line.
         let body = "Name: Alex  Date: ___________\n\n1. Count the apples: **7**\n   Add 3 more: **10**\n\n2. Words with /m/: **mouse, moon**\n\n3. Sort each item:\n   - Dog: **Living**\n   - Rock: **Non-Living**\n   - Tree: **Living**\n   - Plastic truck: **Non-Living**\n";
         assert_eq!(
-            extract_numbered_line_answer(body, 1).unwrap(),
+            extract_numbered_line_answer(body, 1, 3).unwrap(),
             "1. Count the apples: **7** | Add 3 more: **10**"
         );
         assert_eq!(
-            extract_numbered_line_answer(body, 2).unwrap(),
+            extract_numbered_line_answer(body, 2, 3).unwrap(),
             "2. Words with /m/: **mouse, moon**"
         );
         assert!(
-            extract_numbered_line_answer(body, 3)
+            extract_numbered_line_answer(body, 3, 3)
                 .unwrap()
                 .ends_with("Plastic truck: **Non-Living**")
         );
         // Indented steps belong to the answer they sit under.
         let steps = "1. Solve:\n   1. Subtract 5.\n   2. Divide by 2.\n2. Graph it.\n";
         assert_eq!(
-            extract_numbered_line_answer(steps, 1).unwrap(),
+            extract_numbered_line_answer(steps, 1, 2).unwrap(),
             "1. Solve: | 1. Subtract 5. | 2. Divide by 2."
         );
         assert!(
@@ -3618,5 +3634,38 @@ mod tests {
         );
         let question = "Date: ____ is when the treaty was signed.";
         assert_eq!(fill_header_date_blank(question, "2027-01-01"), question);
+    }
+
+    #[test]
+    fn a_question_without_an_answer_never_gets_another_answer() {
+        let skipped = "1. Chlorophyll breaks down.\n3. Both houses pass it.\n";
+        assert_eq!(
+            extract_numbered_line_answer(skipped, 1, 3).unwrap(),
+            "1. Chlorophyll breaks down."
+        );
+        assert_eq!(extract_numbered_line_answer(skipped, 2, 3), None);
+
+        // "Part B" starts at 1 again: questions 3 and 4 are its first and second.
+        let parts = "## Part A\n1. 4\n2. 6\n\n## Part B\n1. Shakespeare\n2. Dickens\n";
+        assert_eq!(extract_numbered_line_answer(parts, 1, 4).unwrap(), "1. 4");
+        assert_eq!(
+            extract_numbered_line_answer(parts, 3, 4).unwrap(),
+            "1. Shakespeare"
+        );
+        let one_missing = "## Part A\n1. 4\n2. 6\n\n## Part B\n1. Shakespeare\n";
+        for number in 1..=4 {
+            assert_eq!(extract_numbered_line_answer(one_missing, number, 4), None);
+        }
+
+        let task = |number: u64| crate::schema::RequirementTask {
+            id: format!("T{number}"),
+            number,
+            description: format!("{number}. Question"),
+            required: true,
+            status: crate::schema::SlotStatus::Quoted,
+        };
+        let answer = |n: u64| extract_task_answer_for_task(skipped, &[], &task(n), 0, 3);
+        assert_eq!(answer(2), "");
+        assert_eq!(answer(3), "3. Both houses pass it.");
     }
 }
