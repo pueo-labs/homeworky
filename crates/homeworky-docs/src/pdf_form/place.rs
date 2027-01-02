@@ -29,12 +29,24 @@ pub(super) struct Board<'a> {
     map: &'a Map,
     /// Drawing operators to add to each page.
     pub(super) ink: Vec<String>,
+    /// Page and area of everything written since [`Board::take_marks`].
+    marks: Vec<(usize, Rect)>,
 }
 
 impl<'a> Board<'a> {
     pub(super) fn new(pages: &'a mut [Option<PageLayout>], map: &'a Map) -> Self {
         let ink = vec![String::new(); pages.len()];
-        Self { pages, map, ink }
+        Self {
+            pages,
+            map,
+            ink,
+            marks: Vec::new(),
+        }
+    }
+
+    /// Where the last name, date or answer was written.
+    pub(super) fn take_marks(&mut self) -> Vec<(usize, Rect)> {
+        std::mem::take(&mut self.marks)
     }
 
     /// Fills the `Name: ____` or `Date: ____` line of each page that has exactly one.
@@ -45,8 +57,11 @@ impl<'a> Board<'a> {
         for page in 0..self.pages.len() {
             let slots = map.slots(page);
             let mut wanted = (0..slots.len()).filter(|i| map.header(page, *i) == Some(header));
-            if let (Some(only), None) = (wanted.next(), wanted.next()) {
-                any |= self.write_lines(page, &slots[only].rows, text);
+            if let (Some(only), None) = (wanted.next(), wanted.next())
+                && self.write_lines(page, &slots[only].rows, text)
+            {
+                self.marks.push((page, slots[only].rect));
+                any = true;
             }
         }
         any
@@ -69,7 +84,7 @@ impl<'a> Board<'a> {
             }
         }
         let drawing = asks_for_drawing(prompt);
-        if mine.iter().any(|s| s.outline) && (drawing || is_about_a_figure(prompt)) {
+        if mine.iter().any(|s| s.drawn) && (drawing || is_about_a_figure(prompt)) {
             return Outcome::Drawing;
         }
         if !mine.is_empty() {
@@ -81,13 +96,7 @@ impl<'a> Board<'a> {
         let Some(layout) = self.pages[page].as_ref() else {
             return Outcome::Unclear;
         };
-        let right = map
-            .column_end(index)
-            .map_or(layout.visible.x1 - PAGE_MARGIN, |x| x - 8.0);
-        let bottom = map
-            .next_below(index)
-            .map_or(layout.visible.y0 + PAGE_MARGIN, |y| y + anchor.end.1 * 0.9);
-        let region = Rect::new(left, bottom, right.max(left + 1.0), top.max(bottom + 1.0));
+        let region = region(map, layout, index);
         let unclear =
             |at: usize| map.locate(page, at) == Spot::Unclear && map.header(page, at).is_none();
         // A blank or box near the question that is not clearly its own.
@@ -109,17 +118,17 @@ impl<'a> Board<'a> {
                 Some(found) if is_covered(layout, &choices[found.index].1) => Outcome::NoRoom,
                 Some(found) => {
                     circle(&mut self.ink[page], &choices[found.index].1);
+                    self.marks.push((page, choices[found.index].1));
                     Outcome::Placed
                 }
                 None => Outcome::Unclear,
             };
         }
-        // While the owner of any blank on the page is unknown, it could be this question's.
-        if (0..slots.len()).any(unclear) {
-            return Outcome::Unclear;
-        }
         if drawing {
             return Outcome::Drawing;
+        }
+        if !map.leaves_space(index) {
+            return Outcome::NoBlank;
         }
         let end = anchor.end;
         self.free_space(page, &region, end, text)
@@ -139,6 +148,7 @@ impl<'a> Board<'a> {
                 return Outcome::NoRoom;
             }
         }
+        self.marks.extend(slots.iter().map(|s| (page, s.rect)));
         Outcome::Placed
     }
 
@@ -222,12 +232,42 @@ impl<'a> Board<'a> {
                     y -= step;
                 }
                 layout.obstacles.push(area);
+                self.marks.push((page, area));
                 return Outcome::Placed;
             }
             size -= 0.5;
         }
         Outcome::NoRoom
     }
+}
+
+/// The part of a page between a question and the next one.
+fn region(map: &Map, layout: &PageLayout, index: usize) -> Rect {
+    let anchor = &map.anchors[index];
+    let right = map
+        .column_end(index)
+        .map_or(layout.visible.x1 - PAGE_MARGIN, |x| x - 8.0);
+    let bottom = map
+        .next_below(index)
+        .map_or(layout.visible.y0 + PAGE_MARGIN, |y| y + anchor.end.1 * 0.9);
+    Rect::new(
+        anchor.x0,
+        bottom,
+        right.max(anchor.x0 + 1.0),
+        anchor.y.max(bottom + 1.0),
+    )
+}
+
+/// Applies the whole-page check to a sheet without form fields.
+pub(super) fn settle(map: &mut Map, layouts: &[Option<PageLayout>]) {
+    let has_choices: Vec<bool> = (0..map.anchors.len())
+        .map(|index| {
+            layouts[map.anchors[index].page]
+                .as_ref()
+                .is_some_and(|l| choices(l, &region(map, l, index)).len() > 1)
+        })
+        .collect();
+    map.settle(layouts, &has_choices);
 }
 
 /// Whether the cell at `index` is part of a printed blank.
@@ -350,11 +390,12 @@ fn rule_blanks(layout: &PageLayout) -> Vec<Blank> {
 
 /// Finds every place to write on a page: blanks, writing lines and empty boxes.
 pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
-    let mut blanks: Vec<Blank> = layout.lines.iter().flat_map(text_blanks).collect();
-    blanks.extend(rule_blanks(layout));
-    blanks.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x0.total_cmp(&b.x0)));
+    let printed = layout.lines.iter().flat_map(text_blanks);
+    let mut blanks: Vec<(Blank, bool)> = printed.map(|b| (b, false)).collect();
+    blanks.extend(rule_blanks(layout).into_iter().map(|b| (b, true)));
+    blanks.sort_by(|(a, _), (b, _)| b.y.total_cmp(&a.y).then(a.x0.total_cmp(&b.x0)));
     let mut slots: Vec<Slot> = Vec::new();
-    for blank in blanks {
+    for (blank, drawn) in blanks {
         let area = Rect::new(
             blank.x0,
             blank.y - 2.0,
@@ -384,6 +425,7 @@ pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
                 rect: area,
                 button: false,
                 outline: false,
+                drawn,
                 rows: vec![blank],
             });
         }
@@ -399,6 +441,7 @@ pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
                 rect: *area,
                 button: false,
                 outline: true,
+                drawn: true,
                 rows,
             });
         }
@@ -518,6 +561,18 @@ fn choices(layout: &PageLayout, region: &Rect) -> Vec<(String, Rect)> {
         .into_iter()
         .map(|(_, text, spot)| (text.trim().to_owned(), spot))
         .collect()
+}
+
+/// Draws an orange frame around something that was written.
+pub(super) fn frame(ink: &mut String, area: &Rect) {
+    let _ = writeln!(
+        ink,
+        "0.9 0.35 0 RG 1.5 w {:.2} {:.2} {:.2} {:.2} re S",
+        area.x0 - 3.0,
+        area.y0 - 3.0,
+        area.width() + 6.0,
+        area.height() + 6.0,
+    );
 }
 
 fn circle(ink: &mut String, area: &Rect) {

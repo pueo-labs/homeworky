@@ -4,11 +4,15 @@
 //! page. A place belongs to a question only when the print around it says so and nothing near it
 //! says otherwise. Everything else is [`Spot::Other`] or [`Spot::Unclear`].
 
+use std::collections::BTreeSet;
+
 use super::layout::{Budget, Line, PageLayout, Rect};
 use super::matching::{
-    self, Header, Label, compact, header_label, is_answer_word, is_foreign, is_other_person,
-    is_score_note, question_label, same_question, strip_letter,
+    self, Header, Label, compact, header_label, is_answer_word, is_foreign, is_header_word,
+    is_other_person, is_score_note, question_label, same_question, strip_letter,
 };
+
+mod settle;
 
 /// Widest gap between a question and a box on the same row.
 const ROW_GAP: f64 = 200.0;
@@ -40,6 +44,8 @@ pub(super) struct Slot {
     pub(super) button: bool,
     /// An outline drawn on the page, which could also be part of a figure.
     pub(super) outline: bool,
+    /// A line or outline, and not printed characters such as `____`.
+    pub(super) drawn: bool,
     /// Writing lines of a slot without a form field.
     pub(super) rows: Vec<Blank>,
 }
@@ -125,6 +131,8 @@ struct PageMap {
     at_button: Vec<bool>,
     /// What each place is for. Worked out once, as every answer looks at all of them.
     found: Vec<(Spot, Option<Header>)>,
+    /// Whether the questions leave clear empty space for their answers.
+    space: bool,
 }
 
 /// Checkboxes or radio buttons side by side, with the text printed for each.
@@ -144,6 +152,8 @@ pub(super) struct Map {
     pub(super) anchors: Vec<Anchor>,
     /// For each answer, its printed question.
     pub(super) matched: Vec<Option<usize>>,
+    /// Questions whose place may be on the next page.
+    cut_off: BTreeSet<usize>,
 }
 
 impl Map {
@@ -158,6 +168,7 @@ impl Map {
             pages: Vec::new(),
             anchors: Vec::new(),
             matched: Vec::new(),
+            cut_off: BTreeSet::new(),
         };
         for (page, (layout, slots)) in layouts.iter().zip(slots).enumerate() {
             let Some(layout) = layout.as_ref().filter(|l| l.reliable) else {
@@ -174,6 +185,7 @@ impl Map {
                 headings: Vec::new(),
                 at_button: Vec::new(),
                 found: Vec::new(),
+                space: false,
             }));
         }
         map.matched = match_anchors(&map.anchors, prompts);
@@ -193,8 +205,96 @@ impl Map {
             if let (Some(p), Some(found)) = (map.pages[page].as_mut(), found) {
                 p.found = found;
             }
+            map.check_first_box(page);
         }
         map
+    }
+
+    /// When the first box has no label and stands above the first question, every box may belong
+    /// to the question below it.
+    fn check_first_box(&mut self, page: usize) {
+        let Some(map) = self.pages[page].as_ref() else {
+            return;
+        };
+        if map.found.len() != map.slots.len()
+            || !self.has_questions(page)
+            || !self.unlabeled_start(map, page)
+        {
+            return;
+        }
+        let below: Vec<usize> = (0..map.slots.len())
+            .filter(|i| map.left(*i).is_none() && !map.slots[*i].button)
+            .collect();
+        if let Some(map) = self.pages[page].as_mut() {
+            for index in below {
+                map.found[index].0 = Spot::Unclear;
+            }
+        }
+    }
+
+    /// Printed questions that no answer belongs to.
+    pub(super) fn unanswered(&self, prompts: &[String]) -> Vec<usize> {
+        let answered = |i: usize| self.matched.contains(&Some(i));
+        // An answer that fits no printed question is probably for the one with its number.
+        let may_be = |a: &Anchor| {
+            usize::try_from(a.number)
+                .ok()
+                .and_then(|n| self.matched.get(n.checked_sub(1)?))
+                .is_some_and(Option::is_none)
+        };
+        (0..self.anchors.len())
+            .filter(|i| {
+                let a = &self.anchors[*i];
+                // A numbered list inside a question, such as choices (1) to (4).
+                let inner = self.anchors[..*i]
+                    .iter()
+                    .rev()
+                    .find(|b| b.page == a.page && b.x0 < a.x0 - 8.0 && b.x0 > a.x0 - COLUMN)
+                    .is_some_and(|b| b.y >= a.y);
+                let part = prompts
+                    .iter()
+                    .any(|p| a.text.chars().count() >= 4 && compact(p).contains(&a.text));
+                !answered(*i) && !inner && !part && !may_be(a)
+            })
+            .collect()
+    }
+
+    /// The first printed line of a question, without its number.
+    pub(super) fn question_text(&self, anchor: usize) -> String {
+        let page = self.pages[self.anchors[anchor].page].as_ref();
+        let seg = page.and_then(|p| p.segs.iter().find(|s| s.anchor == Some(anchor)));
+        seg.map_or_else(String::new, |s| {
+            let text = body(s).replace('_', "");
+            text.trim().chars().take(60).collect()
+        })
+    }
+
+    /// The nearest heading above a printed question, such as "Part B".
+    pub(super) fn section_of(&self, anchor: usize) -> Option<String> {
+        let a = &self.anchors[anchor];
+        let title = |s: &&Seg| {
+            s.text.split_whitespace().count() <= 6 && s.text.chars().any(char::is_alphabetic)
+        };
+        for page in (0..=a.page).rev() {
+            let Some(map) = self.pages[page].as_ref() else {
+                continue;
+            };
+            let above = map.headings.iter().map(|i| &map.segs[*i]).filter(title);
+            let nearest = above
+                .filter(|s| page < a.page || s.y > a.y + 1.0)
+                .min_by(|a, b| a.y.total_cmp(&b.y));
+            if let Some(seg) = nearest {
+                return Some(
+                    seg.text
+                        .trim()
+                        .trim_end_matches(':')
+                        .chars()
+                        .take(40)
+                        .collect(),
+                );
+            }
+        }
+        None
     }
 
     pub(super) fn slots(&self, page: usize) -> &[Slot] {
@@ -468,6 +568,9 @@ impl Map {
             }
         }
         let Some((seg, gap)) = left else {
+            if map.follows_a_label(index) {
+                return Spot::Unclear;
+            }
             let start = self.anchors.iter().filter(|a| a.page == page);
             let start = start.map(|a| a.x0).fold(f64::INFINITY, f64::min);
             if map.foreign_heading(&area, start) {
@@ -610,7 +713,7 @@ impl Map {
             .segs
             .iter()
             .any(|s| s.y > label.y + 3.0 && s.y - label.y < 45.0 && is_other_person(&s.text));
-        (!note_below && !heading).then_some(header)
+        (!note_below && !heading && map.is_page_header(label)).then_some(header)
     }
 
     /// Text printed next to a slot that has no numbered question: left of it or above it.
@@ -875,6 +978,58 @@ impl PageMap {
 
     fn right(&self, index: usize) -> Option<(&Seg, f64)> {
         self.right_index(index).map(|(i, gap)| (&self.segs[i], gap))
+    }
+
+    /// Whether `label` is in the header of the page: everything else on its row is a header label
+    /// too, such as a class or a score, and only a title stands above it. In "Formula: ____
+    /// Name: ____" the name is an answer.
+    fn is_page_header(&self, label: &Seg) -> bool {
+        let words = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let own = words(&label.text);
+        self.segs.iter().all(|s| {
+            if s.y < label.y - 3.0 || std::ptr::eq(s, label) {
+                return true;
+            }
+            let has_place = self
+                .slots
+                .iter()
+                .any(|b| s.on_row(&b.rect) && (-3.0..NEAR).contains(&(b.rect.x0 - s.x1)));
+            let labels = has_place || s.text.contains(':');
+            if labels {
+                return is_header_word(&s.text);
+            }
+            // A task such as "Find the noun and the verb" asks for what the line below names.
+            let task = s.y > label.y + 3.0
+                && (words(&s.text).iter().any(|w| own.contains(w))
+                    || (s.text.split_whitespace().count() > 3
+                        && s.text.trim_end().ends_with(['.', '?', '!'])));
+            !task
+        })
+    }
+
+    /// Whether the row above ends in a label without a place, as in `____ Points:`, so that the
+    /// label is for this place at the start of the next row.
+    fn follows_a_label(&self, index: usize) -> bool {
+        let area = &self.slots[index].rect;
+        let above = |s: &&Seg| s.y > area.y1 - 4.0 && s.rect().y0 - area.y1 < DROP;
+        let Some(y) = self.segs.iter().filter(above).map(|s| s.y).reduce(f64::min) else {
+            return false;
+        };
+        let row = self.segs.iter().filter(|s| (s.y - y).abs() < 3.0);
+        let last = row.max_by(|a, b| a.x1.total_cmp(&b.x1));
+        last.is_some_and(|s| {
+            let on_row = || self.slots.iter().filter(|b| s.on_row(&b.rect));
+            on_row().next().is_some()
+                && s.anchor.is_none()
+                && !on_row().any(|b| b.rect.x0 >= s.x1 - 3.0)
+                && s.text.chars().any(char::is_alphabetic)
+                && s.text.trim_end().ends_with(':')
+        })
     }
 
     /// Text between two slots of a row, left to right.

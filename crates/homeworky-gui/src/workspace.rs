@@ -34,8 +34,8 @@ use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
 use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
 use homeworky_docs::odt::fill_odt_form;
-use homeworky_docs::pdf_form::{PdfAnswers, fill_job_worksheet};
-use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
+use homeworky_docs::pdf_form::{PdfAnswers, WorksheetDraft};
+use homeworky_docs::{DocError, ExtractOptions, extract_document, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
 #[derive(Clone, Debug)]
@@ -1074,15 +1074,71 @@ pub fn toggle_job_pin(data_dir: &DataDir, job_id: &str, pinned: bool) -> Result<
 ///
 /// Returns an error string if exporting fails.
 pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
-    if let Some(filled_path) = try_fill_original_worksheet(job)? {
-        return Ok(filled_path);
+    match start_export(job)? {
+        Export::Done(path) => Ok(path),
+        Export::Review(draft) => save_worksheet(job, &draft),
+    }
+}
+
+/// What came of an export.
+#[derive(Debug)]
+pub enum Export {
+    /// The file is saved.
+    Done(PathBuf),
+    /// A filled PDF that the student should look over first. Nothing is saved yet.
+    Review(Box<WorksheetDraft>),
+}
+
+/// Like [`export_job_docx`], but a filled PDF worksheet is handed back before it is saved.
+///
+/// # Errors
+///
+/// Returns an error string if exporting fails.
+pub fn start_export(job: &GuiJob) -> Result<Export, String> {
+    if let Some(filled) = try_fill_original_worksheet(job)? {
+        return Ok(filled);
     }
     let dst = job.output_dir.join(format!("{}.docx", job.job_id));
     export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
-    Ok(dst)
+    Ok(Export::Done(dst))
 }
 
-fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> {
+/// Saves a worksheet that was looked over.
+///
+/// # Errors
+///
+/// Returns an error string that says why the PDF was not saved. The draft is then saved as a
+/// Word file instead.
+pub fn save_worksheet(job: &GuiJob, draft: &WorksheetDraft) -> Result<PathBuf, String> {
+    draft
+        .save()
+        .map(|saved| saved.path)
+        .map_err(|problem| save_as_word_instead(job, &problem))
+}
+
+/// Writes the worksheet with a frame around each answer to the job's work folder, and returns
+/// where it is. The next preview replaces it.
+///
+/// # Errors
+///
+/// Returns an error string if the file cannot be written.
+pub fn write_worksheet_preview(job: &GuiJob, draft: &WorksheetDraft) -> Result<PathBuf, String> {
+    let bytes = draft.preview().map_err(|e| e.to_string())?;
+    let path = job.work_dir.join("worksheet-preview.pdf");
+    write_atomic(&path, &bytes).map_err(|e| format!("The pages could not be shown: {e}"))?;
+    Ok(path)
+}
+
+/// Says why there is no PDF, and still leaves the draft in a form that can be printed.
+fn save_as_word_instead(job: &GuiJob, problem: &DocError) -> String {
+    let name = format!("{}.docx", job.job_id);
+    match export_markdown_to_docx(&job.deliverable, &job.title, &job.output_dir.join(&name)) {
+        Ok(()) => format!("{problem} The draft was saved as {name} instead."),
+        Err(err) => format!("{problem} ({err})"),
+    }
+}
+
+fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<Export>, String> {
     let reqs_path = job.work_dir.join("requirements.json");
     let Ok(reqs) = Requirements::read_from_file(&reqs_path) else {
         return Ok(None);
@@ -1120,14 +1176,14 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(dst));
+                    return Ok(Some(Export::Done(dst)));
                 }
             }
             Some("odt") => {
                 let dst = job.output_dir.join(format!("{}-filled.odt", job.job_id));
                 let report = fill_odt_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(dst));
+                    return Ok(Some(Export::Done(dst)));
                 }
             }
             _ => {}
@@ -1139,24 +1195,12 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     pdfs.sort();
     // A PDF that came with an essay is often just the prompt, so it has to take an answer.
     let only_if_in_place = reqs.output_mode == Some(OutputMode::Both);
-    PdfAnswers::from_answers_json(&raw_answers)
-        .and_then(|pdf_answers| {
-            fill_job_worksheet(
-                &pdfs,
-                &job.output_dir,
-                &job.job_id,
-                &pdf_answers,
-                only_if_in_place,
-            )
+    let filled = PdfAnswers::from_answers_json(&raw_answers)
+        .and_then(|a| {
+            WorksheetDraft::prepare(&pdfs, &job.output_dir, &job.job_id, &a, only_if_in_place)
         })
-        .map(|filled| filled.map(|f| f.path))
-        .or_else(|problem| {
-            // Say why, and still leave the draft in a form that can be printed.
-            let name = format!("{}.docx", job.job_id);
-            export_markdown_to_docx(&job.deliverable, &job.title, &job.output_dir.join(&name))
-                .map_err(|e| format!("{problem} ({e})"))?;
-            Err(format!("{problem} The draft was saved as {name} instead."))
-        })
+        .map_err(|problem| save_as_word_instead(job, &problem))?;
+    Ok(filled.map(|draft| Export::Review(Box::new(draft))))
 }
 
 /// Whether a Word or `OpenDocument` worksheet has a field for every answer. If it does not, a
@@ -1597,16 +1641,26 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), String> {
             dir.display()
         ));
     }
-    #[cfg(target_os = "windows")]
-    let status = Command::new("explorer").arg(dir).spawn();
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(dir).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let status = Command::new("xdg-open").arg(dir).spawn();
+    open_in_os(dir).map_err(|e| format!("Could not open folder '{}': {e}", dir.display()))
+}
 
-    status
-        .map(|_| ())
-        .map_err(|e| format!("Could not open folder '{}': {e}", dir.display()))
+/// Opens a file in the program the system uses for it.
+///
+/// # Errors
+///
+/// Returns an error string that names the file if no program could be started.
+pub fn open_file_in_os(path: &Path) -> Result<(), String> {
+    open_in_os(path).map_err(|e| format!("Could not open '{}': {e}", path.display()))
+}
+
+fn open_in_os(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let status = Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let status = Command::new("xdg-open").arg(path).spawn();
+    status.map(|_| ())
 }
 
 #[cfg(test)]

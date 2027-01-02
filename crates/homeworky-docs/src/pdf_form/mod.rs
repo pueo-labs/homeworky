@@ -12,6 +12,7 @@ mod owner;
 mod pages;
 mod pen;
 mod place;
+mod review;
 mod tables;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,12 +30,14 @@ use crate::security::{
 };
 use crate::{DocError, FormField};
 use fields::{Field, Form, Kind, Misfit, Writer};
-use layout::{Budget, PageLayout};
+use layout::{Budget, PageLayout, Rect};
 use matching::Header;
 use owner::{Anchor, Key, Map, Run, Slot, Spot};
 use pages::Entry;
 use pen::PenFonts;
 use place::{Board, Outcome};
+
+pub use review::WorksheetDraft;
 
 /// Most pages a PDF may have to be filled in.
 pub const MAX_FILL_PAGES: usize = 200;
@@ -44,6 +47,7 @@ const MAX_ANSWERS: usize = 500;
 const MAX_ANSWER_CHARS: usize = 20_000;
 const TOO_COMPLICATED: &str = "This PDF is too complicated to fill in safely. Print or save just \
     the worksheet pages as a new PDF and attach that one.";
+const UNUSUAL: &str = "This PDF has an unusual page structure, so it was not filled in.";
 /// The draft's answer list shortens very long answers to 600 characters and ends them in dots.
 const CUT_SHORT: usize = 590;
 /// Most boxes and blanks on one page.
@@ -114,6 +118,36 @@ pub struct PdfFillNote {
     pub reason: String,
 }
 
+/// Something that can be written on a worksheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PdfItem {
+    /// The student's name.
+    Name,
+    /// The date.
+    Date,
+    /// The answer with this position in [`PdfAnswers::answers`].
+    Answer(usize),
+}
+
+/// One name, date or answer on the worksheet itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfPlacement {
+    /// What was written.
+    pub item: PdfItem,
+    /// Its name, such as `Question 3`.
+    pub label: String,
+    /// Page number, starting at 1.
+    pub page: usize,
+    /// The start of the text, on one line.
+    pub text: String,
+}
+
+impl std::fmt::Display for PdfPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: page {}, '{}'", self.label, self.page, self.text)
+    }
+}
+
 /// What happened to every answer and every field.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PdfFillReport {
@@ -123,6 +157,10 @@ pub struct PdfFillReport {
     pub fields_filled: usize,
     /// Answers written at their place on the worksheet.
     pub placed: Vec<String>,
+    /// Where each name, date and answer on the worksheet is.
+    pub placements: Vec<PdfPlacement>,
+    /// Questions printed on the worksheet that the draft has no answer for.
+    pub unanswered: Vec<PdfFillNote>,
     /// Answers written on added answer pages instead, and why.
     pub on_answer_pages: Vec<PdfFillNote>,
     /// Answers that are nowhere in the new PDF, and why.
@@ -143,6 +181,7 @@ impl PdfFillReport {
             && self.answers_in_place() > 0
             && self.on_answer_pages.is_empty()
             && self.not_placed.is_empty()
+            && self.unanswered.is_empty()
     }
 
     /// Number of answers, not counting name and date, written on the worksheet itself.
@@ -161,18 +200,21 @@ impl PdfFillReport {
         if self.answers_in_place() == 0 {
             out.push_str("No answers were written on the worksheet itself.\n\n");
         }
-        let _ = writeln!(
-            out,
-            "Written on the worksheet: {}",
-            if self.placed.is_empty() {
-                "nothing".to_owned()
-            } else {
-                self.placed.join(", ")
+        if self.placements.is_empty() {
+            out.push_str("Written on the worksheet: nothing\n");
+        } else {
+            out.push_str("Written on the worksheet. Check that each one is at its question:\n");
+            for placement in &self.placements {
+                let _ = writeln!(out, "- {placement}");
             }
-        );
+        }
         for (title, notes) in [
             ("On the answer pages at the end", &self.on_answer_pages),
             ("NOT in the PDF. Copy these yourself", &self.not_placed),
+            (
+                "On the worksheet, but the draft has no answer",
+                &self.unanswered,
+            ),
             ("Left as it was", &self.unfilled_fields),
         ] {
             if !notes.is_empty() {
@@ -272,35 +314,65 @@ struct Item {
     undrawable: Option<String>,
 }
 
-/// What to call an answer: the printed question number when it is known. An answer without a
-/// printed question must not borrow the number of a different one, and two questions with the
-/// same number also get their first words.
-fn label_for(index: usize, map: &Map, prompt: &str) -> String {
-    let anchors: &[Anchor] = &map.anchors;
-    if let Some(anchor) = map.matched[index] {
-        let (number, part) = (anchors[anchor].number, anchors[anchor].part);
-        let twins = map
-            .matched
-            .iter()
-            .flatten()
-            .filter(|a| anchors[**a].number == number && anchors[**a].part == part);
-        let mut label = format!("Question {number}");
-        label.extend(part);
-        if twins.count() > 1 {
-            let words: String = prompt.lines().next().unwrap_or_default().replace('_', "");
-            let words: String = words.trim().chars().take(40).collect();
-            let _ = write!(label, " (\"{}\")", words.trim_end());
-        }
-        return label;
-    }
-    let taken = anchors
+/// What to call each answer: the printed question number when it is known. An answer without a
+/// printed question must not borrow the number of a different one. Questions with the same
+/// number also get their first words, and the part of the sheet when those are the same too.
+fn labels(map: &Map, answers: &[PdfAnswer]) -> Vec<String> {
+    let name = |anchor: &Anchor| {
+        let mut label = format!("Question {}", anchor.number);
+        label.extend(anchor.part);
+        label
+    };
+    let names: Vec<Option<String>> = map
+        .matched
         .iter()
-        .any(|a| usize::try_from(a.number) == Ok(index + 1));
-    format!(
-        "{} {}",
-        if taken { "Answer" } else { "Question" },
-        index + 1
-    )
+        .map(|m| m.map(|a| name(&map.anchors[a])))
+        .collect();
+    let words = |index: usize| {
+        let line = answers[index].prompt.lines().next().unwrap_or_default();
+        let line: String = line.replace('_', "").trim().chars().take(40).collect();
+        line.trim_end().to_owned()
+    };
+    let part = |index: usize| map.matched[index].and_then(|a| map.section_of(a));
+    (0..answers.len())
+        .map(|index| {
+            let Some(name) = &names[index] else {
+                let taken = map
+                    .anchors
+                    .iter()
+                    .any(|a| usize::try_from(a.number) == Ok(index + 1));
+                let word = if taken { "Answer" } else { "Question" };
+                return format!("{word} {}", index + 1);
+            };
+            let twins: Vec<usize> = (0..answers.len())
+                .filter(|i| names[*i].as_ref() == Some(name))
+                .collect();
+            if twins.len() == 1 {
+                return name.clone();
+            }
+            let same: Vec<usize> = twins
+                .into_iter()
+                .filter(|i| words(*i) == words(index))
+                .collect();
+            let words = words(index);
+            if same.len() == 1 {
+                return format!("{name} (\"{words}\")");
+            }
+            let at = same.iter().position(|i| *i == index).unwrap_or(0) + 1;
+            match part(index) {
+                Some(own)
+                    if same
+                        .iter()
+                        .filter(|i| part(**i).as_ref() == Some(&own))
+                        .count()
+                        == 1 =>
+                {
+                    format!("{name} (\"{words}\", {own})")
+                }
+                _ => format!("{name} (\"{words}\", number {at} of {})", same.len()),
+            }
+        })
+        .collect()
 }
 
 fn prepare(label: String, answer: &PdfAnswer, text: String) -> Item {
@@ -340,7 +412,7 @@ pub fn fill_pdf_form(
     {
         return Err(refuse("The filled copy cannot replace the original PDF."));
     }
-    let (bytes, report) = build(src, answers)?;
+    let (bytes, report) = build(src, answers, &BTreeSet::new(), false)?;
     if report.written {
         ensure_parent_dir(dst)?;
         write_atomic(dst, &bytes)?;
@@ -360,18 +432,7 @@ pub struct FilledWorksheet {
 }
 
 /// Fills the PDF among `sources` that takes the most answers, and writes it with a notes file
-/// to `output_dir`.
-///
-/// The file is named `<job-id>-filled.pdf` when every answer is in place,
-/// `<job-id>-with-answer-pages.pdf` when some are on added pages, and
-/// `<job-id>-partly-filled.pdf` when some are missing from it.
-///
-/// An earlier export that someone changed is never touched: the new one gets a number. An
-/// earlier one that nobody changed is replaced, or renamed to `<job-id>-older-copy.pdf` when the
-/// new file has a different name.
-///
-/// With `only_if_in_place`, nothing is written and `None` is returned unless at least one answer
-/// has a place on a worksheet. Use it when the PDF may be a prompt and not a worksheet.
+/// to `output_dir`. This is [`WorksheetDraft::prepare`] and [`WorksheetDraft::save`] in one step.
 ///
 /// # Errors
 ///
@@ -383,48 +444,9 @@ pub fn fill_job_worksheet(
     answers: &PdfAnswers,
     only_if_in_place: bool,
 ) -> Result<Option<FilledWorksheet>, DocError> {
-    let restored = as_in_the_draft(answers, output_dir);
-    let answers = &restored;
-    let mut best: Option<(Vec<u8>, PdfFillReport)> = None;
-    let mut problem = refuse("There is no PDF to fill in.");
-    for source in sources {
-        match build(source, answers) {
-            Ok((bytes, report)) if report.written => {
-                let better = best.as_ref().is_none_or(|(_, b)| {
-                    (report.answers_in_place(), report.placed.len())
-                        > (b.answers_in_place(), b.placed.len())
-                });
-                if better {
-                    best = Some((bytes, report));
-                }
-            }
-            Ok((_, report)) => {
-                let reason = report.not_placed.first().map_or("", |n| n.reason.as_str());
-                problem =
-                    DocError::Format(format!("No answer could be written into the PDF. {reason}"));
-            }
-            Err(err) => problem = err,
-        }
-    }
-    let Some((bytes, report)) = best else {
-        return Err(problem);
-    };
-    if only_if_in_place && report.answers_in_place() == 0 {
-        return Ok(None);
-    }
-    let kind = if !report.not_placed.is_empty() {
-        "partly-filled"
-    } else if report.answer_pages_added > 0 {
-        "with-answer-pages"
-    } else {
-        "filled"
-    };
-    let (path, notes_path) = export::save(output_dir, job_id, kind, &bytes, &report.summary())?;
-    Ok(Some(FilledWorksheet {
-        path,
-        notes_path,
-        report,
-    }))
+    WorksheetDraft::prepare(sources, output_dir, job_id, answers, only_if_in_place)?
+        .map(|draft| draft.save())
+        .transpose()
 }
 
 /// Puts back the line breaks that `answers.json` stores as " | ", and takes the question number
@@ -557,8 +579,11 @@ fn prepare_all(
     let texts = matching::clean_answers(&raw, &numbers);
     let mut items: Vec<Item> = Vec::new();
     let mut blocked = BTreeSet::new();
-    for (index, (answer, text)) in answers.answers.iter().zip(texts).enumerate() {
-        let item = prepare(label_for(index, map, &answer.prompt), answer, text);
+    let labels = labels(map, &answers.answers).into_iter();
+    for (index, ((answer, text), label)) in
+        answers.answers.iter().zip(texts).zip(labels).enumerate()
+    {
+        let item = prepare(label, answer, text);
         let problem = if index >= MAX_ANSWERS {
             Some("There are too many answers for one PDF.")
         } else if item.text.is_empty() {
@@ -581,8 +606,14 @@ fn prepare_all(
     (items, blocked)
 }
 
-/// Builds the filled copy in memory.
-fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), DocError> {
+/// Builds the filled copy in memory. Nothing in `kept_off` is written on the worksheet itself.
+/// With `framed`, everything that is gets a frame around it, for a look before saving.
+fn build(
+    src: &Path,
+    answers: &PdfAnswers,
+    kept_off: &BTreeSet<PdfItem>,
+    framed: bool,
+) -> Result<(Vec<u8>, PdfFillReport), DocError> {
     let (mut doc, page_ids) = open_for_filling(src)?;
     let form = fields::read_form(&doc, &page_ids);
     check_form(&form)?;
@@ -607,7 +638,9 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
         .all(|f| sheet.header_of(f).is_some());
     let paper_map = if on_paper {
         let slots = printed_slots(&layouts, &form);
-        Some(map_sheet(&mut layouts, slots, &prompts, &budget)?)
+        let mut map = map_sheet(&mut layouts, slots, &prompts, &budget)?;
+        place::settle(&mut map, &layouts);
+        Some(map)
     } else {
         None
     };
@@ -630,36 +663,43 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
         blocked: &blocked,
         sheet,
         prompts: &prompts,
+        kept_off,
         leftovers: Vec::new(),
+        marks: Vec::new(),
         report: &mut report,
     };
+    for index in filler.waiting(true) {
+        filler
+            .leftovers
+            .push((index, "You moved it to the answer page.".to_owned()));
+    }
     let mut headers_done = Vec::new();
     if filler.report.fillable_form {
         filler.fill_fields(&mut doc, &fonts, &form, on_paper, &mut headers_done);
     }
+    let mut ink = vec![String::new(); page_ids.len()];
     if let Some(map) = &paper_map {
-        let ink = filler.fill_flat(&mut layouts, map, &mut headers_done);
-        for ((id, layout), ink) in page_ids.iter().zip(&layouts).zip(ink) {
-            if let Some(layout) = layout.as_ref().filter(|_| !ink.is_empty())
-                && !pages::add_ink(&mut doc, *id, layout, &fonts, &ink)
-            {
-                return Err(refuse(
-                    "This PDF has an unusual page structure, so it was not filled in.",
-                ));
-            }
+        ink = filler.fill_flat(&mut layouts, map, &mut headers_done);
+    }
+    if framed {
+        for (page, area) in &filler.marks {
+            place::frame(&mut ink[*page], area);
+        }
+    }
+    for ((id, layout), ink) in page_ids.iter().zip(&layouts).zip(ink) {
+        if let Some(layout) = layout.as_ref().filter(|_| !ink.is_empty())
+            && !pages::add_ink(&mut doc, *id, layout, &fonts, &ink)
+        {
+            return Err(refuse(UNUSUAL));
         }
     }
     let leftovers = std::mem::take(&mut filler.leftovers);
-    for (header, label, value) in [
-        (Header::Name, "Name", &answers.name),
-        (Header::Date, "Date", &answers.date),
-    ] {
-        if value.is_some() && !headers_done.contains(&header) {
-            report
-                .unfilled_fields
-                .push(note(label, "No clear place for it was found."));
-        }
-    }
+    note_unanswered(
+        paper_map.as_ref().unwrap_or(&form_map),
+        &prompts,
+        &mut report,
+    );
+    note_headers(answers, kept_off, &headers_done, &mut report);
     finish_pages(
         &mut doc,
         &page_ids,
@@ -675,6 +715,44 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
     let bytes = save(&mut doc, page_ids.len() + report.answer_pages_added)?;
     report.written = true;
     Ok((bytes, report))
+}
+
+/// Says why the name or the date is not on the sheet.
+fn note_headers(
+    answers: &PdfAnswers,
+    kept_off: &BTreeSet<PdfItem>,
+    headers_done: &[Header],
+    report: &mut PdfFillReport,
+) {
+    for (header, value) in [(Header::Name, &answers.name), (Header::Date, &answers.date)] {
+        if value.is_some() && !headers_done.contains(&header) {
+            let (item, label) = header_item(header);
+            let reason = if kept_off.contains(&item) {
+                "You took it off the worksheet."
+            } else {
+                "No clear place for it was found."
+            };
+            report.unfilled_fields.push(note(label, reason));
+        }
+    }
+}
+
+/// Names the questions that are printed on the sheet but have no answer in the draft.
+fn note_unanswered(map: &Map, prompts: &[String], report: &mut PdfFillReport) {
+    for anchor in map.unanswered(prompts).into_iter().take(MAX_ANSWERS) {
+        let Anchor { number, part, .. } = &map.anchors[anchor];
+        let mut label = format!("Question {number}");
+        label.extend(part);
+        let text = map.question_text(anchor);
+        report.unanswered.push(note(&label, &text));
+    }
+}
+
+fn header_item(header: Header) -> (PdfItem, &'static str) {
+    match header {
+        Header::Name => (PdfItem::Name, "Name"),
+        Header::Date => (PdfItem::Date, "Date"),
+    }
 }
 
 fn note(label: &str, reason: &str) -> PdfFillNote {
@@ -736,9 +814,7 @@ fn finish_pages(
         .filter_map(|(label, value)| value.as_deref().map(|v| (label, v)))
         .collect();
     let (added, left_out) = pages::append_answer_pages(doc, page_ids, fonts, &headers, &entries)
-        .ok_or_else(|| {
-            refuse("This PDF has an unusual page structure, so it was not filled in.")
-        })?;
+        .ok_or_else(|| refuse(UNUSUAL))?;
     report.answer_pages_added = added;
     for cut in notes.split_off(notes.len() - left_out) {
         report
@@ -778,6 +854,7 @@ fn field_slots(form: &Form, pages: usize) -> (Vec<Vec<Slot>>, Places) {
                 rect: widget.rect,
                 button: matches!(field.kind, Kind::Checkbox | Kind::Radio),
                 outline: false,
+                drawn: false,
                 rows: Vec::new(),
             });
         }
@@ -807,14 +884,6 @@ struct Button<'a> {
     /// `None` when its label cannot be told.
     label: Option<String>,
     before: bool,
-}
-
-/// Result of trying to put one answer into form fields.
-enum Filled {
-    Yes,
-    /// Filled a choice, but the answer has more to say than the choice.
-    Partly,
-    No(String),
 }
 
 /// A form with what is printed around its boxes.
@@ -869,26 +938,63 @@ struct Filler<'a> {
     blocked: &'a BTreeSet<usize>,
     sheet: Sheet<'a>,
     prompts: &'a [String],
+    /// What the person took off the worksheet.
+    kept_off: &'a BTreeSet<PdfItem>,
     /// Answers for the answer pages, with the reason.
     leftovers: Vec<(usize, String)>,
+    /// Page and area of everything written.
+    marks: Vec<(usize, Rect)>,
     report: &'a mut PdfFillReport,
 }
 
+/// An answer is never in two places. A marked choice without its reason would look complete.
 const CHOICE_REASON: &str =
-    "The choice is marked on the worksheet. The full answer also gives a reason.";
+    "It says more than the printed choice, and there is no clear box for the rest.";
 
 impl Filler<'_> {
     fn header_text(&self, header: Header) -> Option<&str> {
+        if self.kept_off.contains(&header_item(header).0) {
+            return None;
+        }
         match header {
             Header::Name => self.answers.name.as_deref(),
             Header::Date => self.answers.date.as_deref(),
         }
     }
 
-    fn waiting(&self) -> Vec<usize> {
+    /// The answers to write: those a person took off the worksheet, or the others.
+    fn waiting(&self, taken_off: bool) -> Vec<usize> {
         (0..self.items.len())
             .filter(|i| !self.blocked.contains(i))
+            .filter(|i| self.kept_off.contains(&PdfItem::Answer(*i)) == taken_off)
             .collect()
+    }
+
+    /// Notes where something was written, once for each page it is on.
+    fn record(&mut self, item: PdfItem, text: &str, marks: Vec<(usize, Rect)>) {
+        const SHOWN: usize = 60;
+        let label = match item {
+            PdfItem::Name => "Name".to_owned(),
+            PdfItem::Date => "Date".to_owned(),
+            PdfItem::Answer(index) => self.items[index].label.clone(),
+        };
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut shown: String = line.chars().take(SHOWN).collect();
+        if line.chars().count() > SHOWN {
+            shown.push_str("...");
+        }
+        for page in marks.iter().map(|(page, _)| *page).collect::<BTreeSet<_>>() {
+            self.report.placements.push(PdfPlacement {
+                item,
+                label: label.clone(),
+                page: page + 1,
+                text: shown.clone(),
+            });
+        }
+        if !self.report.placed.contains(&label) {
+            self.report.placed.push(label);
+        }
+        self.marks.extend(marks);
     }
 
     /// Writes answers straight onto pages without fields. Returns the ink for each page.
@@ -899,7 +1005,7 @@ impl Filler<'_> {
         headers_done: &mut Vec<Header>,
     ) -> Vec<String> {
         let mut board = Board::new(layouts, map);
-        for (header, label) in [(Header::Name, "Name"), (Header::Date, "Date")] {
+        for header in [Header::Name, Header::Date] {
             if headers_done.contains(&header) {
                 continue;
             }
@@ -908,10 +1014,10 @@ impl Filler<'_> {
             };
             if pen::undrawable(&text).is_empty() && board.header(header, &text) {
                 headers_done.push(header);
-                self.report.placed.push(label.to_owned());
+                self.record(header_item(header).0, &text, board.take_marks());
             }
         }
-        for index in self.waiting() {
+        for index in self.waiting(false) {
             let item = &self.items[index];
             let outcome = match map.matched[index] {
                 _ if item.undrawable.is_some() => Outcome::Unclear,
@@ -920,7 +1026,7 @@ impl Filler<'_> {
             };
             let reason = match outcome {
                 Outcome::Placed => {
-                    self.report.placed.push(item.label.clone());
+                    self.record(PdfItem::Answer(index), &item.drawn, board.take_marks());
                     continue;
                 }
                 Outcome::NoRoom => "The answer does not fit in the space on the worksheet.",
@@ -1111,11 +1217,11 @@ impl Filler<'_> {
                 failed.insert(field.id, "It was already filled in.".into());
             }
         }
-        for (header, label) in [(Header::Name, "Name"), (Header::Date, "Date")] {
+        for header in [Header::Name, Header::Date] {
             self.fill_header(
                 &mut writer,
                 form,
-                (header, label),
+                header,
                 headers_done,
                 &mut touched,
                 &mut failed,
@@ -1124,19 +1230,15 @@ impl Filler<'_> {
         let (boxes, waiting) = if headers_only {
             (BTreeMap::new(), Vec::new())
         } else {
-            (self.question_boxes(form), self.waiting())
+            (self.question_boxes(form), self.waiting(false))
         };
         let none = QuestionBoxes::default();
         for index in waiting {
             let places = boxes.get(&index).unwrap_or(&none);
             let item = &self.items[index];
             match fill_answer(&mut writer, item, places, &mut touched) {
-                Filled::Yes => self.report.placed.push(item.label.clone()),
-                Filled::Partly => {
-                    self.report.placed.push(item.label.clone());
-                    self.leftovers.push((index, CHOICE_REASON.to_owned()));
-                }
-                Filled::No(reason) => {
+                Ok(marks) => self.record(PdfItem::Answer(index), &item.drawn, marks),
+                Err(reason) => {
                     let fields = places.boxes.iter().map(|b| b.field);
                     for field in fields.chain(places.buttons.iter().map(|b| b.field)) {
                         failed.entry(field.id).or_insert_with(|| reason.clone());
@@ -1168,7 +1270,7 @@ impl Filler<'_> {
         &mut self,
         writer: &mut Writer<'_>,
         form: &Form,
-        (header, label): (Header, &str),
+        header: Header,
         headers_done: &mut Vec<Header>,
         touched: &mut BTreeSet<ObjectId>,
         failed: &mut BTreeMap<ObjectId, String>,
@@ -1202,8 +1304,8 @@ impl Filler<'_> {
                 touched.insert(field.id);
                 if !headers_done.contains(&header) {
                     headers_done.push(header);
-                    self.report.placed.push(label.to_owned());
                 }
+                self.record(header_item(header).0, &text, areas_of(field));
                 continue;
             };
             failed.insert(field.id, reason.into());
@@ -1211,56 +1313,59 @@ impl Filler<'_> {
     }
 }
 
-/// Puts one answer into the boxes that belong to its question.
+/// The visible boxes of a field, with their pages.
+fn areas_of(field: &Field) -> Vec<(usize, Rect)> {
+    let shown = field.widgets.iter();
+    shown.filter_map(|w| Some((w.page?, w.rect))).collect()
+}
+
+/// Puts one answer into the boxes that belong to its question, whole or not at all. Returns
+/// where it is, or why it is not there.
 fn fill_answer(
     writer: &mut Writer<'_>,
     item: &Item,
     places: &QuestionBoxes<'_>,
     touched: &mut BTreeSet<ObjectId>,
-) -> Filled {
+) -> Result<Vec<(usize, Rect)>, String> {
     if let Some(reason) = &places.conflict {
-        return Filled::No(reason.clone());
+        return Err(reason.clone());
     }
-    let mut chosen = None;
-    if !places.buttons.is_empty() {
-        chosen = press(writer, item, &places.buttons);
-        if chosen.is_none() {
-            return Filled::No(
-                "The answer does not clearly match one of the printed choices.".into(),
-            );
+    let mut marks = Vec::new();
+    let pressed = if places.buttons.is_empty() {
+        None
+    } else {
+        let found = press(item, &places.buttons);
+        Some(found.ok_or("The answer does not clearly match one of the printed choices.")?)
+    };
+    let more = pressed.as_ref().is_none_or(|p| p.more);
+    if more {
+        if places.boxes.is_empty() {
+            return Err(match pressed {
+                Some(_) => CHOICE_REASON.into(),
+                None => "The form has no box that clearly belongs to it.".into(),
+            });
+        }
+        fill_boxes(writer, item, &places.boxes)?;
+        touched.extend(places.boxes.iter().map(|b| b.field.id));
+        marks.extend(places.boxes.iter().flat_map(|b| areas_of(b.field)));
+    }
+    if let Some(pressed) = pressed {
+        for (field, widget) in &pressed.buttons {
+            writer.write_button(field, *widget);
+            let area = widget.and_then(|w| field.widgets.get(w));
+            marks.extend(area.and_then(|w| Some((w.page?, w.rect))));
         }
         touched.extend(places.buttons.iter().map(|b| b.field.id));
     }
-    if chosen == Some(false) {
-        return Filled::Yes;
-    }
-    if places.boxes.is_empty() {
-        return match chosen {
-            Some(_) => Filled::Partly,
-            None => Filled::No("The form has no box that clearly belongs to it.".into()),
-        };
-    }
-    match fill_boxes(writer, item, &places.boxes) {
-        Ok(more) => {
-            touched.extend(places.boxes.iter().map(|b| b.field.id));
-            if more { Filled::Partly } else { Filled::Yes }
-        }
-        Err(_) if chosen.is_some() => Filled::Partly,
-        Err(reason) => Filled::No(reason),
-    }
+    Ok(marks)
 }
 
-/// Writes an answer into text boxes or a drop-down. Returns whether the answer says more.
-fn fill_boxes(
-    writer: &mut Writer<'_>,
-    item: &Item,
-    boxes: &[Candidate<'_>],
-) -> Result<bool, String> {
+/// Writes a whole answer into text boxes or a drop-down.
+fn fill_boxes(writer: &mut Writer<'_>, item: &Item, boxes: &[Candidate<'_>]) -> Result<(), String> {
     if let [only] = boxes
         && only.field.kind == Kind::Choice
     {
-        return choose(writer, only.field, item)
-            .ok_or_else(|| "The answer does not match one of the choices.".into());
+        return choose(writer, only.field, item);
     }
     if let Some(problem) = &item.undrawable {
         return Err(problem.clone());
@@ -1304,36 +1409,48 @@ fn fill_boxes(
     for (b, part) in boxes.iter().zip(&parts) {
         writer.write_text(b.field, part, part);
     }
-    Ok(false)
+    Ok(())
 }
 
-/// Picks rows of a drop-down or list. Returns whether the answer says more.
-fn choose(writer: &mut Writer<'_>, field: &Field, item: &Item) -> Option<bool> {
+/// Picks rows of a drop-down or list.
+fn choose(writer: &mut Writer<'_>, field: &Field, item: &Item) -> Result<(), String> {
+    let no_match = || "The answer does not match one of the choices.".to_owned();
     let options: Vec<Vec<String>> = field
         .options
         .iter()
         .map(|(_, shown)| vec![shown.clone()])
         .collect();
-    if field.multi_select()
+    let rows = if field.multi_select()
         && let Some(rows) = matching::match_several(&item.text, &options)
     {
-        return writer.write_choices(field, &rows).ok().map(|()| false);
-    }
-    if let Some(found) = matching::match_option(&item.text, &options) {
-        writer.write_choices(field, &[found.index]).ok()?;
-        return Some(found.has_more);
-    }
-    if field.accepts_any_text() && item.undrawable.is_none() && !item.drawn.contains('\n') {
-        writer.fits(field, &item.drawn).ok()?;
+        rows
+    } else if let Some(found) = matching::match_option(&item.text, &options) {
+        if found.has_more {
+            return Err(CHOICE_REASON.into());
+        }
+        vec![found.index]
+    } else if field.accepts_any_text()
+        && item.undrawable.is_none()
+        && !item.drawn.contains('\n')
+        && writer.fits(field, &item.drawn).is_ok()
+    {
         writer.write_text(field, &item.drawn, &item.drawn);
-        return Some(false);
-    }
-    None
+        return Ok(());
+    } else {
+        return Err(no_match());
+    };
+    writer.write_choices(field, &rows).map_err(|_| no_match())
 }
 
-/// Presses the buttons an answer names, going by the labels printed at them. Returns whether
-/// the answer says more.
-fn press(writer: &mut Writer<'_>, item: &Item, buttons: &[Button<'_>]) -> Option<bool> {
+/// The buttons to press for an answer.
+struct Pressed<'a> {
+    buttons: Vec<(&'a Field, Option<usize>)>,
+    /// Whether the answer says more than the choices.
+    more: bool,
+}
+
+/// Finds the buttons an answer names, going by the labels printed at them.
+fn press<'a>(item: &Item, buttons: &[Button<'a>]) -> Option<Pressed<'a>> {
     let first = &buttons[0];
     if buttons.iter().any(|b| b.before != first.before) {
         return None;
@@ -1351,9 +1468,10 @@ fn press(writer: &mut Writer<'_>, item: &Item, buttons: &[Button<'_>]) -> Option
         && label.is_empty()
     {
         // An empty box cannot show "no", so only a yes is an answer here.
-        return matching::yes_or_no(&item.text).filter(|yes| *yes).map(|_| {
-            writer.write_button(only.field, Some(0));
-            false
+        let yes = matching::yes_or_no(&item.text) == Some(true);
+        return yes.then(|| Pressed {
+            buttons: vec![(only.field, Some(0))],
+            more: false,
         });
     }
     if labels.iter().any(String::is_empty) || misnamed(buttons, &labels) {
@@ -1370,8 +1488,10 @@ fn press(writer: &mut Writer<'_>, item: &Item, buttons: &[Button<'_>]) -> Option
     }
     if radio {
         let found = matching::match_option(&item.text, &options)?;
-        writer.write_button(first.field, Some(buttons[found.index].widget));
-        return Some(found.has_more);
+        return Some(Pressed {
+            buttons: vec![(first.field, Some(buttons[found.index].widget))],
+            more: found.has_more,
+        });
     }
     let (chosen, more) = match matching::match_several(&item.text, &options) {
         Some(rows) => (rows, false),
@@ -1382,11 +1502,14 @@ fn press(writer: &mut Writer<'_>, item: &Item, buttons: &[Button<'_>]) -> Option
             (vec![found.index], found.has_more)
         }
     };
-    for (index, button) in buttons.iter().enumerate() {
-        let on = chosen.contains(&index).then_some(button.widget);
-        writer.write_button(button.field, on);
-    }
-    Some(more)
+    let on = |(index, button): (usize, &Button<'a>)| {
+        let widget = chosen.contains(&index).then_some(button.widget);
+        (button.field, widget)
+    };
+    Some(Pressed {
+        buttons: buttons.iter().enumerate().map(on).collect(),
+        more,
+    })
 }
 
 /// Whether a button's own name is the printed label of a different button.

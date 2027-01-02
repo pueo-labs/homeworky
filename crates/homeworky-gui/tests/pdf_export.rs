@@ -158,7 +158,10 @@ fn attached_pdf_form_is_exported_as_a_filled_copy() {
     let values: Vec<&str> = fields.iter().map(|f| f.current_value.as_str()).collect();
     assert_eq!(values, ["x = 4", "y = 9"]);
     let notes = fs::read_to_string(output.join("math-filled-notes.txt")).expect("notes");
-    assert!(notes.contains("Question 1, Question 2"), "{notes}");
+    assert!(
+        notes.contains("- Question 1: page 1, 'x = 4'\n- Question 2: page 1, 'y = 9'"),
+        "{notes}"
+    );
     let original = fs::read_dir(brief)
         .expect("brief")
         .map(|e| e.expect("entry").path())

@@ -269,12 +269,12 @@ fn flat_worksheet_gets_answers_at_its_blanks() {
     let (doc, report, text) = fill("kindergarten", kindergarten(), &answers(&COUNTING));
     assert!(!report.fillable_form);
     // Nothing says which of the two blanks takes 6 and which takes 10.
-    // Words do not belong in the box for a drawing.
+    // Words do not belong in the box for a drawing, and the small box may be a figure.
     assert_eq!(
         labels(&report.on_answer_pages),
-        ["Question 4", "Question 5"]
+        ["Question 3", "Question 4", "Question 5"]
     );
-    assert_eq!(report.answers_in_place(), 3);
+    assert_eq!(report.answers_in_place(), 2);
     assert!(!report.is_complete(), "{report:?}");
     assert!(report.placed.contains(&"Name".to_owned()));
     assert!(report.placed.contains(&"Date".to_owned()));
@@ -298,7 +298,7 @@ fn flat_worksheet_gets_answers_at_its_blanks() {
 }
 
 #[test]
-fn flat_worksheet_uses_lines_and_space_and_reports_what_has_no_room() {
+fn a_sheet_with_places_for_some_questions_only_gets_answer_pages() {
     let list = [
         ("When did World War II end?", "1945"),
         (
@@ -312,19 +312,10 @@ fn flat_worksheet_uses_lines_and_space_and_reports_what_has_no_room() {
         ("A question that is not on the sheet", "Lost?"),
     ];
     let (doc, report, text) = fill("history", history_sheet(), &answers(&list));
-    assert_eq!(
-        report.placed,
-        [
-            "Name",
-            "Question 1",
-            "Question 2",
-            "Question 3",
-            "Question 4",
-            "Question 6"
-        ]
-    );
-    // Question 5 has the next question right below it. Nothing may be squeezed in.
-    assert_eq!(labels(&report.on_answer_pages), ["Question 5", "Answer 7"]);
+    // Questions 1 and 2 have lines and the others do not, so the lines may be something else.
+    assert_eq!(report.placed, ["Name"]);
+    assert_eq!(report.on_answer_pages.len(), 7);
+    assert_eq!(labels(&report.unanswered), [""; 0]);
     assert_eq!(doc.get_pages().len(), 2);
     assert!(text.contains("Answer pages") && text.contains("Lost?"));
     assert!(
@@ -614,7 +605,11 @@ fn a_job_fills_the_worksheet_and_not_the_instructions() {
     let filled = fill_job_worksheet(&[notes, quiz], &out, "job", &parsed, true)
         .expect("fill")
         .expect("worksheet");
-    assert_eq!(names_in(&out), ["job-filled-notes.txt", "job-filled.pdf"]);
+    // The quiz has four questions and the draft answers two.
+    assert_eq!(
+        names_in(&out),
+        ["job-filled-notes.txt", "job-partly-filled.pdf"]
+    );
     assert_eq!(
         value(&Document::load(&filled.path).expect("load"), "Text1"),
         "Ana"

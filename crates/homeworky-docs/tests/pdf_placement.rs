@@ -1202,7 +1202,8 @@ fn printed_sample_cases() -> Vec<Case> {
                 ("Fill in: 2, 4, ____, 8, ____", "6, 12", &[]),
                 ("Draw your family.", "Draw everyone", &[]),
             ],
-            3,
+            // The single box may be a figure, so only two are certain.
+            2,
         )
         .name_at(&[[125, 678, 275, 700]])
         .date_at(&[[330, 678, 440, 700]]),
@@ -1229,9 +1230,271 @@ fn printed_sample_cases() -> Vec<Case> {
                 ("Define treaty.", "An agreement", &[]),
                 ("Define alliance.", "A promise", &[[330, 492, 580, 583]]),
             ],
-            5,
+            // Lines for some questions and none for others: nothing is certain.
+            0,
         )
         .name_at(&[[95, 710, 280, 725]]),
+    ]
+}
+
+/// A page where each of three sums has something drawn or printed around it. `each` gets the
+/// sheet, the question's baseline and its number from 0.
+fn sums_with(step: i32, each: impl Fn(&mut Sheet, i32, i32)) -> Sheet {
+    let mut s = Sheet::new();
+    s.page();
+    for i in 0..3 {
+        each(&mut s, 660 - i * step, i);
+    }
+    s
+}
+
+const SUMS: [&str; 3] = ["What is 2 + 2?", "What is 3 + 3?", "What is 4 + 4?"];
+
+/// The three sums, with the area right for each.
+fn sums_case(name: &'static str, sheet: Sheet, right: [&[Area]; 3], clear: usize) -> Case {
+    let list = [
+        (SUMS[0], "four", right[0]),
+        (SUMS[1], "six", right[1]),
+        (SUMS[2], "eight", right[2]),
+    ];
+    case(name, sheet, &list, clear)
+}
+
+/// Sheets where the boxes and the questions do not pair up over the whole page.
+#[allow(clippy::too_many_lines)]
+fn leftover_cases() -> Vec<Case> {
+    let question = |i: i32| format!("{}. {}", i + 1, SUMS[usize::try_from(i).expect("small")]);
+    let mut cases = Vec::new();
+
+    let above = sums_with(50, |s, y, i| {
+        s.draw(&format!("0 G 1 w 72 {} 200 20 re S", y + 20));
+        s.text(72, y, 12, &question(i));
+    });
+    let over = |i: i32| -> Area { [72, 680 - i * 50, 272, 700 - i * 50] };
+    cases.push(sums_case(
+        "outlines above their questions",
+        above,
+        [&[over(0)], &[over(1)], &[over(2)]],
+        0,
+    ));
+
+    let above = sums_with(50, |s, y, i| {
+        s.text_field([72, y + 20, 272, y + 40], &format!("Text{i}"));
+        s.text(72, y, 12, &question(i));
+    });
+    cases.push(sums_case(
+        "fields above their questions",
+        above,
+        [&[over(0)], &[over(1)], &[over(2)]],
+        0,
+    ));
+
+    let mut points = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &format!("____ {}", question(i)));
+    });
+    points.text(66, 684, 12, "Puntos");
+    let below = |i: i32| -> Area { [72, 590 - i * 90, 400, 656 - i * 90] };
+    cases.push(sums_case(
+        "a heading over blanks for points",
+        points,
+        [&[below(0)], &[below(1)], &[below(2)]],
+        0,
+    ));
+
+    let sure = sums_with(90, |s, y, i| {
+        let text = format!("{} How sure are you of that ________", question(i));
+        s.text(72, y, 12, &text);
+    });
+    cases.push(sums_case(
+        "a blank for something else after the question",
+        sure,
+        [&[below(0)], &[below(1)], &[below(2)]],
+        0,
+    ));
+
+    let unit = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &format!("{} ________ puncte", question(i)));
+    });
+    cases.push(sums_case(
+        "a word after the blank",
+        unit,
+        [&[below(0)], &[below(1)], &[below(2)]],
+        0,
+    ));
+
+    let wrapped = sums_with(70, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+        s.text_field([180, y - 4, 400, y + 14], &format!("Text{}", 2 * i));
+        s.text(410, y, 12, "Valor:");
+        s.text_field([72, y - 26, 110, y - 8], &format!("Text{}", 2 * i + 1));
+    });
+    let beside = |i: i32| -> Area { [180, 656 - i * 70, 400, 674 - i * 70] };
+    cases.push(sums_case(
+        "a label at the end of the row above",
+        wrapped,
+        [&[beside(0)], &[beside(1)], &[beside(2)]],
+        0,
+    ));
+
+    let rulers = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+        let end = 200 + i * 60;
+        s.draw(&format!("0 G 1 w 72 {} m {end} {} l S", y - 30, y - 30));
+    });
+    cases.push(sums_case(
+        "lines of different lengths",
+        rulers,
+        [&[], &[], &[]],
+        0,
+    ));
+
+    let odd = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+        if i < 2 {
+            s.draw(&format!("0 G 1 w 72 {} m 400 {} l S", y - 30, y - 30));
+        }
+    });
+    cases.push(sums_case(
+        "lines under two of three questions",
+        odd,
+        [&[], &[], &[below(2)]],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 660, 12, "1. How long is this line?")
+        .draw("0 G 1 w 72 630 m 240 630 l S")
+        .text(72, 560, 12, "2. What is 3 + 3? ________");
+    cases.push(case(
+        "one line to measure",
+        s,
+        &[
+            ("How long is this line?", "6 cm", &[]),
+            ("What is 3 + 3?", "six", &[[170, 556, 240, 576]]),
+        ],
+        1,
+    ));
+
+    let mut table = sums_with(60, |s, y, i| {
+        // Borders as single lines, the way word processors draw them.
+        for (x0, y0, x1, y1) in [
+            (70, y + 16, 510, y + 16),
+            (70, y - 44, 510, y - 44),
+            (70, y + 16, 70, y - 44),
+            (310, y + 16, 310, y - 44),
+            (510, y + 16, 510, y - 44),
+        ] {
+            s.draw(&format!("0 G 1 w {x0} {y0} m {x1} {y1} l S"));
+        }
+        s.text(76, y, 12, &question(i));
+    });
+    table
+        .text(76, 690, 12, "Question")
+        .text(316, 690, 12, "Answer");
+    let cell = |i: i32| -> Area { [310, 616 - i * 60, 510, 676 - i * 60] };
+    cases.push(sums_case(
+        "room in the cell of the question",
+        table,
+        [&[cell(0)], &[cell(1)], &[cell(2)]],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 200, 12, "1. What is 2 + 2?")
+        .draw("0 G 1 w 72 150 300 30 re S")
+        .text(72, 110, 12, "2. What is 3 + 3?")
+        .page()
+        .draw("0 G 1 w 72 700 300 30 re S")
+        .text(72, 660, 12, "3. What is 4 + 4?")
+        .draw("0 G 1 w 72 610 300 30 re S");
+    cases.push(sums_case(
+        "a box on the next page",
+        s,
+        [&[[72, 150, 372, 180]], &[[72, 700, 372, 730]], &[]],
+        0,
+    ));
+    cases
+}
+
+/// Name and date lines that are not the student's.
+fn header_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (name, row) in [
+        ("noun and verb", "Nom : __________   Verbe : __________"),
+        ("compound names", "Formula: __________   Name: __________"),
+        (
+            "a source with a date",
+            "Source: __________   Date: __________",
+        ),
+    ] {
+        let mut s = Sheet::new();
+        s.page()
+            .text(72, 720, 12, row)
+            .text(72, 660, 12, "1. What is 2 + 2? ________");
+        let right: &[Area] = &[[165, 656, 240, 676]];
+        cases.push(case(name, s, &[("What is 2 + 2?", "four", right)], 1));
+    }
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 12, "Find the date and the place of each event.")
+        .text(72, 720, 12, "Date: __________")
+        .text(72, 660, 12, "1. What is 2 + 2? ________");
+    let right: &[Area] = &[[165, 656, 240, 676]];
+    cases.push(case(
+        "the date of an event",
+        s,
+        &[("What is 2 + 2?", "four", right)],
+        1,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(
+            72,
+            740,
+            12,
+            "Name: __________   Period: ____   Date: __________",
+        )
+        .text(72, 720, 12, "Unit 3 Quiz")
+        .text(72, 660, 12, "1. What is 2 + 2? ________");
+    cases.push(
+        case(
+            "a full page header",
+            s,
+            &[("What is 2 + 2?", "four", right)],
+            1,
+        )
+        .name_at(&[[105, 738, 175, 756]])
+        .date_at(&[[300, 738, 400, 756]]),
+    );
+    cases
+}
+
+/// Sheets where everything pairs up, so the answers have to be on them.
+fn even_cases() -> Vec<Case> {
+    let question = |i: i32| format!("{}. {}", i + 1, SUMS[usize::try_from(i).expect("small")]);
+    let lines = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+        s.draw(&format!("0 G 1 w 72 {} m 400 {} l S", y - 28, y - 28));
+        s.draw(&format!("72 {} m 400 {} l S", y - 50, y - 50));
+    });
+    let space = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+    });
+    let boxes = sums_with(90, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+        s.draw(&format!("0 G 1 w 72 {} 200 30 re S", y - 42));
+    });
+    let below = |i: i32| -> Area { [72, 605 - i * 90, 400, 656 - i * 90] };
+    let right = [[below(0)], [below(1)], [below(2)]];
+    let right = || [&right[0][..], &right[1][..], &right[2][..]];
+    vec![
+        sums_case("two lines under each question", lines, right(), 3),
+        sums_case("space under each question", space, right(), 3),
+        sums_case("one box under each question", boxes, right(), 3),
     ]
 }
 
@@ -1243,6 +1506,9 @@ fn no_answer_ever_lands_in_a_wrong_box() {
     cases.extend(paper_cases());
     cases.extend(sample_cases());
     cases.extend(printed_sample_cases());
+    cases.extend(leftover_cases());
+    cases.extend(header_cases());
+    cases.extend(even_cases());
     assert!(cases.len() >= 20, "{}", cases.len());
     let (mut placed, mut pages, mut missing) = (0, 0, 0);
     let (mut wrong, mut unplaced) = (Vec::new(), Vec::new());
@@ -1291,9 +1557,9 @@ fn questions_with_the_same_number_are_told_apart() {
         report.placed,
         [
             "Question 1 (\"2 + 2 =\")",
-            "Question 2 (\"5 + 5 =\")",
+            "Question 2 (\"5 + 5 =\", Part A)",
             "Question 1 (\"9 + 9 =\")",
-            "Question 2 (\"5 + 5 =\")",
+            "Question 2 (\"5 + 5 =\", Part B)",
         ]
     );
 }

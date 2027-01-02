@@ -271,7 +271,9 @@ pub(super) fn is_score_note(text: &str) -> bool {
 
 /// Whether a question asks for something to be drawn or marked and not written.
 pub(super) fn asks_for_drawing(question: &str) -> bool {
-    const VERBS: [&str; 16] = [
+    const VERBS: [&str; 18] = [
+        "mark",
+        "place",
         "draw",
         "sketch",
         "shade",
@@ -301,7 +303,23 @@ pub(super) fn asks_for_drawing(question: &str) -> bool {
 
 /// Whether a question is about a figure, so that an empty outline near it could be that figure.
 pub(super) fn is_about_a_figure(question: &str) -> bool {
-    const FIGURES: [&str; 26] = [
+    const FIGURES: [&str; 42] = [
+        "line",
+        "lines",
+        "timeline",
+        "ruler",
+        "measure",
+        "long",
+        "length",
+        "segment",
+        "area",
+        "perimeter",
+        "angle",
+        "arrow",
+        "axis",
+        "scale",
+        "wide",
+        "width",
         "rectangle",
         "rectangles",
         "square",
@@ -373,6 +391,10 @@ pub(super) fn is_answer_word(text: &str) -> bool {
             | "solution"
             | "writeyouranswer"
             | "writeyouranswerhere"
+            | "respuesta"
+            | "respuestas"
+            | "r\u{e9}ponse"
+            | "antwort"
     )
 }
 
@@ -401,6 +423,70 @@ pub(super) fn header_label(text: &str) -> Option<Header> {
         }
         _ => None,
     }
+}
+
+/// Whether a printed label is one that page headers have, such as `Class:` or `Score: / 20`.
+pub(super) fn is_header_word(text: &str) -> bool {
+    const WORDS: [&str; 52] = [
+        "name",
+        "names",
+        "nombre",
+        "nom",
+        "vorname",
+        "nachname",
+        "nome",
+        "date",
+        "datum",
+        "fecha",
+        "data",
+        "class",
+        "klasse",
+        "clase",
+        "classe",
+        "period",
+        "hour",
+        "block",
+        "section",
+        "grade",
+        "grado",
+        "level",
+        "score",
+        "points",
+        "marks",
+        "note",
+        "nota",
+        "punkte",
+        "puntos",
+        "teacher",
+        "maestro",
+        "profesor",
+        "lehrer",
+        "professeur",
+        "school",
+        "escuela",
+        "schule",
+        "subject",
+        "course",
+        "room",
+        "student",
+        "group",
+        "team",
+        "table",
+        "seat",
+        "id",
+        "number",
+        "no",
+        "due",
+        "parent",
+        "signature",
+        "initials",
+    ];
+    let words = tokens(text);
+    words.len() <= 6
+        && (words.iter().all(|w| w.chars().all(char::is_numeric))
+            || words.iter().any(|w| WORDS.contains(&w.as_str()))
+            || is_score_note(text)
+            || header_label(text).is_some())
 }
 
 /// Whether a field name is that of a name or date line, also a second one such as `Name_2`.
