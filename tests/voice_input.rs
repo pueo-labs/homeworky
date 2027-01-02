@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use homeworky::cli;
 use homeworky::listen::{
-    Audio, ListenError, Recorder, SAMPLE_RATE, SpeechTool, clean_transcript, is_network_address,
-    speech_language,
+    Audio, ListenError, Recorder, SAMPLE_RATE, SpeechTool, clean_transcript, find_in_folders,
+    is_network_address, speech_language,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -53,6 +53,31 @@ fn audio(samples: impl Iterator<Item = f32>) -> Audio {
         sample_rate: SAMPLE_RATE,
         samples: samples.map(|s| s as i16).collect(),
     }
+}
+
+/// The words, and whether they came with a warning.
+fn heard(raw: &str, seconds: f32) -> Option<(String, bool)> {
+    clean_transcript(raw.as_bytes(), seconds).map(|t| (t.text, t.unsure))
+}
+
+fn sure(text: &str) -> (String, bool) {
+    (text.to_owned(), false)
+}
+
+fn unsure(text: &str) -> (String, bool) {
+    (text.to_owned(), true)
+}
+
+fn low(t: &str) -> String {
+    format!("\u{1b}[7m{t}\u{1b}[0m")
+}
+
+fn medium(t: &str) -> String {
+    format!("\u{1b}[4m{t}\u{1b}[0m")
+}
+
+fn high(t: &str) -> String {
+    format!("\u{1b}[2m{t}\u{1b}[0m")
 }
 
 fn listen(args: &[&str], data: &Path) -> (u8, String, String) {
@@ -175,38 +200,17 @@ fn invented_text_is_dropped_and_real_answers_are_kept() {
             "\u{4e94}\u{4e2a}\u{82f9}\u{679c}",
         ),
     ] {
-        assert_eq!(
-            clean_transcript(raw.as_bytes(), seconds).as_deref(),
-            Some(want)
-        );
+        assert_eq!(heard(raw, seconds), Some(sure(want)));
     }
 }
 
 /// The pieces and confidences below are what whisper.cpp 1.9.6 gave for generated sounds.
 #[test]
-fn words_the_tool_was_unsure_about_are_dropped() {
-    let low = |t: &str| format!("\u{1b}[7m{t}\u{1b}[0m");
-    let medium = |t: &str| format!("\u{1b}[4m{t}\u{1b}[0m");
-    let high = |t: &str| format!("\u{1b}[2m{t}\u{1b}[0m");
+fn unsure_words_are_shown_with_a_warning_and_noise_words_are_dropped() {
     // A tune and knocking gave " you" at about 20 percent, silence at 42 to 49.
-    assert_eq!(clean_transcript(low(" you").as_bytes(), 3.0), None);
-    assert_eq!(clean_transcript(medium(" you").as_bytes(), 3.0), None);
-    // Hiss gave this whole sentence, with the small words looking sure.
-    let oil = [
-        low(" I"),
-        low("'m"),
-        low(" going"),
-        high(" to"),
-        low(" add"),
-        low(" a"),
-        medium(" little"),
-        medium(" bit"),
-        high(" of"),
-        low(" oil"),
-        high("."),
-    ]
-    .concat();
-    assert_eq!(clean_transcript(oil.as_bytes(), 3.0), None);
+    assert_eq!(heard(&low(" you"), 3.0), None);
+    assert_eq!(heard(&medium(" you"), 3.0), None);
+    assert_eq!(heard(&high(" you"), 3.0), Some(sure("you")));
     let real = [
         high(" fellow"),
         high(" Americans"),
@@ -214,20 +218,74 @@ fn words_the_tool_was_unsure_about_are_dropped() {
         medium(" ask"),
     ]
     .concat();
-    assert_eq!(
-        clean_transcript(real.as_bytes(), 3.0).as_deref(),
-        Some("fellow Americans, ask")
-    );
-    assert_eq!(
-        clean_transcript(medium(" Five").as_bytes(), 0.3).as_deref(),
-        Some("Five"),
-        "a short real word is shown to be checked"
-    );
+    assert_eq!(heard(&real, 3.0), Some(sure("fellow Americans, ask")));
+    // A short real answer often gets a low score. The person decides.
+    for answer in ["seven", "B", "three fourths", "A", "I", "Five"] {
+        assert_eq!(heard(&low(answer), 0.3), Some(unsure(answer)));
+        assert_eq!(heard(&medium(answer), 0.3), Some(unsure(answer)));
+        assert_eq!(heard(&high(answer), 0.3), Some(sure(answer)));
+    }
+    // Hiss gave this, with the small words looking sure.
+    let oil = [low(" I'm going"), high(" to"), low(" add"), low(" oil")].concat();
+    assert_eq!(heard(&oil, 3.0), Some(unsure("I'm going to add oil")));
     // One character split between two styled pieces stays whole.
     let mut split = b"\x1b[2m\xe4\xba".to_vec();
     split.extend_from_slice(b"\x1b[0m\x1b[2m\x94\x1b[0m");
-    assert_eq!(clean_transcript(&split, 1.0).as_deref(), Some("\u{4e94}"));
+    assert_eq!(
+        clean_transcript(&split, 1.0).map(|t| t.text).as_deref(),
+        Some("\u{4e94}")
+    );
     assert_eq!(clean_transcript(b"\x1b[", 1.0), None);
+}
+
+#[test]
+fn maths_is_kept_whole_and_only_known_sound_notes_are_removed() {
+    for said in [
+        "5 * 3 equals 15",
+        "5 * 3 * 2 equals 30",
+        "f(x) equals 2x, and the point is (3, 4)",
+        "the set [1, 2]",
+        "an open ( bracket",
+        "I like (most) music",
+    ] {
+        assert_eq!(heard(said, 3.0), Some(sure(said)));
+    }
+    for (raw, want) in [
+        ("[BLANK_AUDIO] f(x) [ Silence ]", "f(x)"),
+        ("(wind blowing) 5 * 3 *music*", "5 * 3"),
+        ("seven (upbeat music)", "seven"),
+    ] {
+        assert_eq!(heard(raw, 3.0), Some(sure(want)));
+    }
+    // Nothing but an unknown remark may be a sound or an answer.
+    assert_eq!(heard("(door slams)", 2.0), Some(unsure("(door slams)")));
+    assert_eq!(heard("(3, 4)", 2.0), Some(sure("(3, 4)")));
+}
+
+#[test]
+fn a_wav_written_to_a_pipe_has_no_size_and_still_reads() {
+    let want = audio((0..400_i16).map(f32::from));
+    for size in [0u32, u32::MAX] {
+        let mut wav = want.to_wav();
+        wav[40..44].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(Audio::parse_wav(&wav).as_ref(), Some(&want), "{size}");
+    }
+}
+
+#[test]
+fn programs_are_found_in_folders_that_are_not_on_the_path() {
+    let dir = temp_dir("brew");
+    let folders = [dir.join("missing"), dir.clone()];
+    assert_eq!(find_in_folders("sox", &folders), None);
+    fs::write(dir.join("sox"), "x").expect("write");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(find_in_folders("sox", &folders), None, "not a program");
+        fs::set_permissions(dir.join("sox"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    assert_eq!(find_in_folders("sox", &folders), Some(dir.join("sox")));
+    fs::remove_dir_all(dir).expect("clean up");
 }
 
 #[test]
@@ -240,6 +298,8 @@ fn network_addresses_are_refused_and_local_paths_are_not() {
         "file:///etc/passwd",
         "//server/share/ggml-base.bin",
         r"\\server\share\ggml-base.bin",
+        r"/\server\share\ggml-base.bin",
+        r"\/server/share/ggml-base.bin",
         "example.com:8080",
         "localhost:8080/inference",
     ] {
@@ -578,7 +638,10 @@ mod with_fake_programs {
         while !recording.is_over() && started.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!((recording.seconds() - 120.0).abs() < 0.01);
+        assert_eq!(
+            recording.stop().samples.len(),
+            (SAMPLE_RATE * MAX_RECORD_SECONDS) as usize
+        );
 
         // A silent source that never ends is stopped by the person.
         let mut endless = Command::new("sleep");
@@ -601,5 +664,232 @@ mod with_fake_programs {
         let err = Recording::start_command(Command::new("/nonexistent/recorder"), 5)
             .expect_err("no program");
         assert!(matches!(err, ListenError::NoRecorder(_)));
+    }
+
+    /// A wrapper whose real program is a child that ignores the pipe.
+    fn wrapper(dir: &Path, seconds: u32) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            &format!(
+                "trap '' TERM; echo $$ > '{0}/pids'; sleep {seconds} & echo $! >> '{0}/pids'; wait; true",
+                dir.display()
+            ),
+        ]);
+        cmd
+    }
+
+    /// Waits for every process named in the file to be gone.
+    fn all_gone(pids: &Path) -> bool {
+        let pids = fs::read_to_string(pids).expect("pids");
+        assert!(pids.lines().count() >= 2, "{pids}");
+        let started = Instant::now();
+        loop {
+            let alive = pids.lines().any(|pid| {
+                Command::new("sh")
+                    .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+                    .status()
+                    .expect("sh")
+                    .success()
+            });
+            if !alive {
+                return true;
+            }
+            if started.elapsed() > Duration::from_secs(8) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_recorder_that_sends_nothing_still_stops_on_time() {
+        let _turn = turn();
+        let mut mute = Command::new("sleep");
+        mute.arg("20");
+        let recording = Recording::start_command(mute, 1).expect("start");
+        let started = Instant::now();
+        while !recording.is_over() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no time limit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!((recording.seconds() - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn stopping_or_dropping_ends_a_wrapper_and_what_it_started() {
+        let _turn = turn();
+        let dir = temp_dir("wrapper");
+        let recording = Recording::start_command(wrapper(&dir, 15), 60).expect("start");
+        let started = Instant::now();
+        assert_eq!(recording.stop().samples, [] as [i16; 0]);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(all_gone(&dir.join("pids")));
+
+        let recording = Recording::start_command(wrapper(&dir, 15), 60).expect("start");
+        let started = Instant::now();
+        drop(recording);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "dropping must not hold up the window: {:?}",
+            started.elapsed()
+        );
+        assert!(all_gone(&dir.join("pids")));
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn a_recorder_gets_to_hand_over_its_last_sound() {
+        let _turn = turn();
+        let mut buffered = Command::new("sh");
+        buffered.args([
+            "-c",
+            "trap 'head -c 3200 /dev/zero; exit 0' TERM; while :; do sleep 0.02; done",
+        ]);
+        let recording = Recording::start_command(buffered, 30).expect("start");
+        assert_eq!(recording.stop().samples.len(), 1_600);
+    }
+
+    #[test]
+    fn cancel_ends_a_wrapped_speech_tool_at_once() {
+        let _turn = turn();
+        let dir = temp_dir("cancel");
+        let tool = SpeechTool {
+            binary: script(
+                &dir,
+                &format!(
+                    "echo $$ > '{0}/pids'\nsleep 20 &\necho $! >> '{0}/pids'\nwait",
+                    dir.display()
+                ),
+            ),
+            model: model(&dir),
+            language: "en".into(),
+        };
+        let speech = Audio::read_wav(&sample()).expect("sample");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let work = {
+            let cancel = std::sync::Arc::clone(&cancel);
+            std::thread::spawn(move || tool.transcribe(&speech, &cancel))
+        };
+        let started = Instant::now();
+        while fs::read_to_string(dir.join("pids")).map_or(0, |p| p.lines().count()) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20), "never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = work.join().expect("join").expect_err("cancelled");
+        assert!(matches!(err, ListenError::Cancelled), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(all_gone(&dir.join("pids")));
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn killing_homeworky_ends_the_speech_tool() {
+        let _turn = turn();
+        let dir = temp_dir("killed");
+        let tool = script(
+            &dir,
+            &format!(
+                "echo $$ > '{0}/pids'\nsleep 20 &\necho $! >> '{0}/pids'\nwait",
+                dir.display()
+            ),
+        );
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_homeworky"))
+            .arg("--data-dir")
+            .arg(dir.join("data"))
+            .args(["listen", "--file"])
+            .arg(sample())
+            .arg("--model")
+            .arg(model(&dir))
+            .arg("--whisper-bin")
+            .arg(tool)
+            .spawn()
+            .expect("homeworky");
+        let started = Instant::now();
+        while fs::read_to_string(dir.join("pids")).map_or(0, |p| p.lines().count()) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20), "never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The guard is started right after the tool.
+        std::thread::sleep(Duration::from_millis(300));
+        cli.kill().expect("kill");
+        cli.wait().expect("wait");
+        assert!(all_gone(&dir.join("pids")), "the tool outlived homeworky");
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn an_unknown_language_is_named_instead_of_blaming_the_speaker() {
+        let _turn = turn();
+        let dir = temp_dir("language");
+        // whisper-cli 1.9.6 says this and then reports success.
+        let tool = SpeechTool {
+            binary: script(&dir, "echo \"error: unknown language 'klingon'\" >&2"),
+            model: model(&dir),
+            language: "klingon".into(),
+        };
+        let err = tool
+            .transcribe(
+                &Audio::read_wav(&sample()).expect("sample"),
+                &AtomicBool::new(false),
+            )
+            .expect_err("unknown");
+        assert!(matches!(err, ListenError::ToolFailed(_)), "{err}");
+        assert!(err.to_string().contains("klingon"), "{err}");
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn an_unsure_answer_is_printed_with_a_warning() {
+        let _turn = turn();
+        let dir = temp_dir("unsure");
+        let tool = script(&dir, "printf '\\033[7m seven\\033[0m\\n'");
+        let (code, out, err) = listen(
+            &[
+                "--file",
+                &sample().display().to_string(),
+                "--model",
+                &model(&dir).display().to_string(),
+                "--whisper-bin",
+                &tool.display().to_string(),
+            ],
+            &dir.join("data"),
+        );
+        assert_eq!((code, out.as_str()), (0, "seven\n"), "{err}");
+        assert!(err.contains("not sure I heard this right"), "{err}");
+        fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn read_aloud_text_is_never_an_argument_or_a_command() {
+        let _turn = turn();
+        let dir = temp_dir("speak");
+        let tool = script(
+            &dir,
+            &format!(
+                "printf '%s' \"$*\" > '{0}/args'\ncat > '{0}/text'",
+                dir.display()
+            ),
+        );
+        let mut cmd = Command::new(tool);
+        cmd.arg("--wait");
+        let long = "word ".repeat(4_000);
+        let text = format!("!-!QUIT my secret answer {long}");
+        assert!(homeworky::read_aloud::speak_on_stdin(cmd, &text).expect("speak"));
+        assert_eq!(
+            fs::read_to_string(dir.join("args")).expect("args"),
+            "--wait"
+        );
+        let spoken = fs::read_to_string(dir.join("text")).expect("text");
+        assert!(spoken.starts_with("QUIT my secret answer word"));
+        assert!(spoken.lines().all(|l| l.len() < 16_000), "one long line");
+        assert!(spoken.ends_with('\n'));
+        fs::remove_dir_all(dir).expect("clean up");
     }
 }

@@ -2,7 +2,8 @@
 //!
 //! The speech work lives in [`homeworky::listen`]. This module holds the small state machine
 //! between the Talk buttons and the panel that shows what was heard. Nothing here submits
-//! anything: "Use this" only puts words in the box the person pressed Talk beside.
+//! anything: "Use This" only adds words to the box the person pressed Talk beside. That box is
+//! remembered with its assignment and question, and the words go nowhere else.
 
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use homeworky::listen::{Audio, ListenError, MAX_RECORD_SECONDS, Recording, SpeechTool};
+use homeworky::listen::{
+    Audio, ListenError, MAX_RECORD_SECONDS, Recording, SpeechTool, Transcript,
+};
 use homeworky::paths::DataDir;
 use homeworky::read_aloud::{LocalTtsBackend, SpeechSegment, detect_local_tts, speak_local};
 use homeworky::retention::Config;
@@ -58,7 +61,7 @@ pub trait LiveRecording: Debug + Send {
     fn level(&self) -> f32;
     /// True at the time limit, or when the recorder stopped by itself.
     fn is_over(&self) -> bool;
-    /// Stops and returns the audio.
+    /// Stops and returns the audio. May take a moment, so it runs on a background thread.
     fn stop(self: Box<Self>) -> Audio;
 }
 
@@ -101,7 +104,7 @@ pub trait VoiceBackend: Debug + Send + Sync {
         tool: &SpeechTool,
         audio: &Audio,
         cancel: &AtomicBool,
-    ) -> Result<String, ListenError>;
+    ) -> Result<Transcript, ListenError>;
 }
 
 /// The real microphone and `whisper-cli`.
@@ -128,13 +131,59 @@ impl VoiceBackend for SystemVoice {
         tool: &SpeechTool,
         audio: &Audio,
         cancel: &AtomicBool,
-    ) -> Result<String, ListenError> {
+    ) -> Result<Transcript, ListenError> {
         tool.transcribe(audio, cancel)
     }
 }
 
 /// Where the background thread leaves its result.
-type Outcome = Arc<Mutex<Option<Result<String, ListenError>>>>;
+type Outcome = Arc<Mutex<Option<Result<Transcript, ListenError>>>>;
+
+/// How long closing the window waits for the speech tool to end.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// The exact box words are meant for: which assignment, and which question in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    for_box: i32,
+    key: String,
+    /// How to say it to the person.
+    name: String,
+}
+
+impl Place {
+    /// The place `for_box` stands for right now, or `None` when that box is not on screen.
+    fn on_screen(guard: &GuiState, win: &MainWindow, for_box: i32) -> Option<Self> {
+        let job = guard.jobs.get(guard.selected_job);
+        let (key, name) = match (for_box, win.get_workspace_mode(), win.get_job_tab()) {
+            (target::ASSIGNMENT, 1, _) => (
+                guard.voice.drafts.to_string(),
+                "the new assignment you were writing".to_owned(),
+            ),
+            (target::ANSWER, 0, 1) => {
+                let job = job?;
+                let question = win.get_question_answer_id().trim().to_uppercase();
+                (
+                    format!("{}/{question}", job.job_id),
+                    format!("question {question} of '{}'", job.title),
+                )
+            }
+            (target::CHANGE, 0, 1) => {
+                let job = job?;
+                (job.job_id.clone(), format!("a change to '{}'", job.title))
+            }
+            (target::QUIZ, 0, 3) => {
+                let job = job?;
+                (
+                    format!("{}/{}", job.job_id, guard.quiz_index),
+                    format!("quiz question {} of '{}'", guard.quiz_index + 1, job.title),
+                )
+            }
+            _ => return None,
+        };
+        Some(Self { for_box, key, name })
+    }
+}
 
 /// One press of a Talk button, from the microphone to the finished text.
 #[derive(Debug, Default)]
@@ -142,6 +191,8 @@ struct Session {
     recording: Option<(Box<dyn LiveRecording>, SpeechTool, Instant)>,
     /// Set while the speech tool runs. Dropping the session cancels the work.
     work: Option<(Arc<AtomicBool>, Outcome)>,
+    /// Where the words belong.
+    place: Option<Place>,
 }
 
 impl Session {
@@ -150,6 +201,13 @@ impl Session {
         if let Some((cancel, _)) = self.work.take() {
             cancel.store(true, Ordering::Release);
         }
+        self.place = None;
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 
@@ -159,6 +217,8 @@ pub struct VoiceDesk {
     /// Microphone and speech tool.
     pub backend: Arc<dyn VoiceBackend>,
     session: Arc<Mutex<Session>>,
+    /// Counts assignments started, so words for one never land in the next.
+    drafts: u64,
 }
 
 impl Default for VoiceDesk {
@@ -166,6 +226,7 @@ impl Default for VoiceDesk {
         Self {
             backend: Arc::new(SystemVoice),
             session: Arc::default(),
+            drafts: 0,
         }
     }
 }
@@ -175,10 +236,17 @@ impl VoiceDesk {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin(&self, win: &MainWindow, data_dir: &DataDir, language: &str, for_box: i32) {
+    /// Call when the new-assignment form has been handed in and starts over.
+    pub const fn draft_started(&mut self) {
+        self.drafts += 1;
+    }
+
+    fn begin(&self, win: &MainWindow, data_dir: &DataDir, language: &str, place: Place) {
         let mut session = self.session();
         session.clear();
-        win.set_voice_target(for_box);
+        win.set_voice_target(place.for_box);
+        session.place = Some(place);
+        win.set_voice_unsure(false);
         win.set_voice_transcript(SharedString::default());
         win.set_voice_message(SharedString::default());
         win.set_voice_seconds(0);
@@ -197,19 +265,22 @@ impl VoiceDesk {
         }
     }
 
-    fn finish(&self, win: &MainWindow) {
+    /// Turns the microphone off and has the words written down. `why` is shown when the
+    /// person did not ask for it. Stopping can take a moment, so a background thread does it.
+    fn finish(&self, win: &MainWindow, why: &str) {
         let mut session = self.session();
         let Some((recording, tool, _)) = session.recording.take() else {
             return;
         };
-        let audio = recording.stop();
         let cancel = Arc::new(AtomicBool::new(false));
         let outcome = Arc::new(Mutex::new(None));
         session.work = Some((Arc::clone(&cancel), Arc::clone(&outcome)));
         drop(session);
+        win.set_voice_message(why.into());
         win.set_voice_phase(phase::WORKING);
         let backend = Arc::clone(&self.backend);
         std::thread::spawn(move || {
+            let audio = recording.stop();
             let result = backend.transcribe(&tool, &audio, &cancel);
             *outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         });
@@ -220,18 +291,47 @@ impl VoiceDesk {
         self.session().clear();
         win.set_voice_transcript(SharedString::default());
         win.set_voice_message(SharedString::default());
+        win.set_voice_unsure(false);
         win.set_voice_phase(phase::IDLE);
     }
 
-    fn tick(&self, win: &MainWindow, data_dir: &DataDir) {
+    /// Ends the recorder or speech tool before the app exits.
+    pub fn shut_down(&self) {
+        let work = {
+            let mut session = self.session();
+            let work = session.work.as_ref().map(|(_, outcome)| outcome.clone());
+            session.clear();
+            work
+        };
+        let started = Instant::now();
+        while let Some(outcome) = &work
+            && outcome
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_none()
+            && started.elapsed() < CLOSE_WAIT
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn tick(&self, win: &MainWindow, guard: &GuiState) {
         let mut session = self.session();
         if let Some((recording, _, _)) = &session.recording {
             #[allow(clippy::cast_possible_truncation)]
             win.set_voice_seconds(recording.seconds() as i32);
             win.set_voice_level(recording.level());
-            if recording.is_over() {
-                drop(session);
-                self.finish(win);
+            let over = recording.is_over();
+            let here = session
+                .place
+                .as_ref()
+                .and_then(|p| Place::on_screen(guard, win, p.for_box));
+            let left = here != session.place;
+            drop(session);
+            if left {
+                self.finish(win, "I stopped listening because you left that box.");
+            } else if over {
+                self.finish(win, "");
             }
             return;
         }
@@ -244,11 +344,12 @@ impl VoiceDesk {
         if let Some(result) = done {
             session.work = None;
             match result {
-                Ok(text) => {
-                    win.set_voice_transcript(SharedString::from(text));
+                Ok(heard) => {
+                    win.set_voice_transcript(SharedString::from(heard.text));
+                    win.set_voice_unsure(heard.unsure);
                     win.set_voice_phase(phase::REVIEW);
                 }
-                Err(err) => show_problem(win, data_dir, &err),
+                Err(err) => show_problem(win, &guard.data_dir, &err),
             }
         }
     }
@@ -293,46 +394,71 @@ fn spoken_language(guard: &GuiState, win: &MainWindow) -> String {
         .map_or_else(String::new, |p| p.language.clone())
 }
 
-/// Puts checked text into the box it was spoken for. The person still presses the button there.
+/// Adds `said` after whatever the person already typed.
+fn after(typed: &str, said: &str, between: &str) -> SharedString {
+    let typed = typed.trim_end();
+    if typed.is_empty() {
+        said.into()
+    } else {
+        format!("{typed}{between}{said}").into()
+    }
+}
+
+/// Adds checked text to the box it was spoken for. The person still presses the button there.
 fn use_transcript(guard: &GuiState, win: &MainWindow) {
     let said = win.get_voice_transcript().trim().to_owned();
     if said.is_empty() {
         win.set_voice_message("There are no words to use yet.".into());
         return;
     }
-    let next = match win.get_voice_target() {
+    let Some(place) = guard.voice.session().place.clone() else {
+        return;
+    };
+    if Place::on_screen(guard, win, place.for_box).as_ref() != Some(&place) {
+        win.set_voice_message(SharedString::from(format!(
+            "These words were for {}. Go back there to use them, or copy them from here.",
+            place.name
+        )));
+        return;
+    }
+    let next = match place.for_box {
         target::ASSIGNMENT => {
-            let before = win.get_draft_prompt().trim_end().to_owned();
-            let joined = if before.is_empty() {
-                said
-            } else {
-                format!("{before}\n{said}")
-            };
-            win.set_draft_prompt(joined.into());
+            win.set_draft_prompt(after(&win.get_draft_prompt(), &said, "\n"));
             "Added to the assignment. Press Start Drafting when it is ready."
         }
         target::ANSWER => {
-            if win.get_question_answer_id().trim().is_empty()
-                && let Some(job) = guard.jobs.get(guard.selected_job)
-                && let Some(open) = job.open_questions.iter().find(|q| q.answer.is_none())
-            {
-                win.set_question_answer_id(SharedString::from(&open.id));
-            }
-            win.set_question_answer_text(said.into());
+            win.set_question_answer_text(after(&win.get_question_answer_text(), &said, " "));
             "Your answer is in the box. Check the question number, then press Save."
         }
         target::CHANGE => {
-            win.set_retune_input(said.into());
+            win.set_retune_input(after(&win.get_retune_input(), &said, " "));
             "Your change is in the box. Press Retune to use it."
         }
         target::QUIZ => {
-            win.set_quiz_user_input(said.into());
+            win.set_quiz_user_input(after(&win.get_quiz_user_input(), &said, " "));
             "Your answer is in the box. Press Check Answer to use it."
         }
         _ => return,
     };
     guard.voice.cancel(win);
     win.set_status_message(next.into());
+}
+
+/// Starts listening for a box that is on screen.
+fn press(guard: &GuiState, win: &MainWindow, for_box: i32) {
+    if for_box == target::ANSWER
+        && win.get_question_answer_id().trim().is_empty()
+        && let Some(job) = guard.jobs.get(guard.selected_job)
+        && let Some(open) = job.open_questions.iter().find(|q| q.answer.is_none())
+    {
+        win.set_question_answer_id(SharedString::from(&open.id));
+    }
+    let Some(place) = Place::on_screen(guard, win, for_box) else {
+        win.set_voice_message("Go back to the box you want to talk into, then press Talk.".into());
+        return;
+    };
+    let language = spoken_language(guard, win);
+    guard.voice.begin(win, &guard.data_dir, &language, place);
 }
 
 /// Says `text` through the system voice without blocking the window.
@@ -380,10 +506,9 @@ pub(crate) fn wire_voice_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>
 
     wire!(on_voice_press, |guard, w, for_box| {
         if w.get_voice_phase() == phase::LISTENING {
-            guard.voice.finish(&w);
+            guard.voice.finish(&w, "");
         } else {
-            let language = spoken_language(&guard, &w);
-            guard.voice.begin(&w, &guard.data_dir, &language, for_box);
+            press(&guard, &w, for_box);
         }
     });
     wire!(on_voice_release, |guard, w| {
@@ -392,14 +517,24 @@ pub(crate) fn wire_voice_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>
             Some((_, _, pressed)) if pressed.elapsed() >= HOLD
         );
         if held {
-            guard.voice.finish(&w);
+            guard.voice.finish(&w, "");
         }
     });
-    wire!(on_voice_stop, |guard, w| guard.voice.finish(&w));
+    wire!(on_voice_stop, |guard, w| guard.voice.finish(&w, ""));
     wire!(on_voice_cancel, |guard, w| guard.voice.cancel(&w));
-    wire!(on_voice_tick, |guard, w| guard
-        .voice
-        .tick(&w, &guard.data_dir));
+    wire!(on_voice_tick, |guard, w| guard.voice.tick(&w, &guard));
+    {
+        // Runs inside a window event, which can arrive while another callback holds the state.
+        let (desk, weak) = (lock_state(state).voice.clone(), win.as_weak());
+        win.on_voice_window_left(move || {
+            if let Some(w) = weak.upgrade() {
+                desk.finish(
+                    &w,
+                    "I stopped listening because you went to another window.",
+                );
+            }
+        });
+    }
     wire!(on_voice_use, |guard, w| use_transcript(&guard, &w));
     wire!(on_voice_read_back, |guard, w| {
         let text = w.get_voice_transcript();

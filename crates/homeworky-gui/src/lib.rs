@@ -964,10 +964,6 @@ fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
                     w.set_quiz_revealed(false);
                     w.set_question_answer_id(SharedString::default());
                     w.set_question_answer_text(SharedString::default());
-                    // Words spoken for another assignment must not land in this one.
-                    if w.get_voice_target() != voice::target::ASSIGNMENT {
-                        guard.voice.cancel(&w);
-                    }
                     guard.sync_to_window(&w);
                 }
             }
@@ -1853,6 +1849,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     {
                         let mut guard = lock_state(&st);
                         guard.staged_files.clear();
+                        guard.voice.draft_started();
                         guard.reload_workspace(Some(&job_id));
                         guard.sync_to_window(&w);
                     }
@@ -3091,6 +3088,11 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
                     stage_paths_into_window(&st_dnd, &w, std::slice::from_ref(path));
                 }
             }
+            WindowEvent::Focused(false) => {
+                if let Some(w) = weak_dnd.upgrade() {
+                    w.invoke_voice_window_left();
+                }
+            }
             _ => {}
         }
         EventResult::Propagate
@@ -3101,7 +3103,10 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
         stage_paths_into_window(&state, &win, files);
     }
 
-    win.run()
+    let result = win.run();
+    let voice = lock_state(&state).voice.clone();
+    voice.shut_down();
+    result
 }
 
 fn load_embedded_window_icon() -> Option<slint::winit_030::winit::window::Icon> {

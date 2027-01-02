@@ -54,6 +54,22 @@ export struct OpenQuestionRow {
     answer: string,
 }
 
+// Drawn just outside a control that has the keyboard, so it shows on any fill.
+component FocusRing inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    in property <bool> shown;
+    if shown : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: StudioTheme.accent;
+    }
+}
+
 component StudioButton inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
@@ -70,6 +86,19 @@ component StudioButton inherits Rectangle {
     accessible-enabled: !disabled;
     accessible-role: button;
     accessible-label: label;
+    accessible-action-default => { if !root.disabled { root.clicked(); } }
+
+    keys := FocusScope {
+        enabled: !root.disabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { shown: keys.has-focus; }
 
     touch := TouchArea {
         enabled: !root.disabled;
@@ -108,6 +137,24 @@ component TalkButton inherits Rectangle {
     accessible-role: button;
     accessible-label: listening ? "Stop listening" : "Talk instead of typing: " + what;
     accessible-action-default => { root.pressed(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.pressed(); }
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.released();
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { shown: keys.has-focus; }
 
     touch := TouchArea {
         pointer-event(event) => {
@@ -444,6 +491,7 @@ export component MainWindow inherits Window {
     in-out property <float> voice-level: 0;
     in-out property <string> voice-transcript: "";
     in-out property <string> voice-message: "";
+    in-out property <bool> voice-unsure: false;
     in-out property <string> voice-tool-path: "";
     in-out property <string> voice-model-path: "";
     property <bool> voice-on: voice-phase == 1;
@@ -531,6 +579,7 @@ export component MainWindow inherits Window {
     callback voice-stop();
     callback voice-cancel();
     callback voice-tick();
+    callback voice-window-left();
     callback voice-use();
     callback voice-read-back();
     callback voice-open-setup();
@@ -2169,13 +2218,13 @@ export component MainWindow inherits Window {
                                 spacing: 10px;
 
                                 Rectangle {
-                                    min-height: 64px;
+                                    min-height: max(64px, drop-text.preferred-height);
                                     border-radius: 8px;
                                     background: drag-active ? StudioTheme.accent-soft : StudioTheme.bg-subtle;
                                     border-width: 1px;
                                     border-color: drag-active ? StudioTheme.accent : StudioTheme.border-strong;
 
-                                    VerticalLayout {
+                                    drop-text := VerticalLayout {
                                         padding: 12px;
                                         spacing: 3px;
                                         alignment: center;
@@ -3596,10 +3645,11 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 text: voice-phase == 1 ? "Microphone is on for " + voice-target-name + "  -  " + voice-seconds + " s"
                                     : voice-phase == 2 ? "Writing down what you said..."
+                                    : voice-phase == 3 && voice-unsure ? "I am not sure I heard this right"
                                     : voice-phase == 3 ? "Is this what you said?"
                                     : voice-phase == 4 ? "That did not work"
                                     : "Set up voice input";
-                                color: voice-on ? StudioTheme.status-warn : StudioTheme.fg-primary;
+                                color: voice-on || (voice-phase == 3 && voice-unsure) ? StudioTheme.status-warn : StudioTheme.fg-primary;
                                 font-size: 14px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -3661,6 +3711,7 @@ export component MainWindow inherits Window {
                             text: voice-message != "" ? voice-message
                                 : voice-phase == 1 ? "Let go to stop, or press Stop. The sound stays on this computer and is not saved."
                                 : voice-phase == 2 ? "This happens on this computer. Nothing is sent."
+                                : voice-unsure ? "Check every word. Fix them and press Use This, or press Try Again."
                                 : "Fix any wrong word above. Use This only fills the box. It does not send anything.";
                             color: StudioTheme.fg-secondary;
                             font-size: 12px;

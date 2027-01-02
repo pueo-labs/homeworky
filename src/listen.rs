@@ -10,21 +10,23 @@
 //!
 //! Silence: whisper models write fluent sentences for silence and noise. Three checks stop
 //! that: a loudness check before the tool runs, the tool's own options for non-speech audio,
-//! and a check of the returned text against how much sound there was.
+//! and a check of the returned text against how much sound there was. Text the tool was unsure
+//! about is kept and marked, because a short real answer looks the same.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::paths::DataDir;
 use crate::retention::Config;
-use crate::routes::{find_in_path, strip_api_key_env};
+use crate::routes::{find_in_path, is_executable_file, strip_api_key_env};
+use crate::tool_group::{ToolGroup, wait_for};
 
 /// Sample rate recorded and handed to the speech tool, which works at 16 kHz.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -38,6 +40,12 @@ pub const MAX_TRANSCRIPT_CHARS: usize = 8_000;
 const MAX_TOOL_OUTPUT_BYTES: u64 = 256 * 1024;
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(20);
+/// How long to wait for the output of a program that has already ended.
+const PIPE_WAIT: Duration = Duration::from_secs(5);
+/// How long a recorder gets to hand over its last sound after it is asked to stop. Recorders
+/// keep up to a quarter of a second in a buffer. Windows cannot ask, so there the microphone
+/// stays on for this long and is then stopped.
+const STOP_GRACE: Duration = Duration::from_millis(if cfg!(windows) { 250 } else { 600 });
 
 /// What to install, in words a person can act on.
 pub const SETUP_HELP: &str = "Voice input needs two free things on this computer: the whisper.cpp program `whisper-cli`, and one of its model files, such as ggml-base.bin. Get both from https://github.com/ggml-org/whisper.cpp. Everything you say stays on this computer.";
@@ -176,8 +184,12 @@ impl Audio {
                 format = Some((rate, channels));
             } else if id == b"data" {
                 let (sample_rate, channels) = format?;
-                // Recorders that were stopped early leave a wrong size, so take what is there.
-                let end = body.saturating_add(size).min(bytes.len());
+                // A recorder that wrote to a pipe or was stopped early leaves a zero or too
+                // large size, so take what is there.
+                let end = match size {
+                    0 => bytes.len(),
+                    _ => body.saturating_add(size).min(bytes.len()),
+                };
                 let samples = bytes
                     .get(body..end)?
                     .chunks_exact(2 * channels)
@@ -295,14 +307,41 @@ pub struct SpeechTool {
 /// Locates `whisper-cli` on `PATH` without running it.
 #[must_use]
 pub fn detect_whisper_cli() -> Option<PathBuf> {
-    find_in_path("whisper-cli")
+    find_tool("whisper-cli")
+}
+
+/// Folders where Homebrew and `MacPorts` put programs. An app opened from Finder does not have
+/// them on its `PATH`.
+const MAC_TOOL_FOLDERS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    let folders = if cfg!(target_os = "macos") {
+        MAC_TOOL_FOLDERS
+    } else {
+        &[]
+    };
+    find_in_path(name).or_else(|| find_in_folders(name, folders))
+}
+
+/// Looks for a program in a list of folders.
+#[must_use]
+pub fn find_in_folders(name: &str, folders: &[impl AsRef<Path>]) -> Option<PathBuf> {
+    folders
+        .iter()
+        .map(|folder| folder.as_ref().join(name))
+        .find(|path| is_executable_file(path))
 }
 
 /// True for anything that names another computer: a URL, a network share or `host:port`.
 #[must_use]
 pub fn is_network_address(raw: &str) -> bool {
     let value = raw.trim();
-    if value.contains("://") || value.starts_with("//") || value.starts_with(r"\\") {
+    let slashes = value
+        .chars()
+        .take_while(|c| matches!(c, '/' | '\\'))
+        .count();
+    // Windows takes any mix of two slashes as the start of a network share.
+    if value.contains("://") || slashes >= 2 {
         return true;
     }
     let lower = value.to_ascii_lowercase();
@@ -418,7 +457,14 @@ impl SpeechTool {
     ///
     /// Returns [`ListenError::NothingHeard`] for silence and noise, and other errors when the
     /// tool fails, runs too long or is cancelled.
-    pub fn transcribe(&self, audio: &Audio, cancel: &AtomicBool) -> Result<String, ListenError> {
+    pub fn transcribe(
+        &self,
+        audio: &Audio,
+        cancel: &AtomicBool,
+    ) -> Result<Transcript, ListenError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(ListenError::Cancelled);
+        }
         let speech = audio.speech_like_seconds();
         if speech < MIN_SPEECH_SECONDS {
             return Err(ListenError::NothingHeard);
@@ -431,22 +477,20 @@ impl SpeechTool {
         let mut cmd = Command::new(&self.binary);
         strip_api_key_env(&mut cmd);
         hide_console(&mut cmd);
-        let mut child = cmd
-            .args(self.arguments())
+        cmd.args(self.arguments())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                ListenError::MissingTool(format!(
-                    "'{}' could not be started ({err}). {SETUP_HELP}",
-                    self.binary.display()
-                ))
-            })?;
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            stop_child(&mut child);
+            .stderr(Stdio::piped());
+        let mut group = ToolGroup::spawn(&mut cmd).map_err(|err| {
+            ListenError::MissingTool(format!(
+                "'{}' could not be started ({err}). {SETUP_HELP}",
+                self.binary.display()
+            ))
+        })?;
+        let pipes = group
+            .child()
+            .map(|c| (c.stdin.take(), c.stdout.take(), c.stderr.take()));
+        let Some((Some(mut stdin), Some(stdout), Some(stderr))) = pipes else {
             return Err(ListenError::ToolFailed(
                 "The speech tool did not start properly.".into(),
             ));
@@ -459,12 +503,12 @@ impl SpeechTool {
         });
         let started = Instant::now();
         let status = loop {
-            if let Some(status) = child.try_wait()? {
+            if let Some(status) = group.status()? {
                 break status;
             }
             let late = started.elapsed() > TRANSCRIBE_TIMEOUT;
             if late || cancel.load(Ordering::Acquire) {
-                stop_child(&mut child);
+                // Leaving drops the group, which ends it without waiting for it.
                 return Err(if late {
                     ListenError::ToolFailed(
                         "The speech tool took too long and was stopped. Try a smaller model."
@@ -476,12 +520,25 @@ impl SpeechTool {
             }
             thread::sleep(POLL);
         };
-        let text = out.join().unwrap_or_default();
-        let complaint = err.join().unwrap_or_default();
+        // Anything the tool left running would hold its output open.
+        group.end();
+        let complaint = err.recv_timeout(PIPE_WAIT).unwrap_or_default();
+        let text = out.recv_timeout(PIPE_WAIT).map_err(|_| {
+            ListenError::ToolFailed(
+                "The speech tool ended, but something it started kept running.".into(),
+            )
+        })?;
         if String::from_utf8_lossy(&complaint).contains("unknown argument") {
             return Err(ListenError::ToolFailed(
                 "This whisper-cli is too old. Install whisper.cpp 1.7.6 or newer.".into(),
             ));
+        }
+        // whisper-cli reports success after this one.
+        if String::from_utf8_lossy(&complaint).contains("unknown language") {
+            return Err(ListenError::ToolFailed(format!(
+                "The speech tool does not know the language '{}'. Use a name or short code it knows, such as Spanish or es.",
+                self.language
+            )));
         }
         if !status.success() {
             return Err(ListenError::ToolFailed(format!(
@@ -514,15 +571,18 @@ fn check_model(path: &Path) -> Result<(), ListenError> {
     Ok(())
 }
 
-fn read_in_background<R: Read + Send + 'static>(source: R) -> thread::JoinHandle<Vec<u8>> {
+/// Reads a pipe on its own thread. The caller waits with a limit, never on the thread itself.
+fn read_in_background<R: Read + Send + 'static>(source: R) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut limited = source.take(MAX_TOOL_OUTPUT_BYTES);
         let _ = limited.read_to_end(&mut bytes);
         // Keep draining so a chatty tool never blocks on a full pipe.
         let _ = io::copy(&mut limited.into_inner(), &mut io::sink());
-        bytes
-    })
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// The first or last thing a program said about its failure, short and without control codes.
@@ -541,14 +601,9 @@ fn reason(bytes: &[u8], last: bool) -> String {
         .collect()
 }
 
-fn stop_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Keeps Windows from flashing a console window when the desktop app starts a tool.
 #[cfg_attr(not(windows), allow(clippy::missing_const_for_fn, unused_variables))]
-fn hide_console(cmd: &mut Command) {
+pub(crate) fn hide_console(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -576,7 +631,7 @@ const VIDEO_ENDINGS: &[&str] = &[
 ];
 
 /// Short words the models also write for noise. Someone may really say them, so they are only
-/// dropped when there was barely any sound.
+/// dropped when there was barely any sound or the tool was not sure.
 const NOISE_WORDS: &[&str] = &[
     "you",
     "thank you",
@@ -591,8 +646,6 @@ const NOISE_WORDS: &[&str] = &[
     "um",
     "uh",
     "the",
-    "i",
-    "a",
 ];
 
 /// How sure the tool was, counted in letters, from the styles `--print-confidence` puts around
@@ -640,61 +693,157 @@ fn read_styles(raw: &[u8]) -> (String, Sureness) {
     (String::from_utf8_lossy(&plain).into_owned(), sure)
 }
 
+/// Sound notes the models write for things that are not speech. Only these are removed, because
+/// brackets and stars also appear in maths, such as `f(x)`, `(3, 4)` and `5 * 3`.
+const SOUND_NOTES: &[&str] = &[
+    "applause",
+    "audience applauding",
+    "background noise",
+    "beep",
+    "beeping",
+    "blank audio",
+    "blank",
+    "breathing",
+    "clears throat",
+    "clicking",
+    "cough",
+    "coughing",
+    "coughs",
+    "crickets chirping",
+    "door closes",
+    "door opens",
+    "dramatic music",
+    "footsteps",
+    "gentle music",
+    "inaudible",
+    "indistinct",
+    "indistinct chatter",
+    "keyboard clicking",
+    "laughing",
+    "laughs",
+    "laughter",
+    "music",
+    "music playing",
+    "no audio",
+    "no speech",
+    "noise",
+    "phone ringing",
+    "sigh",
+    "sighs",
+    "silence",
+    "sniffs",
+    "soft music",
+    "sound",
+    "speaking in foreign language",
+    "speaking foreign language",
+    "static",
+    "tapping",
+    "typing",
+    "upbeat music",
+    "water running",
+    "wind",
+    "wind blowing",
+];
+
+/// Longest sound note looked for, which also bounds the search for a closing bracket.
+const MAX_NOTE_CHARS: usize = 40;
+
+/// Removes closed, known sound notes such as `[BLANK_AUDIO]` and leaves every other character.
+fn without_sound_notes(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().take(MAX_TRANSCRIPT_CHARS * 2).collect();
+    let mut text = String::new();
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        let close = match c {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            '*' => Some('*'),
+            _ => None,
+        };
+        let note = close.and_then(|close| {
+            let rest = &chars[at + 1..chars.len().min(at + 2 + MAX_NOTE_CHARS)];
+            let len = rest.iter().position(|c| *c == close)?;
+            let words = plain_words(&rest[..len].iter().collect::<String>());
+            SOUND_NOTES.contains(&words.as_str()).then_some(len + 2)
+        });
+        if let Some(len) = note {
+            text.push(' ');
+            at += len;
+            continue;
+        }
+        if c.is_whitespace() {
+            text.push(' ');
+        } else if !c.is_control() && !matches!(c, '\u{266a}' | '\u{266b}') {
+            text.push(c);
+        }
+        at += 1;
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lower-case words with single spaces and no punctuation.
+fn plain_words(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| c == '_' || c.is_whitespace())
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What was heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transcript {
+    /// The words.
+    pub text: String,
+    /// True when the speech tool was not sure, so the person should be told before using them.
+    pub unsure: bool,
+}
+
 /// Cleans up the tool's output, or returns `None` when it does not look like something said in
 /// `speech_seconds` of sound.
 #[must_use]
-pub fn clean_transcript(raw: &[u8], speech_seconds: f32) -> Option<String> {
+pub fn clean_transcript(raw: &[u8], speech_seconds: f32) -> Option<Transcript> {
     let (raw, sure) = read_styles(raw);
-    let mut text = String::new();
-    // Sound notes such as [BLANK_AUDIO], (wind blowing) or *music* are not words anyone said.
-    let mut closing: Option<char> = None;
-    for c in raw.chars().take(MAX_TRANSCRIPT_CHARS * 2) {
-        match closing {
-            Some(end) if c == end => closing = None,
-            Some(_) => {}
-            None => match c {
-                '[' => closing = Some(']'),
-                '(' => closing = Some(')'),
-                '*' => closing = Some('*'),
-                '\u{266a}' | '\u{266b}' => {}
-                c if c.is_whitespace() => text.push(' '),
-                c if c.is_control() => {}
-                c => text.push(c),
-            },
-        }
-    }
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text: String = text.chars().take(MAX_TRANSCRIPT_CHARS).collect();
-    let spoken: String = text
+    let text: String = without_sound_notes(&raw)
         .chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase();
-    let words: Vec<&str> = spoken.split_whitespace().collect();
-    if words.is_empty() {
+        .take(MAX_TRANSCRIPT_CHARS)
+        .collect();
+    let plain = plain_words(&text);
+    if plain.is_empty() {
         return None;
     }
-    let plain = words.join(" ");
+    let noise_word = NOISE_WORDS.contains(&plain.as_str());
+    let doubted = sure.low + sure.medium > 0;
     if VIDEO_ENDINGS.contains(&plain.as_str())
         || plain.contains("amara org")
         || plain.contains("amaraorg")
         || plain.starts_with("subtitles by")
-        || (speech_seconds < 0.5 && NOISE_WORDS.contains(&plain.as_str()))
+        || (noise_word && (speech_seconds < 0.5 || (sure.high == 0 && doubted)))
     {
         return None;
     }
-    // In an invented sentence the small words look sure and the words that matter do not. A real
-    // one-word answer can be in between, so that alone does not drop it: it is shown to check.
-    let only_a_noise_word = sure.high == 0 && NOISE_WORDS.contains(&plain.as_str());
-    if sure.low > sure.high || (sure.medium > 0 && only_a_noise_word) {
-        return None;
-    }
     // Fast speech is about 20 letters a second. Far more text than sound was made up.
-    let letters = count_f32(spoken.chars().filter(|c| c.is_alphanumeric()).count());
+    let words: Vec<&str> = plain.split(' ').collect();
+    let letters = count_f32(plain.chars().filter(|c| c.is_alphanumeric()).count());
     if letters > 12.0 + 35.0 * speech_seconds || is_a_loop(&words) {
         return None;
     }
-    Some(text)
+    // In an invented sentence the small words look sure and the words that matter do not. A
+    // real short answer or a young voice can look the same, so it is shown with a warning. So
+    // is text that is nothing but one bracketed remark, or words sung between notes.
+    let remark = text.starts_with(['[', '(', '*'])
+        && text.ends_with([']', ')', '*'])
+        && !plain.contains(|c: char| c.is_numeric());
+    let unsure = sure.low > sure.high
+        || (sure.high == 0 && doubted)
+        || remark
+        || raw.contains(['\u{266a}', '\u{266b}']);
+    Some(Transcript { text, unsure })
 }
 
 /// True when the same few words repeat over and over, another known way the models fail.
@@ -835,12 +984,15 @@ impl Recorder {
 /// A recording in progress. Dropping it stops the recorder and forgets the audio.
 #[derive(Debug)]
 pub struct Recording {
-    child: Child,
-    reader: Option<thread::JoinHandle<()>>,
+    group: ToolGroup,
+    reader: thread::JoinHandle<()>,
     bytes: Arc<Mutex<Vec<u8>>>,
     level: Arc<AtomicU32>,
-    full: Arc<AtomicBool>,
-    complaint: Option<thread::JoinHandle<Vec<u8>>>,
+    /// Set when no more sound is wanted, by the size limit or by stopping.
+    closed: Arc<AtomicBool>,
+    complaint: mpsc::Receiver<Vec<u8>>,
+    started: Instant,
+    limit: Duration,
 }
 
 impl Recording {
@@ -854,7 +1006,7 @@ impl Recording {
     pub fn start(seconds: u32) -> Result<Self, ListenError> {
         let mut problem = None;
         for recorder in Recorder::candidates() {
-            let Some(program) = find_in_path(recorder.program()) else {
+            let Some(program) = find_tool(recorder.program()) else {
                 continue;
             };
             let mut cmd = Command::new(program);
@@ -883,43 +1035,44 @@ impl Recording {
                 "The microphone could not be opened with {name}: {why}"
             ))
         };
-        let mut child = cmd
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| failed(&err.to_string()))?;
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            stop_child(&mut child);
+            .stderr(Stdio::piped());
+        let mut group = ToolGroup::spawn(&mut cmd).map_err(|err| failed(&err.to_string()))?;
+        let started = Instant::now();
+        let pipes = group.child().map(|c| (c.stdout.take(), c.stderr.take()));
+        let Some((Some(stdout), Some(stderr))) = pipes else {
             return Err(failed("it did not start properly."));
         };
-        let limit = SAMPLE_RATE as usize * 2 * seconds.clamp(1, MAX_RECORD_SECONDS) as usize;
+        let seconds = seconds.clamp(1, MAX_RECORD_SECONDS);
+        let most_bytes = SAMPLE_RATE as usize * 2 * seconds as usize;
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let level = Arc::new(AtomicU32::new(0));
-        let full = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
         let reader = {
-            let (bytes, level, full) = (Arc::clone(&bytes), Arc::clone(&level), Arc::clone(&full));
-            thread::spawn(move || collect_samples(stdout, limit, &bytes, &level, &full))
+            let (bytes, level) = (Arc::clone(&bytes), Arc::clone(&level));
+            let closed = Arc::clone(&closed);
+            thread::spawn(move || collect_samples(stdout, most_bytes, &bytes, &level, &closed))
         };
         let mut recording = Self {
-            child,
-            reader: Some(reader),
+            group,
+            reader,
             bytes,
             level,
-            full,
-            complaint: Some(read_in_background(stderr)),
+            closed,
+            complaint: read_in_background(stderr),
+            started,
+            limit: Duration::from_secs(u64::from(seconds)),
         };
         // A missing microphone ends the program at once. Say so now, not after the person spoke.
-        let started = Instant::now();
         while started.elapsed() < Duration::from_millis(300) {
             if recording.byte_count() > 0 {
                 break;
             }
-            if recording.child.try_wait()?.is_some() && recording.byte_count() == 0 {
+            if recording.group.status()?.is_some() && recording.byte_count() == 0 {
                 let why = recording
                     .complaint
-                    .take()
-                    .and_then(|h| h.join().ok())
+                    .recv_timeout(Duration::from_millis(300))
                     .unwrap_or_default();
                 return Err(failed(&reason(&why, false)));
             }
@@ -935,10 +1088,11 @@ impl Recording {
             .len()
     }
 
-    /// Seconds recorded so far.
+    /// Seconds since the microphone was opened, by the clock. A recorder that sends nothing
+    /// still has the microphone.
     #[must_use]
     pub fn seconds(&self) -> f32 {
-        count_f32(self.byte_count()) / count_f32(SAMPLE_RATE as usize * 2)
+        self.started.elapsed().min(self.limit).as_secs_f32()
     }
 
     /// Current loudness from 0 (silent) to 1, so the person can see they are being heard.
@@ -950,17 +1104,23 @@ impl Recording {
     /// True when the time limit was reached or the recorder stopped by itself.
     #[must_use]
     pub fn is_over(&self) -> bool {
-        self.full.load(Ordering::Acquire)
-            || self
-                .reader
-                .as_ref()
-                .is_none_or(thread::JoinHandle::is_finished)
+        self.started.elapsed() >= self.limit
+            || self.closed.load(Ordering::Acquire)
+            || self.reader.is_finished()
     }
 
     /// Stops the recorder and returns what was recorded.
+    ///
+    /// The recorder is asked to finish first, so the end of the last word is not lost, and is
+    /// ended if it does not. This takes up to about a second, so call it off the window thread.
     #[must_use]
     pub fn stop(mut self) -> Audio {
-        self.shut_down();
+        self.group.ask_to_stop();
+        if !wait_for(STOP_GRACE, || self.reader.is_finished()) {
+            self.group.end();
+            wait_for(STOP_GRACE, || self.reader.is_finished());
+        }
+        self.closed.store(true, Ordering::Release);
         let bytes = std::mem::take(&mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner));
         Audio {
             sample_rate: SAMPLE_RATE,
@@ -972,18 +1132,12 @@ impl Recording {
                 .collect(),
         }
     }
-
-    fn shut_down(&mut self) {
-        stop_child(&mut self.child);
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-    }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.shut_down();
+        // The group ends when it is dropped, without waiting here.
+        self.closed.store(true, Ordering::Release);
     }
 }
 
@@ -992,7 +1146,7 @@ fn collect_samples<R: Read>(
     limit: usize,
     bytes: &Mutex<Vec<u8>>,
     level: &AtomicU32,
-    full: &AtomicBool,
+    closed: &AtomicBool,
 ) {
     let mut chunk = [0u8; 2048];
     loop {
@@ -1008,15 +1162,22 @@ fn collect_samples<R: Read>(
         let loud = ((level_db(&samples) + 60.0) / 50.0).clamp(0.0, 1.0);
         level.store(loud.to_bits(), Ordering::Relaxed);
         let mut held = bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
         let room = limit - held.len();
         held.extend_from_slice(&chunk[..n.min(room)]);
         if held.len() == limit {
             // Returning closes the pipe, which ends the recorder.
-            full.store(true, Ordering::Release);
+            closed.store(true, Ordering::Release);
             return;
         }
     }
 }
+
+/// Said when the speech tool was not sure what it heard.
+pub const UNSURE_NOTE: &str =
+    "I am not sure I heard this right. Check every word, or try again closer to the microphone.";
 
 /// Usage line for `homeworky listen`.
 pub const LISTEN_USAGE: &str = "usage: homeworky listen (--file <speech.wav> | --record [--seconds <n>]) [--model <ggml-model.bin>] [--whisper-bin <path>] [--language <en>] [--remember]";
@@ -1088,12 +1249,14 @@ pub(crate) fn run_listen_cmd<W: Write, E: Write>(
         }
     };
     match listen(data_dir, &parsed, stderr) {
-        Ok(text) => {
-            let _ = writeln!(stdout, "{text}");
-            let _ = writeln!(
-                stderr,
+        Ok(heard) => {
+            let _ = writeln!(stdout, "{}", heard.text);
+            let note = if heard.unsure {
+                UNSURE_NOTE
+            } else {
                 "Check this before you use it. Speech tools mishear names and numbers."
-            );
+            };
+            let _ = writeln!(stderr, "{note}");
             0
         }
         Err(err) => {
@@ -1107,7 +1270,7 @@ fn listen<E: Write>(
     data_dir: &DataDir,
     args: &ListenArgs,
     stderr: &mut E,
-) -> Result<String, ListenError> {
+) -> Result<Transcript, ListenError> {
     let refused = |err: crate::retention::RetentionError| ListenError::Refused(err.to_string());
     let mut config = Config::load_or_default(data_dir).map_err(refused)?;
     let saved_tool = config.speech_tool.as_deref().map(Path::new);

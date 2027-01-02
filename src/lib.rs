@@ -46,6 +46,7 @@ pub mod student_workflow;
 pub mod studio;
 pub mod study_guide;
 pub mod synthesis;
+mod tool_group;
 pub mod tutor;
 pub mod vision;
 
