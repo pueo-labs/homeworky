@@ -214,7 +214,7 @@ export component StudyBuddyPickerModal inherits Rectangle {
             alignment: center;
 
             Rectangle {
-                width: 620px;
+                width: min(620px, root.width - 24px);
                 border-radius: 12px;
                 background: StudioTheme.bg-surface;
                 border-width: 1px;

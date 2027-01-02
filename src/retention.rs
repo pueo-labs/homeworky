@@ -67,6 +67,10 @@ pub struct Config {
     pub study_buddy: Option<String>,
     /// When `true`, Study Buddy stays static (no animation timer repaints) while keeping state info.
     pub buddy_reduced_motion: bool,
+    /// Optional path of the local speech-to-text program (default: `whisper-cli` on `PATH`).
+    pub speech_tool: Option<String>,
+    /// Optional path of the local speech model file the person chose.
+    pub speech_model: Option<String>,
 }
 
 impl Default for Config {
@@ -86,8 +90,14 @@ impl Default for Config {
             embedding_model: None,
             study_buddy: None,
             buddy_reduced_motion: false,
+            speech_tool: None,
+            speech_model: None,
         }
     }
+}
+
+fn optional_string(value: Option<&str>) -> JsonValue {
+    value.map_or(JsonValue::Null, JsonValue::string)
 }
 
 fn parse_optional_trimmed_string(
@@ -171,6 +181,14 @@ impl Config {
                 JsonValue::Bool(self.buddy_reduced_motion),
             ),
             (
+                "speech_tool".into(),
+                optional_string(self.speech_tool.as_deref()),
+            ),
+            (
+                "speech_model".into(),
+                optional_string(self.speech_model.as_deref()),
+            ),
+            (
                 "never_auto_delete".into(),
                 JsonValue::Array(
                     NEVER_AUTO_DELETE
@@ -248,6 +266,10 @@ impl Config {
             parse_optional_trimmed_string(&val, "embedding_model", "invalid embedding_model")?;
         let study_buddy =
             parse_optional_trimmed_string(&val, "study_buddy", "invalid study_buddy")?;
+        let speech_tool =
+            parse_optional_trimmed_string(&val, "speech_tool", "invalid speech_tool")?;
+        let speech_model =
+            parse_optional_trimmed_string(&val, "speech_model", "invalid speech_model")?;
         let buddy_reduced_motion = match val.get("buddy_reduced_motion") {
             Some(JsonValue::Bool(b)) => *b,
             None | Some(JsonValue::Null) => false,
@@ -272,6 +294,8 @@ impl Config {
             embedding_model,
             study_buddy,
             buddy_reduced_motion,
+            speech_tool,
+            speech_model,
         })
     }
 

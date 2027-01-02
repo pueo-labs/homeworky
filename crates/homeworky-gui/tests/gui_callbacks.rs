@@ -172,6 +172,19 @@ fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
     // Export deliverable .docx + Guide slice + Disclosure toggle.
     win.invoke_export_deliverable_docx();
     assert!(win.get_status_message().contains("Exported"));
+    // A failed export names no file type, because the button covers several.
+    let output = {
+        let guard = state.lock().expect("lock");
+        guard.jobs[guard.selected_job].output_dir.clone()
+    };
+    let aside = root.join("output-aside");
+    fs::rename(&output, &aside).expect("move output away");
+    fs::write(&output, "not a folder").expect("block output");
+    win.invoke_export_deliverable_docx();
+    let failed = win.get_status_message();
+    assert!(failed.starts_with("Export failed: "), "{failed}");
+    fs::remove_file(&output).expect("unblock output");
+    fs::rename(&aside, &output).expect("put output back");
     win.invoke_set_guide_slice(0);
     win.invoke_toggle_guide_disclosure(0);
     win.invoke_toggle_guide_disclosure(0);

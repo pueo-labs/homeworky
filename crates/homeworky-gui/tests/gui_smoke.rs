@@ -491,6 +491,10 @@ fn desktop_packaging_manifest_and_cross_platform_assets_are_valid_and_in_sync() 
     assert!(packager.contains("assets/icon.ico"));
     assert!(packager.contains("assets/icon.png"));
     assert!(packager.contains("assets/homeworky.desktop"));
+    // macOS refuses the microphone to an app that does not say why it wants it.
+    assert!(packager.contains("info-plist-path = \"assets/Info.plist\""));
+    let plist = fs::read_to_string(manifest_dir.join("assets/Info.plist")).expect("Info.plist");
+    assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
 
     let ico = fs::read(manifest_dir.join("assets/icon.ico")).expect("icon.ico");
     assert!(ico.len() > 100 && &ico[..4] == b"\x00\x00\x01\x00");
