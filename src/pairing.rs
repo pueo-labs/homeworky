@@ -68,7 +68,14 @@ pub(crate) fn answer_form(tasks: &[RequirementTask]) -> String {
 }
 
 /// Instruction for a writer that answers the whole sheet, with every label it has to use.
-pub(crate) fn label_rule(tasks: &[RequirementTask]) -> String {
+///
+/// When the sheet holds more questions than were found, a list of labels would leave the others
+/// out of the draft, so the writer takes the labels from the sheet.
+pub(crate) fn label_rule(reqs: &Requirements) -> String {
+    if reqs.has_more_questions {
+        return "\nAnswer labels. Answer every question on the sheet, also those that are not listed above, with its printed number. Start each answer on a new line with the number and letter printed in front of its question. Do not renumber and do not skip a question. Where the numbers start again, write the heading of the part as a `##` line above its answers. Start no other line with a number: write steps and lists with `-`.\n".to_owned();
+    }
+    let tasks = &reqs.tasks;
     let parts = if needs_parts(&expected_labels(tasks)) {
         " Numbers come back on this sheet, so keep the `##` line of each part above its answers."
     } else {
@@ -79,6 +86,9 @@ pub(crate) fn label_rule(tasks: &[RequirementTask]) -> String {
         answer_form(tasks)
     )
 }
+
+/// Last line of a list of questions that may not be complete.
+pub(crate) const OTHER_QUESTIONS: &str = "- This list is not complete. Answer every other question on the sheet too, with its printed number.\n";
 
 /// The questions for a prompt, one on each line with its label. An essay keeps the identifiers of
 /// its requirements. Showing both would invite answers under the wrong number.
@@ -93,6 +103,9 @@ pub(crate) fn prompt_lines(reqs: &Requirements) -> String {
             writeln!(out, "- [{}] {}", task.id, task.description)
         };
     }
+    if by_label && reqs.has_more_questions {
+        out.push_str(OTHER_QUESTIONS);
+    }
     out
 }
 
@@ -104,6 +117,10 @@ pub(crate) struct Pairing {
     pub unknown: Vec<String>,
     /// Some numbers in the draft can belong to a list inside an answer.
     pub unclear: bool,
+    /// The last label the draft uses and the last one on the sheet, when the answers run from the
+    /// first question without a gap and stop early. A draft that left a question out and counted
+    /// on looks the same.
+    pub stops_early: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +131,8 @@ enum Place {
     Part(usize),
     /// A part that the sheet does not have.
     Other,
+    /// A plan, a summary or something else beside the answers.
+    Aside,
 }
 
 /// A label in the draft with the lines that follow it.
@@ -138,6 +157,8 @@ struct Sheet {
     /// Numbers, and the letters each one has.
     numbers: BTreeMap<String, BTreeSet<Option<String>>>,
     dotted: bool,
+    /// Parts are printed as `i`, `ii`, `iii`.
+    roman: bool,
 }
 
 impl Sheet {
@@ -157,12 +178,24 @@ impl Sheet {
                 .insert(label.sub.clone());
         }
         let dotted = numbers.keys().any(|n| n.contains('.'));
+        let roman = numbers.values().flatten().flatten().any(|s| s.len() > 1);
         Self {
             parts,
             names,
             numbers,
             dotted,
+            roman,
         }
+    }
+
+    /// Reads the mark of a part: `b)`, or `ii)` on a sheet that prints those.
+    fn sub(&self, text: &str) -> Option<(String, usize)> {
+        if self.roman
+            && let Some((at, len)) = marks::roman(text)
+        {
+            return Some((marks::roman_numeral(at)?.to_owned(), len));
+        }
+        marks::letter(text).map(|(letter, len)| (letter.to_string(), len))
     }
 
     /// The questions of this number are its lettered parts.
@@ -191,10 +224,22 @@ impl Sheet {
 
 /// Finds the answer to every question of a sheet that has labels.
 pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
+    pair_with(tasks, draft, true)
+}
+
+/// Finds the questions the draft has a label for. An answer to a question that was not found on
+/// the sheet does not make the others missing.
+pub(crate) fn has_answers(tasks: &[RequirementTask], draft: &str) -> Vec<bool> {
+    let paired = pair_with(tasks, draft, false);
+    paired.answers.iter().map(Option::is_some).collect()
+}
+
+fn pair_with(tasks: &[RequirementTask], draft: &str, strict: bool) -> Pairing {
     let labels = expected_labels(tasks);
     let sheet = Sheet::new(&labels);
     let lines: Vec<&str> = draft.lines().collect();
     let (mut entries, breaks) = read_entries(&sheet, &lines);
+    drop_title(&mut entries, &lines);
     mark_unclear(&sheet, &mut entries);
 
     let place = |label: &TaskLabel| label.part.as_deref().and_then(|p| sheet.part(p));
@@ -202,12 +247,12 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
         Some(&entry.number) == label.number.as_ref().or(Some(&String::new()))
             && entry.sub == label.sub
     };
-    // A draft that answers a question the sheet does not have, and stops before the last one,
-    // counts for itself: 1, 2, 3 for the questions 1, 3 and 5. Its 3 is then not question 3.
+    // A draft that answers a question the sheet does not have may count for itself: 1, 2, 3, 4 for
+    // the questions 1, 3, 5 and 7. Its 3 is then not question 3.
     let counts_itself = |here: &Place| {
         let inside = |l: &&TaskLabel| match here {
             Place::Part(p) => place(l) == Some(*p),
-            Place::Open | Place::Other => true,
+            Place::Open | Place::Other | Place::Aside => true,
         };
         let printed = labels.iter().filter(inside);
         let printed: Vec<(u32, u32)> = printed
@@ -215,7 +260,8 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
             .collect();
         let used = entries.iter().filter(|e| e.place == *here && !e.unclear);
         let used: Vec<(u32, u32)> = used.filter_map(|e| value(&e.number)).collect();
-        used.iter().any(|n| !printed.contains(n)) && used.iter().max() < printed.iter().max()
+        used.iter().any(|n| !printed.contains(n))
+            && (strict || used.iter().max() < printed.iter().max())
     };
     // The same labels in the same order leave no doubt, even without the headings of the parts.
     let in_step = entries.len() == labels.len()
@@ -224,9 +270,23 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
                 && match &e.place {
                     Place::Open => true,
                     Place::Part(p) => Some(*p) == place(l),
-                    Place::Other => false,
+                    Place::Other | Place::Aside => false,
                 }
         });
+    // A list above the first part that uses the numbers of the parts is a plan, not their answers.
+    let plan = entries.iter().any(|e| {
+        e.place == Place::Open
+            && sheet.numbers.contains_key(&e.number)
+            && entries.iter().any(|other| {
+                matches!(other.place, Place::Part(_))
+                    && (&other.number, &other.sub) == (&e.number, &e.sub)
+            })
+            && labels
+                .iter()
+                .filter(|l| l.number.as_ref() == Some(&e.number) && l.sub == e.sub)
+                .count()
+                == 1
+    });
     let questions: Vec<String> = tasks
         .iter()
         .map(|t| plain_text(t.description.lines().next().unwrap_or_default()))
@@ -244,10 +304,11 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
             let mut fitting = entries.iter().enumerate().filter(|(_, e)| {
                 same(e, label)
                     && match &e.place {
-                        Place::Open => true,
+                        Place::Open => !plan,
                         Place::Part(p) => Some(*p) == place(label),
                         // Headings mean nothing on a sheet without parts.
                         Place::Other => sheet.parts.is_empty(),
+                        Place::Aside => false,
                     }
             });
             match (fitting.next(), fitting.next()) {
@@ -272,14 +333,49 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
     }
     let unknown = entries
         .iter()
-        .filter(|e| !e.unclear && !sheet.numbers.contains_key(&e.number))
+        .filter(|e| !e.unclear && e.place != Place::Aside)
+        .filter(|e| !sheet.numbers.contains_key(&e.number))
         .map(|e| format!("{}{}", e.number, e.sub.as_deref().unwrap_or_default()))
         .collect();
     Pairing {
         answers,
         unknown,
         unclear: entries.iter().any(|e| e.unclear),
+        stops_early: stops_early(&sheet, &labels, &entries),
     }
+}
+
+/// See [`Pairing::stops_early`]. Each part is looked at on its own.
+fn stops_early(sheet: &Sheet, labels: &[TaskLabel], entries: &[Entry]) -> Option<(String, String)> {
+    let mut places: Vec<&Place> = Vec::new();
+    for entry in entries.iter().filter(|e| !e.unclear) {
+        if !matches!(entry.place, Place::Aside | Place::Other) && !places.contains(&&entry.place) {
+            places.push(&entry.place);
+        }
+    }
+    places.into_iter().find_map(|place| {
+        let printed: Vec<&TaskLabel> = labels
+            .iter()
+            .filter(|l| match place {
+                Place::Part(p) => l.part.as_deref().and_then(|name| sheet.part(name)) == Some(*p),
+                _ => true,
+            })
+            .collect();
+        let used: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| !e.unclear && e.place == *place)
+            .collect();
+        let from_the_top = used.iter().zip(&printed).all(|(e, l)| {
+            Some(&e.number) == l.number.as_ref().or(Some(&String::new())) && e.sub == l.sub
+        });
+        (used.len() < printed.len() && from_the_top)
+            .then(|| (used.last(), printed.last()))
+            .and_then(|(used, printed)| {
+                let used = used?;
+                let sub = used.sub.as_deref().unwrap_or_default();
+                Some((format!("{}{sub}", used.number), printed?.short()))
+            })
+    })
 }
 
 /// The number of a label for comparing. `X1` comes after all printed numbers.
@@ -326,6 +422,8 @@ fn read_entries(sheet: &Sheet, lines: &[&str]) -> (Vec<Entry>, BTreeSet<usize>) 
     let mut entries: Vec<Entry> = Vec::new();
     let mut breaks = BTreeSet::new();
     let mut place = Place::Open;
+    // Number of `#` signs of the heading above a plan or a summary.
+    let mut aside = 0;
     // The question whose lettered parts may follow.
     let mut current: Option<(String, Place)> = None;
     for at in (0..lines.len()).filter(|at| usable[*at]) {
@@ -340,9 +438,9 @@ fn read_entries(sheet: &Sheet, lines: &[&str]) -> (Vec<Entry>, BTreeSet<usize>) 
             let known = sheet.numbers.get(&number);
             if sheet.has_subs(&number) {
                 if sub.is_none()
-                    && let Some((letter, len)) = marks::letter(rest.trim_start())
+                    && let Some((own, len)) = sheet.sub(rest.trim_start())
                 {
-                    sub = Some(letter.to_string());
+                    sub = Some(own);
                     rest = rest.trim_start()[len..].to_owned();
                 }
             } else if sub.is_some() && known.is_some() {
@@ -352,6 +450,21 @@ fn read_entries(sheet: &Sheet, lines: &[&str]) -> (Vec<Entry>, BTreeSet<usize>) 
                     continue;
                 }
                 sub = None;
+            }
+            if place == Place::Aside && hashes > 0 && hashes <= aside {
+                place = Place::Open;
+            }
+            // `**2**` right below `**1.**` is an answer in bold and not the next label.
+            let bare_number = hashes == 0 && marks::read(bare(line)).is_none();
+            if bare_number
+                && rest.is_empty()
+                && entries.last().is_some_and(|e| {
+                    e.rest.is_empty()
+                        && !is_bare_number(lines[e.line])
+                        && !usable[e.line + 1..at].contains(&true)
+                })
+            {
+                continue;
             }
             let place = own.unwrap_or_else(|| place.clone());
             current = Some((number.clone(), place.clone()));
@@ -364,19 +477,26 @@ fn read_entries(sheet: &Sheet, lines: &[&str]) -> (Vec<Entry>, BTreeSet<usize>) 
             .clone()
             .unwrap_or_else(|| (String::new(), place.clone()));
         if sheet.has_subs(&number)
-            && let Some((letter, len)) = marks::letter(text)
+            && let Some((own, len)) = sheet.sub(text)
         {
             let rest = text[len..].to_owned();
-            let sub = Some(letter.to_string());
+            let sub = Some(own);
             push_letters(sheet, &mut entries, here, number, sub, &rest, at, hashes);
             continue;
         }
         let before = place.clone();
-        if let Some(part) = sheet.part(text.trim_end_matches([':', ' '])) {
+        if (hashes > 0 || is_bold(line)) && is_aside(text) {
+            place = Place::Aside;
+            aside = if hashes > 0 { hashes } else { usize::MAX };
+            breaks.insert(at);
+        } else if let Some(part) = sheet.part(text.trim_end_matches([':', ' '])) {
             place = Place::Part(part);
             breaks.insert(at);
         } else if marks::part_heading(text, false).is_some() && (hashes > 0 || is_bold(line)) {
             place = Place::Other;
+            breaks.insert(at);
+        } else if place == Place::Aside && (hashes > 0 || is_heading_in_bold(line)) {
+            place = Place::Open;
             breaks.insert(at);
         } else if hashes > 0 && !sheet.parts.is_empty() {
             // Some other heading. What follows may be a part that goes by another name.
@@ -442,6 +562,67 @@ fn push_letters(
 
 fn is_bold(line: &str) -> bool {
     line.trim().starts_with("**")
+}
+
+fn is_heading_in_bold(line: &str) -> bool {
+    let text = line.trim().trim_end_matches(':');
+    text.len() > 4 && text.starts_with("**") && text.ends_with("**")
+}
+
+/// `**2**`, `## 2` or `2` without a sign that makes it a label.
+fn is_bare_number(line: &str) -> bool {
+    bare(line).chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether a heading names something that stands beside the answers. Lists below it count for
+/// themselves.
+fn is_aside(heading: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "plan",
+        "myplan",
+        "theplan",
+        "outline",
+        "overview",
+        "approach",
+        "strategy",
+        "steps",
+        "summary",
+        "quicksummary",
+        "insummary",
+        "recap",
+        "keypoints",
+        "keyideas",
+        "keyconcepts",
+        "keytakeaways",
+        "takeaways",
+        "mainpoints",
+        "notes",
+        "tips",
+        "studytips",
+        "remember",
+        "thingstoremember",
+        "nextsteps",
+        "check",
+        "howtocheck",
+        "checklist",
+        "conclusion",
+        "reflection",
+        "sources",
+        "references",
+        "resumen",
+        "puntosclave",
+        "notas",
+        "conclusiones",
+        "resume",
+        "pointscles",
+        "remarques",
+        "zusammenfassung",
+        "uberblick",
+        "notizen",
+        "quellen",
+        "fazit",
+    ];
+    NAMES.contains(&plain_text(heading).as_str())
 }
 
 /// A line without the signs Markdown puts around it.
@@ -525,6 +706,18 @@ fn read_label(sheet: &Sheet, line: &str) -> Option<Label> {
 /// Reads a number and maybe a letter. `loose` allows `4 -` and a number alone on its line, which
 /// are labels only in a heading.
 fn numbered(sheet: &Sheet, text: &str, loose: bool) -> Option<(String, Option<String>, String)> {
+    // `2ii)`, `2(ii)` and `2 ii.`
+    if sheet.roman {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let number = text[..digits].trim_start_matches('0');
+        let after = text[digits..].trim_start_matches(['.', ')', ' ']);
+        if (1..=3).contains(&digits)
+            && sheet.has_subs(number)
+            && let Some((sub, len)) = sheet.sub(after)
+        {
+            return Some((number.to_owned(), Some(sub), after[len..].trim().to_owned()));
+        }
+    }
     if let Some(mark) = marks::read(text) {
         let fits = match mark.kind {
             Kind::Dotted => sheet.dotted,
@@ -562,6 +755,23 @@ fn numbered(sheet: &Sheet, text: &str, loose: bool) -> Option<(String, Option<St
     })
 }
 
+/// Forgets a title that repeats the first question, as in `# 1. 42 + 7 = ____` above the answers.
+/// A sheet without a title is named after its first question.
+fn drop_title(entries: &mut Vec<Entry>, lines: &[&str]) {
+    let [title, first, ..] = entries.as_slice() else {
+        return;
+    };
+    let nothing = |lines: &[&str]| lines.iter().all(|l| l.trim().is_empty());
+    if title.hashes == 1
+        && (&title.number, &title.sub) == (&first.number, &first.sub)
+        && title.line < first.line
+        && nothing(&lines[..title.line])
+        && nothing(&lines[title.line + 1..first.line])
+    {
+        entries.remove(0);
+    }
+}
+
 /// Marks entries whose numbers go backwards, and those that count on from there. They can be a
 /// list inside an answer.
 fn mark_unclear(sheet: &Sheet, entries: &mut [Entry]) {
@@ -570,20 +780,26 @@ fn mark_unclear(sheet: &Sheet, entries: &mut [Entry]) {
         Some((major, minor, e.sub.clone()))
     };
     let mut highest: Option<(u32, u32, Option<String>)> = None;
+    // First entry since the numbers last went back.
+    let mut run = 0;
     // Last number of a list that started over.
     let mut list: Option<u32> = None;
     for at in 0..entries.len() {
         let here = order(&entries[at]);
         let new_part = at == 0 || entries[at - 1].place != entries[at].place;
         if new_part {
-            (highest, list) = (here, None);
+            (highest, list, run) = (here, None, at);
             continue;
         }
         let number = here.as_ref().map(|h| h.0);
         if here.is_some() && here <= highest {
-            entries[at].unclear = true;
-            entries[at - 1].unclear = true;
+            // The earlier numbers may be a plan and the later ones the answers, or the other way
+            // around.
+            for entry in &mut entries[run..=at] {
+                entry.unclear = true;
+            }
             list = number;
+            run = at;
         } else if list.is_some() && (number == list || number == list.map(|n| n + 1)) {
             entries[at].unclear = true;
             list = number;
@@ -804,7 +1020,7 @@ mod tests {
             out
         };
         for round in 0..3_000 {
-            let tasks = crate::questions::find(&text(round % 60));
+            let tasks = crate::questions::find(&text(round % 60)).tasks;
             let paired = pair(&tasks, &text(round % 50));
             assert_eq!(paired.answers.len(), tasks.len());
         }
@@ -824,7 +1040,7 @@ mod tests {
         ] {
             let text = line.repeat(200_000 / line.len());
             let start = Instant::now();
-            let tasks = crate::questions::find(&text);
+            let tasks = crate::questions::find(&text).tasks;
             let paired = pair(&tasks, &text);
             assert_eq!(paired.answers.len(), tasks.len());
             assert!(start.elapsed() < Duration::from_secs(30), "{line:?}");

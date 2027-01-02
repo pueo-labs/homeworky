@@ -755,7 +755,7 @@ fn split_name_and_weight(head: &str) -> (String, Option<String>) {
 /// with its printed label, its indented sub-items, formulas and multiple-choice options.
 #[must_use]
 pub fn extract_numbered_tasks(text: &str) -> Vec<RequirementTask> {
-    crate::questions::find(text)
+    crate::questions::find(text).tasks
 }
 
 fn strip_number_prefix(line: &str) -> Option<&str> {

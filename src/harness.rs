@@ -2228,7 +2228,7 @@ fn build_brief_tool_output(
         let _ = writeln!(out, "\nExtracted tasks:");
         out.push_str(&crate::pairing::prompt_lines(reqs));
         if crate::pairing::is_answered_by_label(reqs) {
-            out.push_str(&crate::pairing::label_rule(&reqs.tasks));
+            out.push_str(&crate::pairing::label_rule(reqs));
         }
     }
     if !reqs.rubric.is_empty() {

@@ -8,6 +8,8 @@
 //! Essays and reports keep the plain reading in [`listed_requirements`].
 
 pub(crate) mod marks;
+mod missed;
+mod tables;
 mod unnumbered;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,14 +29,26 @@ const MAX_NAME: usize = 80;
 /// Longest line that can name a section.
 const MAX_HEADING: usize = 60;
 
+/// The questions of an assignment, in order.
+pub(crate) struct Sheet {
+    pub tasks: Vec<RequirementTask>,
+    /// The text shows more numbered questions or blanks than were found.
+    pub has_more: bool,
+}
+
 /// Finds the questions or requirements of an assignment, in order.
-pub(crate) fn find(text: &str) -> Vec<RequirementTask> {
+pub(crate) fn find(text: &str) -> Sheet {
     if is_writing(text) {
-        return listed_requirements(text);
+        return Sheet {
+            tasks: listed_requirements(text),
+            has_more: false,
+        };
     }
-    let mut reader = Reader::new(text);
+    let lines = tables::spread(text);
+    let mut reader = Reader::new(&lines);
     reader.read();
     let mut groups = reader.groups;
+    let mut seen = missed::Seen::new(&groups, &reader.passed);
     drop_what_is_not_asked(&mut groups);
     name_sections(&mut groups);
     let mut found: Vec<Found> = groups.iter().flat_map(Group::questions).collect();
@@ -64,11 +78,15 @@ pub(crate) fn find(text: &str) -> Vec<RequirementTask> {
                 .collect();
         }
     }
-    found
-        .into_iter()
-        .enumerate()
-        .map(|(at, q)| task(at, q))
-        .collect()
+    seen.add(&found);
+    Sheet {
+        has_more: missed::any(&lines, &seen),
+        tasks: found
+            .into_iter()
+            .enumerate()
+            .map(|(at, q)| task(at, q))
+            .collect(),
+    }
 }
 
 /// Essays and reports, whose numbered lines are requirements and not questions.
@@ -127,6 +145,8 @@ struct Item {
     text: String,
     /// Lettered lines below it: parts of the question, or options to choose from.
     letters: Vec<(char, String)>,
+    /// The parts are printed as `i`, `ii`, `iii`.
+    roman: bool,
     /// Lines that belong to it and stay as they are.
     below: Vec<String>,
 }
@@ -193,6 +213,12 @@ impl Group {
         if self.part.is_some() {
             return false;
         }
+        // Worked out already, and the numbers start again below it.
+        let worked = |i: &Item| i.text.contains(['=', ':']) && !has_question_sign(&i.text);
+        if is_example(self.heading.as_deref().unwrap_or_default()) && self.items.iter().all(worked)
+        {
+            return true;
+        }
         let marked = self
             .items
             .iter()
@@ -211,11 +237,17 @@ impl Group {
 
 /// Turns one numbered item into its questions: itself, or one for each lettered part.
 fn item_questions(item: &Item, part: Option<&str>) -> Vec<Found> {
+    let printed = |letter: char| {
+        item.roman
+            .then(|| marks::roman_numeral((u32::from(letter) - u32::from('a')) as usize))
+            .flatten()
+            .map_or_else(|| letter.to_string(), str::to_owned)
+    };
     let label = |sub: Option<char>| {
         let label = TaskLabel {
             part: part.map(str::to_owned),
             number: item.number.clone(),
-            sub: sub.map(String::from),
+            sub: sub.map(printed),
         };
         (label.number.is_some() || label.sub.is_some()).then_some(label)
     };
@@ -234,7 +266,7 @@ fn item_questions(item: &Item, part: Option<&str>) -> Vec<Found> {
                     text: if stem.is_empty() {
                         text.clone()
                     } else {
-                        format!("{text}\n(This is part {letter} of: {stem})")
+                        format!("{text}\n(This is part {} of: {stem})", printed(*letter))
                     },
                 })
                 .collect();
@@ -259,27 +291,40 @@ fn item_questions(item: &Item, part: Option<&str>) -> Vec<Found> {
 
 /// Splits `Find both. a) 3 + 4 b) 6 + 7` into the stem and the lettered pieces.
 fn split_letters(text: &str) -> Option<(&str, Vec<(char, String)>)> {
-    let mut starts: Vec<(usize, usize)> = Vec::new();
-    for (at, _) in text.char_indices() {
-        if (at == 0 || text[..at].ends_with(char::is_whitespace))
-            && let Some((letter, len)) = marks::letter(&text[at..])
-            && u32::from(letter) == u32::from('a') + u32::try_from(starts.len()).ok()?
-        {
-            starts.push((at, len));
-        }
-    }
-    let first = starts.first()?.0;
-    let parts = starts
-        .iter()
-        .enumerate()
-        .map(|(k, (at, len))| {
-            let end = starts.get(k + 1).map_or(text.len(), |(next, _)| *next);
-            let letter = char::from(b'a' + u8::try_from(k).unwrap_or(0));
-            let from = (at + len).min(end);
-            (letter, text[from..end].trim().to_owned())
+    let (stem, pieces) = split_from(text, 'a')?;
+    let bare = pieces
+        .into_iter()
+        .map(|(letter, piece)| {
+            let len = marks::letter(&piece).map_or(0, |(_, len)| len);
+            (letter, piece[len..].trim().to_owned())
         })
         .collect();
-    Some((&text[..first], parts))
+    Some((stem, bare))
+}
+
+/// Cuts a text at its letters, from `first` on in order. The pieces keep their letter.
+fn split_from(text: &str, first: char) -> Option<(&str, Vec<(char, String)>)> {
+    let mut starts: Vec<(char, usize)> = Vec::new();
+    let mut wanted = Some(first);
+    for (at, _) in text.char_indices() {
+        if (at == 0 || text[..at].ends_with(char::is_whitespace))
+            && let Some((letter, _)) = marks::letter(&text[at..])
+            && Some(letter) == wanted
+        {
+            starts.push((letter, at));
+            wanted = char::from_u32(u32::from(letter) + 1);
+        }
+    }
+    let stem = &text[..starts.first()?.1];
+    let pieces = starts
+        .iter()
+        .enumerate()
+        .map(|(k, (letter, at))| {
+            let end = starts.get(k + 1).map_or(text.len(), |(_, next)| *next);
+            (*letter, text[*at..end].trim().to_owned())
+        })
+        .collect();
+    Some((stem, pieces))
 }
 
 /// Whether lettered lines are questions of their own. When it is not clear they are kept together
@@ -346,10 +391,15 @@ fn are_parts(stem: &str, parts: &[(char, String)]) -> bool {
         .unwrap_or_default();
     let works_on = |t: &str| {
         t.contains(char::is_numeric)
-            && t.contains(['+', '-', '=', '*', '/', '\u{d7}', '\u{f7}', '\u{2212}', '^'])
+            && (t.contains(['+', '-', '=', '*', '/', '\u{d7}', '\u{f7}', '\u{2212}', '^'])
+                || t.contains(" x "))
     };
     if WORK.contains(&first) && !stem.contains(char::is_numeric) && count(&works_on) == parts.len()
     {
+        return true;
+    }
+    // `Insert brackets to make each statement true.`
+    if stem.contains("each") && !stem.ends_with('?') && count(&works_on) == parts.len() {
         return true;
     }
     let asks_first = starts_with_request(&stem);
@@ -425,6 +475,16 @@ fn drop_what_is_not_asked(groups: &mut Vec<Group>) {
         {
             group.items.remove(0);
         }
+        // `1. Motion` is the heading of `1.1` and `1.2`.
+        let majors: BTreeSet<String> = group
+            .items
+            .iter()
+            .filter_map(|i| i.number.as_deref()?.split_once('.'))
+            .map(|(major, _)| major.to_owned())
+            .collect();
+        group
+            .items
+            .retain(|i| i.is_asked() || i.number.as_ref().is_none_or(|n| !majors.contains(n)));
         // Columns are read row by row: 1, 6, 2, 7.
         if group.items.iter().all(|i| i.value().is_some()) {
             group.items.sort_by_key(Item::value);
@@ -479,18 +539,21 @@ struct Reader {
     unusual: usize,
     /// Indent of the outermost numbers.
     outer: usize,
+    /// Lines that were read and are no questions, such as the criteria of a rubric.
+    passed: Vec<String>,
 }
 
 impl Reader {
-    fn new(text: &str) -> Self {
+    fn new(lines: &[String]) -> Self {
         let mut reader = Self {
             lines: Vec::new(),
             groups: Vec::new(),
             dotted: BTreeSet::new(),
             unusual: 0,
             outer: 0,
+            passed: Vec::new(),
         };
-        let raw: Vec<&str> = text.lines().collect();
+        let raw: Vec<&str> = lines.iter().map(String::as_str).collect();
         let rows = table_rows(&raw);
         let bare = bare_numbers(&raw);
         let pieces = split_rows(&raw);
@@ -700,6 +763,7 @@ impl Reader {
                 {
                     rubric = false;
                 } else {
+                    self.passed.push(text.to_owned());
                     continue;
                 }
             }
@@ -709,7 +773,12 @@ impl Reader {
                 continue;
             }
 
-            let nested = line.indent >= self.outer + 2 && open;
+            // `1.1` below `1.` is a question of its own.
+            let dotted = marked
+                .as_ref()
+                .and_then(|(mark, _)| mark.as_ref())
+                .is_some_and(|mark| mark.kind == Kind::Dotted);
+            let nested = line.indent >= self.outer + 2 && open && !dotted;
             if let Some((_, rest)) = &marked
                 && is_bubbles(rest)
             {
@@ -762,7 +831,20 @@ impl Reader {
                 continue;
             }
 
+            if !fresh
+                && let Some((place, _)) = marks::roman(text)
+                && let Some(item) = self.groups.last_mut().and_then(|g| g.items.last_mut())
+                && (open || line.indent > 0)
+                && item.sub.is_none()
+                && item.len() + text.len() < MAX_TEXT
+                && takes_roman(item, place, text)
+            {
+                open = true;
+                continue;
+            }
             if let Some((letter, len)) = marks::letter(text) {
+                // `a) mantle   b) crust   c) core` has three of them.
+                let pieces = split_from(text, letter).map_or_else(Vec::new, |(_, pieces)| pieces);
                 let follows = |item: &Item| {
                     let next = item.letters.last().map_or('a', |(l, _)| {
                         char::from_u32(u32::from(*l) + 1).unwrap_or('a')
@@ -779,7 +861,7 @@ impl Reader {
                 {
                     if follows(item) {
                         // Parts are kept without their letter, options with it.
-                        item.letters.push((letter, text.to_owned()));
+                        item.letters.extend(pieces);
                     }
                     open = true;
                     continue;
@@ -793,7 +875,7 @@ impl Reader {
                         answers,
                         columns: std::mem::take(&mut columns),
                         items: vec![Item {
-                            letters: vec![(letter, text.to_owned())],
+                            letters: pieces,
                             ..Item::default()
                         }],
                     });
@@ -836,6 +918,31 @@ impl Reader {
     }
 }
 
+/// Adds `ii) What is its area?` to the question above, as its second part or as a line of its last
+/// lettered part. Returns whether it fits there.
+fn takes_roman(item: &mut Item, place: usize, text: &str) -> bool {
+    let next = u32::try_from(place)
+        .ok()
+        .and_then(|place| char::from_u32(u32::from('a') + place))
+        .unwrap_or('z');
+    if item.roman || item.letters.is_empty() {
+        let fits = place == item.letters.len();
+        if fits {
+            item.roman = true;
+            item.letters.push((next, text.to_owned()));
+        }
+        return fits;
+    }
+    // `i)` after `h)` is a letter.
+    let last = item.letters.last_mut().filter(|(l, _)| *l != 'h');
+    if let Some((_, above)) = last {
+        above.push('\n');
+        above.push_str(text);
+        return true;
+    }
+    false
+}
+
 /// `A B C D` beside a number: circles to fill in, which belong to the question above.
 fn is_bubbles(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -848,12 +955,22 @@ fn is_bubbles(text: &str) -> bool {
 
 /// Parts lose the letter in front of them. Options keep it, because it is part of the answer.
 fn tidy_letters(item: &mut Item) {
+    if item.roman && item.letters.len() == 1 {
+        // `i.` alone is no list.
+        item.roman = false;
+        let alone = item.letters.drain(..).map(|(_, text)| text);
+        item.below.splice(0..0, alone);
+    }
     let bare: Vec<(char, String)> = item
         .letters
         .iter()
         .map(|(l, t)| {
-            let len = marks::letter(t).map_or(0, |(_, len)| len);
-            (*l, t[len..].trim().to_owned())
+            let mark = if item.roman {
+                marks::roman(t)
+            } else {
+                marks::letter(t).map(|(_, len)| (0, len))
+            };
+            (*l, t[mark.map_or(0, |(_, len)| len)..].trim().to_owned())
         })
         .collect();
     if are_parts(&item.text, &bare) {
@@ -864,7 +981,12 @@ fn tidy_letters(item: &mut Item) {
 /// Whether a line below a question still belongs to it.
 fn continues(item: &Item, line: &Line) -> bool {
     let text = line.text.as_str();
-    if line.indent >= 2 {
+    if line.indent >= 2
+        || item
+            .letters
+            .last()
+            .is_some_and(|(_, t)| is_only_a_letter(t))
+    {
         return true;
     }
     if is_rule(text) || is_answer_line(text) {
@@ -890,7 +1012,20 @@ fn continues(item: &Item, line: &Line) -> bool {
     small || !is_heading_like(text) && !asked
 }
 
+/// `b.` with its question on the next line, as in the text of some PDF files.
+fn is_only_a_letter(text: &str) -> bool {
+    marks::letter(text).is_some_and(|(_, len)| text[len..].trim().is_empty())
+}
+
 fn continue_item(item: &mut Item, line: &Line) {
+    if let Some((_, last)) = item.letters.last_mut()
+        && !is_rule(&line.text)
+    {
+        // A line below a part belongs to that part.
+        last.push(if is_only_a_letter(last) { ' ' } else { '\n' });
+        last.push_str(&line.text);
+        return;
+    }
     if line.indent >= 2 {
         item.below.push(line.text.clone());
         return;
@@ -914,13 +1049,7 @@ fn table_rows(lines: &[&str]) -> BTreeMap<usize, (Option<String>, String)> {
         while at < lines.len() && lines[at].trim_start().starts_with('|') {
             at += 1;
         }
-        let header = fold_latin_diacritics(lines[start]);
-        if [
-            "rubric", "criteri", "weight", "points", "score", "punkte", "bareme",
-        ]
-        .iter()
-        .any(|w| header.contains(w))
-        {
+        if tables::is_grading(lines[start]) {
             continue;
         }
         let rows: Vec<(usize, String, String, bool)> = (start..at)
@@ -1155,8 +1284,23 @@ fn line_mark(line: &str) -> Option<(Mark, String)> {
         let text = plain[mark.len..].trim().to_owned();
         return Some((mark, text));
     }
-    let mark = marks::read(rest)?;
-    Some((mark.clone(), rest[mark.len..].trim().to_owned()))
+    if let Some(mark) = marks::read(rest) {
+        let text = rest[mark.len..].trim().to_owned();
+        return Some((mark, text));
+    }
+    // A list that prints its numbers without a point: `1`, a tab and the question.
+    let (number, text) = rest.split_once('\t')?;
+    let text = text.trim();
+    let words = text.starts_with(char::is_alphabetic) || has_question_sign(text);
+    let number = digits_of(number).filter(|_| words)?;
+    let mark = Mark {
+        number,
+        sub: None,
+        kind: Kind::Tight,
+        word: String::new(),
+        len: 0,
+    };
+    Some((mark, text.to_owned()))
 }
 
 fn strip_bold(text: &str) -> &str {
@@ -1405,6 +1549,30 @@ fn is_rubric(name: &str, heading: bool) -> bool {
         || name.starts_with("grading criteria")
         || name.starts_with("scoring guide")
         || heading && name.contains("rubric")
+}
+
+/// `Example:` above a problem that shows how it is done.
+fn is_example(heading: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "example",
+        "examples",
+        "worked example",
+        "sample",
+        "sample problem",
+        "ejemplo",
+        "ejemplos",
+        "exemple",
+        "exemples",
+        "beispiel",
+        "beispiele",
+        "esempio",
+        "exemplo",
+        "\u{4f8b}",
+        "\u{4f8b}\u{984c}",
+        "\u{c608}\u{c2dc}",
+    ];
+    let folded = fold_latin_diacritics(heading);
+    NAMES.contains(&folded.trim_matches(['*', ':', '#', ' ', '\u{ff1a}']))
 }
 
 fn is_answer_key(name: &str) -> bool {

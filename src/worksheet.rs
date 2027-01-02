@@ -1116,12 +1116,12 @@ pub fn unanswered_parts(reqs: &Requirements, draft: &str) -> Vec<u64> {
         })
     };
     if !reqs.tasks.iter().all(counted) {
-        let paired = crate::pairing::pair(&reqs.tasks, draft);
+        let answered = crate::pairing::has_answers(&reqs.tasks, draft);
         return reqs
             .tasks
             .iter()
-            .zip(paired.answers)
-            .filter(|(_, answer)| answer.is_none())
+            .zip(answered)
+            .filter(|(_, answered)| !answered)
             .map(|(task, _)| task.number)
             .collect();
     }

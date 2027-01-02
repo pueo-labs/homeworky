@@ -498,6 +498,8 @@ pub struct Requirements {
     pub format_rules: FormatRules,
     /// Open gaps requiring user input.
     pub open_gaps: Vec<OpenGap>,
+    /// The worksheet shows more numbered questions or blanks than `tasks` holds.
+    pub has_more_questions: bool,
 }
 
 impl Requirements {
@@ -508,7 +510,7 @@ impl Requirements {
             Some(mode) => JsonValue::string(mode.as_str()),
             None => JsonValue::Null,
         };
-        JsonValue::Object(vec![
+        let mut fields = vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("job_id".into(), JsonValue::string(&self.job_id)),
             ("title".into(), JsonValue::string(&self.title)),
@@ -534,7 +536,11 @@ impl Requirements {
                 "open_gaps".into(),
                 JsonValue::Array(self.open_gaps.iter().map(OpenGap::to_json).collect()),
             ),
-        ])
+        ];
+        if self.has_more_questions {
+            fields.push(("has_more_questions".into(), JsonValue::Bool(true)));
+        }
+        JsonValue::Object(fields)
     }
 
     /// Serializes this document to pretty JSON text.
@@ -650,6 +656,10 @@ impl Requirements {
             rubric_source,
             format_rules,
             open_gaps,
+            has_more_questions: matches!(
+                value.get("has_more_questions"),
+                Some(JsonValue::Bool(true))
+            ),
         })
     }
 
@@ -962,6 +972,7 @@ mod tests {
                 required_headings: vec!["Introduction".into(), "Conclusion".into()],
             },
             open_gaps: vec![],
+            has_more_questions: false,
         }
     }
 

@@ -2,6 +2,7 @@
 //! for `homeworky`, kept isolated from the zero-dependency root `homeworky` crate.
 
 pub mod docx;
+mod numbering;
 pub mod ocr;
 pub mod odt;
 pub mod omml;

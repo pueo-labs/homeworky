@@ -478,6 +478,7 @@ fn word_budget_section_cap_heading_cleanup_read_aloud_and_fun_tones() {
             date_format: None,
         },
         open_gaps: Vec::new(),
+        has_more_questions: false,
     };
     assert_eq!(target_word_budget(&reqs), (Some(120), Some(180)));
     assert_eq!(recommended_outline_section_cap(&reqs), 2);

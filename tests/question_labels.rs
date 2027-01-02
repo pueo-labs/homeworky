@@ -6,7 +6,7 @@ use homeworky::deliver::{
     run_pipeline_with_policy_and_progress, run_voice_and_deliver,
 };
 use homeworky::helpers::extract_numbered_tasks;
-use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
+use homeworky::intake::{IntakeRequest, IntakeResult, IntakeSource, run_intake};
 use homeworky::json::{self, JsonValue};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, Profile};
@@ -77,13 +77,12 @@ impl Delivered {
     }
 }
 
-fn deliver(sheet: &str, draft: &str) -> Delivered {
-    let data = temp_data_dir();
-    let job = run_intake(
-        &data,
+fn intake(data: &DataDir, id: &str, sheet: &str) -> IntakeResult {
+    run_intake(
+        data,
         &Profile::default(),
         &IntakeRequest {
-            job_id: "sheet".into(),
+            job_id: id.into(),
             sources: vec![IntakeSource::PastedText {
                 label: "sheet.txt".into(),
                 content: sheet.into(),
@@ -93,7 +92,12 @@ fn deliver(sheet: &str, draft: &str) -> Delivered {
             today: CivilDate::today_utc(),
         },
     )
-    .expect("intake");
+    .expect("intake")
+}
+
+fn deliver(sheet: &str, draft: &str) -> Delivered {
+    let data = temp_data_dir();
+    let job = intake(&data, "sheet", sheet);
     let mut reqs = job.requirements;
     reqs.output_mode = Some(OutputMode::Fill);
     fs::create_dir_all(job.layout.draft_dir()).unwrap();
@@ -169,9 +173,347 @@ fn a_question_that_intake_missed_takes_no_other_answer() {
     let sheet =
         "Worksheet\n1. What is 2 + 5? ____\n2. What is 9 - 1? ____\n4. What is 3 x 3? ____\n";
     let done = deliver(sheet, "1. 7\n2. 8\n3. A triangle\n4. 9\n");
-    assert_eq!(done.to("What is 9 - 1?"), "2. 8");
-    assert_eq!(done.to("What is 3 x 3?"), "4. 9");
+    // The draft may also count for itself, so none of its numbers is trusted.
+    assert!(
+        done.answers.iter().all(|(_, a)| a.is_empty()),
+        "{:?}",
+        done.answers
+    );
     assert!(done.checks().contains("labeled 3"), "{}", done.checks());
+    assert!(done.checks().contains("2. What is 9 - 1?"));
+}
+
+#[test]
+fn a_draft_that_counts_past_the_last_number_is_not_used() {
+    let empty = |sheet: &str, draft: &str| {
+        let done = deliver(sheet, draft);
+        assert!(
+            done.answers.iter().all(|(_, a)| a.is_empty()),
+            "{draft}: {:?}",
+            done.answers
+        );
+        assert!(
+            done.checks().contains("other questions"),
+            "{}",
+            done.checks()
+        );
+    };
+    let parts = "Worksheet\n1. Solve.\na) x + 1 = 2\nb) x + 2 = 5\nc) 3x = 9\n2. Simplify.\na) 2x + x\nb) 5y - y\n3. What is a variable? ____\n4. What is a term? ____\n";
+    assert_eq!(labels(parts), ["1a", "1b", "1c", "2a", "2b", "3", "4"]);
+    empty(
+        parts,
+        "1. 1\n2. 3\n3. 3\n4. 3x\n5. 4y\n6. A letter\n7. A piece\n",
+    );
+    let odd = "Worksheet, odd problems only\n1. 45 + 38 = ____\n3. 90 - 27 = ____\n5. 126 + 75 = ____\n7. 200 - 64 = ____\n";
+    empty(
+        odd,
+        "1. 83\n2. 63\n3. 201\n4. 136\n5. Extra\n6. Extra\n7. Extra\n",
+    );
+}
+
+#[test]
+fn a_list_beside_the_answers_fills_no_question() {
+    let sheet: String = std::iter::once("Worksheet\n".to_owned())
+        .chain((1..=5).map(|n| format!("{n}. What is {n} times 7? ____\n")))
+        .collect();
+    let skips = "1. 7\n2. 14\n5. 35\n";
+    for draft in [
+        format!("Here is my plan:\n1. Read\n2. Think\n3. Multiply\n4. Check\n\n{skips}"),
+        format!("## Plan\n1. Read\n2. Think\n3. Multiply\n4. Check\n\n## Answers\n{skips}"),
+        format!("{skips}\n## Summary\n1. Read\n2. Think\n3. Multiply\n4. Check\n"),
+        format!("{skips}\n**Key points**\n\n1. Read\n2. Think\n3. Multiply\n4. Check\n"),
+        format!("{skips}\n## Something else\n1. Read\n2. Think\n3. Multiply\n4. Check\n"),
+    ] {
+        let done = deliver(&sheet, &draft);
+        for n in [3, 4] {
+            assert_eq!(done.to(&format!("What is {n} times")), "", "{draft}");
+            let line = format!("{n}. What is {n} times 7?");
+            assert!(done.checks().contains(&line), "{}", done.checks());
+        }
+        for (_, answer) in &done.answers {
+            for word in ["Read", "Think", "Multiply", "Check"] {
+                assert!(!answer.contains(word), "{draft}: {:?}", done.answers);
+            }
+        }
+    }
+    // A heading that names the list leaves no doubt about the real answers.
+    let done = deliver(
+        &sheet,
+        &format!("## Plan\n1. Read\n2. Think\n\n## Answers\n{skips}\n## Summary\n3. Done\n"),
+    );
+    assert_eq!(done.to("What is 2 times"), "2. 14");
+    assert_eq!(done.to("What is 5 times"), "5. 35");
+    assert_eq!(done.to("What is 3 times"), "");
+}
+
+#[test]
+fn a_draft_that_stops_early_is_reported() {
+    let sheet: String = std::iter::once("Worksheet\n".to_owned())
+        .chain((1..=5).map(|n| format!("{n}. What is {n} times 7? ____\n")))
+        .collect();
+    let done = deliver(&sheet, "1. 7\n2. 14\n3. 21\n");
+    assert_eq!(done.to("What is 3 times"), "3. 21");
+    assert!(
+        done.checks().contains("stop at number 3")
+            && done.checks().contains("belong to other questions"),
+        "{}",
+        done.checks()
+    );
+    // A gap shows that the draft uses the printed numbers.
+    for draft in ["1. 7\n3. 21\n", "1. 7\n2. 14\n3. 21\n4. 28\n5. 35\n"] {
+        let done = deliver(&sheet, draft);
+        assert!(
+            !done.checks().contains("stop at number"),
+            "{}",
+            done.checks()
+        );
+    }
+}
+
+#[test]
+fn a_title_and_a_bold_number_are_no_second_label() {
+    let sheet = "1. 42 + 7 = ____\n2. 1 + 1 = ____\n3. 2 + 2 = ____\n";
+    let done = deliver(sheet, "# 1. 42 + 7 = ____\n\n1. 49\n2. 2\n3. 4\n");
+    assert_eq!(done.to("42 + 7"), "1. 49");
+    assert_eq!(done.to("2 + 2"), "3. 4");
+
+    // The answer to question 1 is a bold 2, and nobody answered question 2.
+    let sheet =
+        "Worksheet\n1. What is 1 + 1? ____\n2. What is 1 + 2? ____\n3. What is 1 + 3? ____\n";
+    let done = deliver(sheet, "**1.**\n\n**2**\n\n**3.**\n\n**4**\n");
+    assert!(done.to("What is 1 + 1").contains('2'), "{:?}", done.answers);
+    assert_eq!(done.to("What is 1 + 2"), "");
+    assert!(done.to("What is 1 + 3").contains('4'));
+    // Bold numbers can also be the labels.
+    let done = deliver(sheet, "**1**\n2\n**2**\n3\n**3**\n4\n");
+    assert!(
+        done.to("What is 1 + 2").ends_with('3'),
+        "{:?}",
+        done.answers
+    );
+}
+
+#[test]
+fn a_number_printed_in_two_parts_needs_its_part() {
+    // Number 2 stands in one part only, number 1 in both.
+    let sheet = "Worksheet\nPart A: Add\n1. 7 + 6 = ____\n2. 9 + 8 = ____\nPart B: Subtract\n1. 15 - 6 = ____\n";
+    let done = deliver(sheet, "1. 13\n2. 17\n");
+    assert_eq!(done.to("7 + 6"), "");
+    assert_eq!(done.to("15 - 6"), "");
+    assert_eq!(done.to("9 + 8"), "2. 17");
+}
+
+#[test]
+fn questions_in_table_cells_are_found() {
+    let mut grid = "Multiplication worksheet\nName: ____\n".to_owned();
+    for row in 0..4 {
+        let n = row * 3 + 1;
+        grid += &format!(
+            "| {n}) {n} x 4 = ____ | {}) {n} x 5 = ____ | {}) {n} x 6 = ____ |\n",
+            n + 1,
+            n + 2
+        );
+        if row == 0 {
+            grid += "| --- | --- | --- |\n";
+        }
+    }
+    let all: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
+    assert_eq!(labels(&grid), all);
+    assert_eq!(texts(&grid)[4], "4 x 5 = ____");
+    let draft: String = (1..=12).map(|n| format!("{n}. {}\n", n * 100)).collect();
+    let done = deliver(&grid, &draft);
+    assert_eq!(done.to("10 x 6"), "12. 1200");
+
+    for sheet in [
+        // The number has a cell of its own.
+        "Worksheet\n| 1. | 3 + 4 = ____ | 2. | 5 + 1 = ____ |\n| --- | --- | --- | --- |\n| 3. | 2 + 8 = ____ | 4. | 9 + 9 = ____ |\n",
+        "Worksheet\n| 1 | 3 + 4 = ____ | 2 | 5 + 1 = ____ |\n| --- | --- | --- | --- |\n| 3 | 2 + 8 = ____ | 4 | 9 + 9 = ____ |\n",
+        // Two columns that are numbered downwards.
+        "Worksheet\n| 1. 3 + 4 = ____ | 3. 2 + 8 = ____ |\n| --- | --- |\n| 2. 5 + 1 = ____ | 4. 9 + 9 = ____ |\n",
+        // A whole column in one cell.
+        "Worksheet\n| 1. 3 + 4 = ____ 2. 5 + 1 = ____ | 3. 2 + 8 = ____ 4. 9 + 9 = ____ |\n| --- | --- |\n",
+    ] {
+        assert_eq!(labels(sheet), ["1", "2", "3", "4"], "{sheet}");
+        assert_eq!(texts(sheet)[3], "9 + 9 = ____", "{sheet}");
+    }
+    let parts = "Worksheet\n1. Evaluate.\n| a) 3 + 4 | b) 20 / 5 |\n| --- | --- |\n| c) 2 x 9 | d) 8 - 1 |\n2. What is a sum? ____\n";
+    assert_eq!(labels(parts), ["1a", "1b", "1c", "1d", "2"]);
+    let boxes = "Worksheet\n| | 1. A square has four sides. |\n| --- | --- |\n| | 2. A circle has corners. |\n";
+    assert_eq!(labels(boxes), ["1", "2"]);
+}
+
+#[test]
+fn letters_side_by_side_stay_with_their_question() {
+    let choice = "Worksheet\n1. Which layer is the thickest?\n   a) mantle   b) crust   c) inner core\n2. Which layer is liquid?\n   a) crust   b) outer core   c) mantle\n";
+    let found = extract_numbered_tasks(choice);
+    assert_eq!(labels(choice), ["1", "2"]);
+    for option in ["a) mantle", "b) crust", "c) inner core"] {
+        assert!(found[0].description.contains(option), "{found:?}");
+    }
+    let parts = "Worksheet\n1. Evaluate.\n   a) 3 + 4 x 2     b) (3 + 4) x 2     c) 20 / 5 + 3\n   d) 2^3 + 1       e) 18 - 6 / 3\n2. What is a product? ____\n";
+    assert_eq!(labels(parts), ["1a", "1b", "1c", "1d", "1e", "2"]);
+    assert_eq!(texts(parts)[1], "(3 + 4) x 2");
+}
+
+#[test]
+fn parts_with_roman_numerals_are_questions() {
+    let sheet = "Worksheet\n1. What is a garden? ____\n2. A garden is 8 m long and 5 m wide.\n   i) What is its area?\n   ii) What is its perimeter?\n   iii) How much fence is left from 30 m?\n3. What is a fence? ____\n";
+    assert_eq!(labels(sheet), ["1", "2i", "2ii", "2iii", "3"]);
+    for draft in [
+        "1. A\n2i. 40\n2ii. 26\n2iii. 4\n3. B\n",
+        "1. A\n2.\n   i) 40\n   ii) 26\n   iii) 4\n3. B\n",
+        "**1.** A\n\n**2(i)** 40\n\n**2(ii)** 26\n\n**2(iii)** 4\n\n**3.** B\n",
+    ] {
+        let done = deliver(sheet, draft);
+        assert!(
+            done.to("What is its area").ends_with("40"),
+            "{draft}: {:?}",
+            done.answers
+        );
+        assert!(
+            done.to("What is its perimeter").ends_with("26"),
+            "{draft}: {:?}",
+            done.answers
+        );
+        assert!(
+            done.to("How much fence").ends_with('4'),
+            "{draft}: {:?}",
+            done.answers
+        );
+        assert!(done.to("What is a fence").ends_with('B'), "{draft}");
+    }
+    // Below a lettered part they stay with that part.
+    let deep = "Worksheet\n1. Look at the map.\n   a) Name two rivers.\n      i) in the north\n      ii) in the south\n   b) Name a lake.\n";
+    assert_eq!(labels(deep), ["1a", "1b"]);
+    let found = extract_numbered_tasks(deep);
+    assert!(
+        found[0].description.contains("i) in the north"),
+        "{found:?}"
+    );
+    assert!(
+        found[0].description.contains("ii) in the south"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn letters_above_their_text_are_parts() {
+    let sheet = "Biology\n1.\nTall is dominant over short.\na.\nWrite the genotypes.\nb.\nWhat percent will be tall?\n2.\nExplain the word phenotype.\n";
+    assert_eq!(labels(sheet), ["1a", "1b", "2"]);
+    assert_eq!(texts(sheet)[1], "What percent will be tall?");
+}
+
+#[test]
+fn a_worked_example_is_no_question() {
+    let sheet = "Adding worksheet\n\nExample:\n1. 1 1/2 + 2 1/4 = 3 3/4\n\nNow you try.\n\n1. 2 1/3 + 1 1/3 = ______\n2. 4 1/2 + 1 1/4 = ______\n";
+    assert_eq!(labels(sheet), ["1", "2"]);
+    assert!(texts(sheet)[0].starts_with("2 1/3"));
+}
+
+#[test]
+fn a_plan_above_the_parts_fills_no_question() {
+    let sheet = "Worksheet\nPart A: Add\n1. 7 + 6 = ____\n2. 9 + 8 = ____\n3. 5 + 5 = ____\nPart B: Subtract\n4. 15 - 6 = ____\n5. 12 - 4 = ____\n";
+    let done = deliver(
+        sheet,
+        "Here is my plan:\n1. Read\n2. Think\n3. Add\n4. Check\n\n## Part A: Add\n1. 13\n2. 17\n\n## Part B: Subtract\n5. 8\n",
+    );
+    assert_eq!(done.to("7 + 6"), "1. 13");
+    assert_eq!(done.to("5 + 5"), "");
+    assert_eq!(done.to("15 - 6"), "");
+    assert_eq!(done.to("12 - 4"), "5. 8");
+}
+
+#[test]
+fn a_number_without_a_point_is_read_before_a_tab() {
+    let sheet = "Worksheet\n1\tWhat is a cell?\n2\tName a noble gas.\n";
+    assert_eq!(labels(sheet), ["1", "2"]);
+    assert_eq!(texts(sheet)[1], "Name a noble gas.");
+    let section = "Homework\n1. Motion\n   1.1 Find the speed.\n   1.2 How far does it go?\n2. Forces\n   2.1 State the first law.\n   2.2 Why does it stop?\n";
+    assert_eq!(labels(section), ["1.1", "1.2", "2.1", "2.2"]);
+}
+
+/// A sheet with more questions than the program reads one by one.
+fn long_sheet() -> String {
+    std::iter::once("Worksheet: fill in the blanks\n".to_owned())
+        .chain((1..=1_010).map(|n| format!("({}) {n} + {n} = ____\n", (n - 1) % 999 + 1)))
+        .collect()
+}
+
+#[test]
+fn a_sheet_with_questions_that_were_not_found_says_so() {
+    let more = |sheet: &str| {
+        let data = temp_data_dir();
+        let reqs = intake(&data, "sheet", sheet).requirements;
+        let saved = Requirements::from_json_str(&reqs.to_json_string()).unwrap();
+        let _ = fs::remove_dir_all(data.root());
+        assert_eq!(saved, reqs);
+        reqs.has_more_questions
+    };
+    assert!(more(&long_sheet()));
+    // A table in a form that is not read as questions.
+    assert!(more(
+        "Worksheet\n1. What is a cell? ____\n2. What is ice? ____\n| Task | Room |\n| --- | --- |\n| Draw a leaf and name ____ | |\n| The stem carries ____ | |\n| The root takes in ____ | |\n"
+    ));
+    for sheet in [
+        "Worksheet\nName: ____ Date: ____\n1. What is a cell? ____\n2. What is ice? ____\nTotal score: ____\n",
+        "Worksheet\nDirections\n1. Read each problem.\n2. Write the answer.\n3. Check.\nProblems\n1. 45 + 38 = ____\n2. 90 - 27 = ____\n",
+        "Worksheet\n1. What is a cell?\nAnswer: ____\n2. What is ice?\nAnswer: ____\n3. What is fog?\nAnswer: ____\n",
+        "Write a 500 word essay on rivers.\n1. Read the chapter.\n2. State a thesis.\n",
+    ] {
+        assert!(!more(sheet), "{sheet}");
+    }
+}
+
+#[test]
+fn a_question_that_was_not_found_is_still_asked_for() {
+    let sheet = "Worksheet: fill in the blanks\n1. What is a cell? ____\n2. What is ice? ____\n| Draw a leaf and name ____ | |\n| The stem carries ____ | |\n| The root takes in ____ | |\n";
+    for mode in [ExecutionMode::Fast, ExecutionMode::Classic] {
+        let asked = prompts_for(mode, sheet);
+        assert!(
+            asked
+                .iter()
+                .any(|p| p.contains("every other question on the sheet")),
+            "{asked:#?}"
+        );
+        assert!(asked.iter().all(|p| !p.contains("exactly as listed here")));
+    }
+    let done = deliver(sheet, "1. A unit\n2. Water\n");
+    assert!(
+        done.checks().contains("more questions than"),
+        "{}",
+        done.checks()
+    );
+}
+
+#[test]
+fn a_sheet_of_forty_short_questions_is_one_draft() {
+    let enough = |count: usize| {
+        let data = temp_data_dir();
+        let sheet: String = std::iter::once("Worksheet: fill in the blanks\n".to_owned())
+            .chain((1..=count).map(|n| format!("{n}. {n} + 7 = ____\n")))
+            .collect();
+        let reqs = intake(&data, "sheet", &sheet).requirements;
+        let _ = fs::remove_dir_all(data.root());
+        assert_eq!(reqs.tasks.len(), count);
+        homeworky::scope::one_draft_is_enough(&reqs, &sheet)
+    };
+    assert!(enough(16) && enough(40));
+    assert!(!enough(41));
+}
+
+#[test]
+fn unanswered_questions_are_looked_up_by_their_label() {
+    let data = temp_data_dir();
+    let sheet = "Worksheet\n2. What is a cell? ____\n4. What is ice? ____\n6. What is fog? ____\n";
+    let reqs = intake(&data, "sheet", sheet).requirements;
+    let _ = fs::remove_dir_all(data.root());
+    let missing = |draft: &str| homeworky::worksheet::unanswered_parts(&reqs, draft);
+    assert_eq!(missing("2. A unit\n4. Water\n6. A cloud\n"), [0; 0]);
+    assert_eq!(missing("2. A unit\n6. A cloud\n"), [2]);
+    // Counted from 1, the draft has no answer to any of them.
+    assert_eq!(missing("1. A unit\n2. Water\n3. A cloud\n"), [1, 2, 3]);
+    // An answer to a question that was not found leaves the others as they are.
+    assert_eq!(missing("2. A unit\n4. Water\n5. New\n6. A cloud\n"), [0; 0]);
 }
 
 #[test]
@@ -569,22 +911,15 @@ impl RouteAdapter for Writer {
 }
 
 fn prompts(mode: ExecutionMode) -> Vec<String> {
-    let data = temp_data_dir();
-    let job = run_intake(
-        &data,
-        &Profile::default(),
-        &IntakeRequest {
-            job_id: "prompt".into(),
-            sources: vec![IntakeSource::PastedText {
-                label: "sheet.txt".into(),
-                content: "Worksheet: fill in the blanks\nPart A\n3. 7 + 6 = ____\n5. 9 + 8 = ____\nPart B\n3. 15 - 6 = ____\n5. 12 - 4 = ____\n".into(),
-            }],
-            explicit_date: None,
-            level_override: None,
-            today: CivilDate::today_utc(),
-        },
+    prompts_for(
+        mode,
+        "Worksheet: fill in the blanks\nPart A\n3. 7 + 6 = ____\n5. 9 + 8 = ____\nPart B\n3. 15 - 6 = ____\n5. 12 - 4 = ____\n",
     )
-    .expect("intake");
+}
+
+fn prompts_for(mode: ExecutionMode, sheet: &str) -> Vec<String> {
+    let data = temp_data_dir();
+    let job = intake(&data, "prompt", sheet);
     let writer = Writer(Mutex::new(Vec::new()));
     run_pipeline_with_policy_and_progress(
         &data,

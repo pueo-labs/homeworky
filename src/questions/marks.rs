@@ -160,6 +160,32 @@ pub(crate) fn letter(text: &str) -> Option<(char, usize)> {
     fits.then(|| (sub, text.len() - rest.len() + spaces(rest)))
 }
 
+/// Small Roman numerals that number the parts of a question, in order.
+const ROMAN: &[&str] = &[
+    "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii",
+];
+
+/// Reads a part with a small Roman numeral: `ii)`, `(ii)` or `ii.`. Returns its place from 0 and
+/// the bytes it takes, with the space after it.
+pub(crate) fn roman(text: &str) -> Option<(usize, usize)> {
+    let inner = text.strip_prefix('(');
+    let body = inner.unwrap_or(text);
+    let end = body.find(|c: char| !matches!(c, 'i' | 'v' | 'x'))?;
+    let at = ROMAN.iter().position(|r| *r == &body[..end])?;
+    let close = body[end..].chars().next()?;
+    let rest = &body[end + close.len_utf8()..];
+    let fits = close == ')'
+        || close == '.'
+            && inner.is_none()
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace));
+    fits.then(|| (at, text.len() - rest.len() + spaces(rest)))
+}
+
+/// The Roman numeral at this place, counted from 0.
+pub(crate) fn roman_numeral(at: usize) -> Option<&'static str> {
+    ROMAN.get(at).copied()
+}
+
 /// Reads the mark at the start of `text`.
 pub(crate) fn read(text: &str) -> Option<Mark> {
     let first = text.chars().next()?;

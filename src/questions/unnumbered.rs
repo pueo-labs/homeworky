@@ -196,7 +196,7 @@ pub(super) fn is_slot(line: &str) -> bool {
 }
 
 /// Removes `Name: ____  Date: ____` from the start of a line.
-fn without_slots(line: &str) -> &str {
+pub(super) fn without_slots(line: &str) -> &str {
     let mut rest = line.trim();
     loop {
         let end = rest.find([':', '_', '\u{ff1a}']).unwrap_or(rest.len());

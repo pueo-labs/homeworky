@@ -452,6 +452,7 @@ fn evaluate_quick_lessons_baseline(plan: &StudioPlan) -> PathComparisonMetrics {
         rubric_source: None,
         format_rules: FormatRules::default(),
         open_gaps: Vec::new(),
+        has_more_questions: false,
     };
     let draft = format!(
         "# {}\n\n## Core Tradeoffs\n\nThis note compares design choices for {}.\n",

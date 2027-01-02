@@ -1195,19 +1195,30 @@ fn unanswered(layout: &JobLayout, mode: OutputMode, draft: &str) -> Vec<String> 
         .collect()
 }
 
-/// Answers in the draft whose number no question has. Intake may have missed the question.
-fn labels_not_on_the_sheet(layout: &JobLayout, reqs: &Requirements) -> Option<String> {
-    if !crate::pairing::is_answered_by_label(reqs) || !crate::pairing::has_labels(&reqs.tasks) {
-        return None;
+/// Reasons why answers in the draft may belong to other questions than their numbers say.
+fn doubtful_numbers(layout: &JobLayout, reqs: &Requirements) -> Vec<String> {
+    if !crate::pairing::is_answered_by_label(reqs) {
+        return Vec::new();
     }
-    let draft = fs::read_to_string(layout.output_dir().join("filled-draft.md")).ok()?;
-    let unknown = crate::pairing::pair(&reqs.tasks, &draft).unknown;
-    (!unknown.is_empty()).then(|| {
-        format!(
-            "The draft has an answer labeled {}, but no question with that number was found on the worksheet. Compare the draft with your sheet.",
-            unknown.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
-        )
-    })
+    let mut out = Vec::new();
+    if reqs.has_more_questions {
+        out.push("The worksheet seems to have more questions than the program could tell apart. Compare the draft with your sheet, question by question.".to_owned());
+    }
+    let Ok(draft) = fs::read_to_string(layout.output_dir().join("filled-draft.md")) else {
+        return out;
+    };
+    let paired = crate::pairing::pair(&reqs.tasks, &draft);
+    if crate::pairing::has_labels(&reqs.tasks) && !paired.unknown.is_empty() {
+        out.push(format!(
+            "The draft has an answer labeled {}, but no question with that number was found on the worksheet. Its answers may belong to other questions. Compare the draft with your sheet.",
+            paired.unknown.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    } else if let Some((used, last)) = paired.stops_early.filter(|_| reqs.tasks.len() > 1) {
+        out.push(format!(
+            "The answers in the draft stop at number {used}, but the worksheet goes on to {last}. If the draft left a question out, its answers may belong to other questions. Compare each one with your sheet."
+        ));
+    }
+    out
 }
 
 /// Problems the program found and could not fix, in words for the handoff.
@@ -1224,7 +1235,7 @@ fn known_problems(
         .into_iter()
         .map(|p| format!("Known problem in this draft: {p}."));
     claims
-        .chain(labels_not_on_the_sheet(layout, reqs))
+        .chain(doubtful_numbers(layout, reqs))
         .chain(agent)
         .chain(crate::harness::notes_for_handoff(layout, sources))
         .chain(crate::revise::figures_gone(layout))
@@ -2828,7 +2839,7 @@ where
         format!("\nExact tasks:\n{}", crate::pairing::prompt_lines(reqs))
     };
     let label_rule = if by_label {
-        crate::pairing::label_rule(&reqs.tasks)
+        crate::pairing::label_rule(reqs)
     } else {
         String::new()
     };
@@ -2845,7 +2856,9 @@ where
         .word_count_max
         .map_or_else(String::new, |m| format!(" Stay within {m} words."));
     let source_rule = crate::trust::source_rule(crate::trust::has_readings(layout));
-    let start_with = if by_label {
+    let start_with = if by_label && reqs.has_more_questions {
+        "the number printed in front of its question"
+    } else if by_label {
         "its label from the list of answer labels"
     } else {
         "its number from the worksheet"

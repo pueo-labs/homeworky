@@ -430,6 +430,18 @@ fn fill_mode_docx_export_fills_original_worksheet_template() {
         Some("math-ws.docx")
     );
 
+    // The sheet has more questions than were found: the form would leave them out.
+    fs::write(&answers, complete).expect("write answers");
+    let mut reqs = intake.requirements.clone();
+    reqs.has_more_questions = true;
+    reqs.write_to_file(&intake.layout.requirements_path())
+        .expect("write requirements");
+    let exported = homeworky_gui::workspace::export_job_docx(job).expect("draft export");
+    assert_eq!(
+        exported.file_name().and_then(|n| n.to_str()),
+        Some("math-ws.docx")
+    );
+
     let _ = fs::remove_dir_all(&root);
 }
 

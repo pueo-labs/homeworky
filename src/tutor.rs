@@ -2407,6 +2407,7 @@ fn fallback_requirements(job_id: &str) -> Requirements {
             required_headings: Vec::new(),
         },
         open_gaps: Vec::new(),
+        has_more_questions: false,
     }
 }
 
