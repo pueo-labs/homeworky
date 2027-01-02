@@ -165,7 +165,7 @@ In auto mode a short worksheet went through research, planning, three drafting c
 
 Before, worksheet 04 spent 271 seconds in QA, 169 in outlining, 145 in refinement, 111 in drafting, 89 in research and 49 in polish. In its QA notes the reviewer called a right answer "mathematically incorrect", then took it back.
 
-Worksheet 24 contains a geometric proof. Proofs now keep every stage, so 24 no longer takes the one-call path, and its row shows only what one call did.
+Worksheet 24 contains a geometric proof. Proofs do not take this worksheet path, so its row shows only what one call did. See [the default path](#the-default-path) for what they get now.
 
 A worksheet now gets one call only when all of this is recognized:
 
@@ -174,8 +174,30 @@ A worksheet now gets one call only when all of this is recognized:
 - at most eight parts and 1,200 tokens, with no length, citation style or headings for the whole;
 - a short answer in every part: compute, fill in, choose, match, list, one to three sentences, or a stated length of at most 120 words.
 
-Everything else keeps every stage: an unknown or missing level, another language, a proof, and any part that asks for connected writing or an open explanation. Of the 30 examples, 01, 02, 03, 04, 11, 13, 21 and 22 qualify. The recognition uses word lists, so some real worksheets still take the long path.
+Everything else does not count as a short worksheet: an unknown or missing level, another language, a proof, and any part that asks for connected writing or an open explanation. Of the 30 examples, 01, 02, 03, 04, 11, 13, 21 and 22 qualify. The recognition uses word lists, so some real worksheets are not recognized.
 
 The draft is then checked by program. A part with no answer, a wrong equation or a cut-off reply brings the QA call back. So does a judge model other than the writer. `--review` adds the independent review. Without either, the handoff says that no second model read the answers.
 
 We read both answers in full and found no errors. That is one run of each. An error in reasoning that leaves the arithmetic consistent would pass these checks, so the student still has to read the work.
+
+## The default path
+
+`--mode auto` used to send most essays and reports through every stage. We ran it on examples 18 (policy brief), 25 (history essay in Spanish) and 27 (chemistry report in French), twice each, with the same local model and settings as above. An AI reader then scored 18 anonymous drafts from 0 to 10 without knowing how they were made.
+
+| Way of writing | Blind scores (18, 25, 27) | Mean | Essays within the word limit | Seconds per draft |
+| --- | --- | ---: | ---: | ---: |
+| auto, every stage | 4.5, 4.0; 4.5, 5.25; 3.75, 6.75 | 4.8 | 1 of 4 | 549 to 754 |
+| one plain call | 6.5, 4.25; 6.5, 7.0; 9.0, 8.5 | 7.0 | 1 of 4 | 74 to 195 |
+| fast, one draft and its checks | 7.0, 8.0; 7.0, 8.25; 7.75, 7.75 | 7.6 | 4 of 4 | 145 to 231 |
+
+So auto now writes one direct draft when the work has no supplied readings, has at most 15 tasks, and asks for at most 1,000 words, 3 pages or 2,000 Chinese, Japanese or Korean characters in total. With no stated length, a long form such as a thesis or a literature review still gets every stage. So does work with a length for each part, such as "three responses of 300 words", and a pair of models with a saved stage policy. Everything else keeps every stage too, and `--mode classic` always runs them.
+
+A program reads the length. When it is unsure it treats the work as long, which costs time and not content. For example, a long article mentioned as reading can trigger the long path.
+
+Limits of this evidence:
+
+- Three assignments, two drafts each, one local model and one AI reader. No teacher or student scored them.
+- The gap between auto and the other two is large. The gap between fast and one plain call is small and may be chance.
+- The plain and fast drafts of 27 come from a later run than the others, after the fix for cut-off answers.
+- Work of 650 to 1,000 words, proofs, and hosted models were not compared. The limit of 1,000 words is a judgment, not a measurement.
+- Both fast drafts of 27 ended with a textbook reference that was not in the assignment. The reader doubted it. Check every reference.

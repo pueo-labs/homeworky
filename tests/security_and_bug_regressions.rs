@@ -195,6 +195,11 @@ fn intake_normalizes_conflicting_length_bounds_diacritics_and_rejects_missing_at
         "bounds violated invariant: {bounds:?}"
     );
     let rev = extract_length_bounds("Write 800-500 words.");
+    let place = extract_length_bounds("Read Chapter 12, pages 40 to 55, and explain tides.");
+    assert_eq!((place.page_min, place.page_max), (None, None));
+    let both = extract_length_bounds("Write 3 pages, 600 words.");
+    assert!(both.page_min.or(both.page_max).is_some());
+    assert!(both.word_min.or(both.word_max).is_some());
     assert_eq!(rev.word_min, Some(500));
     assert_eq!(rev.word_max, Some(800));
 

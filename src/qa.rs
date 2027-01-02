@@ -787,7 +787,7 @@ fn format_qa_length_budget(reqs: &Requirements, current_words: u64) -> String {
     }
 }
 
-fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
+pub(crate) fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
     let raw = fs::read_to_string(layout.notes_dir().join("retune-feedback.md")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
