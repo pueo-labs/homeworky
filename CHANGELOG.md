@@ -5,6 +5,8 @@ All notable changes to `homeworky` are documented in this file.
 ## [Unreleased]
 
 - Fix the name, course and date appearing twice at the top of some drafts.
+- Limit the size of text read from a PDF.
+- A file named like homework, such as "Reading Comprehension Worksheet" or "Chapter 5 Questions", is now treated as the assignment and not as background reading.
 
 ## [0.21.0] - 2027-01-02
 
