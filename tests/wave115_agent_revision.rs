@@ -116,6 +116,8 @@ impl RouteAdapter for Scripted {
                 finish_reason: Some("stop".into()),
             });
         }
+        // An extra `cut` argument stands for a reply that stopped at the output limit.
+        let cut = args.iter().any(|(k, _)| *k == "cut");
         Ok(ChatReply {
             content: String::new(),
             tool_calls: vec![ToolCall {
@@ -131,7 +133,7 @@ impl RouteAdapter for Scripted {
             model: req.model.clone(),
             prompt_tokens: Some(1),
             completion_tokens: Some(1),
-            finish_reason: Some("tool_calls".into()),
+            finish_reason: Some(if cut { "length" } else { "tool_calls" }.into()),
         })
     }
 }
@@ -620,4 +622,62 @@ fn an_invented_source_keeps_the_checks_open() {
         handoff.contains("cite a source that does not exist"),
         "{handoff}"
     );
+}
+
+/// A section whose reply stopped at the output limit.
+fn write_cut(heading: &str, body: &str) -> Call {
+    let (name, mut args) = write(heading, body);
+    args.push(("cut", String::new()));
+    (name, args)
+}
+
+#[test]
+fn a_rewrite_that_was_cut_off_does_not_replace_the_complete_section() {
+    let j = job("cut-rewrite", POLICY_BRIEF);
+    let whole = format!("{EQUITY_CRITICS}\n\n{EQUITY_REPLY}");
+    let mut calls = policy_sections();
+    calls.push(write_cut(
+        "Equity and Administrative Counterarguments",
+        whole
+            .strip_suffix("encourages efficient use of public resources.")
+            .unwrap(),
+    ));
+    calls.extend([finish(), finish()]);
+    let res = run(&j, &Scripted::new(calls), 7, None);
+    let text = draft(&res);
+    assert!(text.contains("efficient use of public resources"), "{text}");
+    assert!(
+        !res.open_problems.iter().any(|p| p.contains("cut short")),
+        "{:?}",
+        res.open_problems
+    );
+}
+
+#[test]
+fn a_section_that_was_cut_off_can_be_completed_and_is_reported_until_then() {
+    let whole = format!(
+        "{EQUITY_CRITICS}\n\n{EQUITY_REPLY}\n\n{}",
+        "The council should publish the boardings for each quarter, so that residents can see whether the discount works and whether the riders who need it most are the ones who use it. If boardings at midday do not rise within a year, the discount should end and the money should go to more frequent service on the busiest routes, where crowding already turns riders away every morning. Either way the decision then rests on evidence from this city and not on pilots run elsewhere."
+    );
+    for completed in [true, false] {
+        let j = job(
+            if completed { "cut-done" } else { "cut-left" },
+            POLICY_BRIEF,
+        );
+        let heading = "Equity and Administrative Counterarguments";
+        let mut calls = policy_sections();
+        calls[2] = write_cut(heading, EQUITY_CRITICS);
+        if completed {
+            calls.push(write(heading, &whole));
+        }
+        calls.extend([finish(), finish()]);
+        let route = Scripted::new(calls);
+        let res = run(&j, &route, 7, None);
+        assert_eq!(draft(&res).contains("can be mitigated"), completed);
+        let reported = res.open_problems.iter().any(|p| p.contains("cut short"));
+        assert_eq!(reported, !completed, "{:?}", res.open_problems);
+        // The complete version is over the limit, which is a problem of its own.
+        assert!(!res.checks_passed);
+        assert!(!route.seen().iter().any(|s| s.contains("NOT APPLIED")));
+    }
 }

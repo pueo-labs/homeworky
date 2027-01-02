@@ -813,13 +813,15 @@ impl Guard {
     /// Says why `after` must not replace `before`, or `None` when it may.
     ///
     /// `signature` identifies the call. When the student asked for the change, the same call sent
-    /// again confirms that a loss or a growth is wanted.
+    /// again confirms that a loss or a growth is wanted. With `completes`, the call rewrites a
+    /// section that was cut short, so its length may change.
     pub(crate) fn refusal(
         &mut self,
         before: &str,
         after: &str,
         reqs: &Requirements,
         signature: &str,
+        completes: bool,
     ) -> Option<String> {
         let old = IndexedDocument::parse(before);
         let new = IndexedDocument::parse(after);
@@ -842,6 +844,8 @@ impl Guard {
                 "it would lose {} and nothing else in the draft covers that. Keep it and cut wording instead",
                 lost.join("; ")
             )
+        } else if completes {
+            return None;
         } else if now.over > was.over + LENGTH_SLACK {
             format!(
                 "the draft would grow from {} to {} words, limit {}. Send a shorter version",
