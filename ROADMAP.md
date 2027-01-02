@@ -31,7 +31,7 @@ Homework is not only essays, and not everyone can type. A kindergartner talks, p
 | Kind of work | Today | What is missing |
 | --- | --- | --- |
 | Talk instead of type | **Shipped.** Talk button and `homeworky listen`, with local speech to text | Real microphones on each system, and young children's voices |
-| Too young to read | Built, in review: one question at a time, read aloud, answered by tapping or talking, with a page for the grown-up | It must never show a child a wrong question. Then a real child has to try it |
+| Too young to read | Built, in review: one question at a time, read aloud, answered by tapping or talking, with a page for the grown-up | It still misread directions and stories on some new worksheets, so it has not shipped. A grown-up will see the questions first. Then a real child has to try it |
 | Fill out a form | Word and OpenDocument forms, keeping the layout | PDF forms are built, in review. They wait until no answer can land in a wrong box |
 | Math | **Shipped.** Readable formulas, Word equations, calculations worked out again | Solutions put back into their equations, and logarithms, sums and integrals |
 | Draw a picture, graph or diagram | **Shipped.** 17 kinds from checked data | Simple free drawings, and a test with more models |
