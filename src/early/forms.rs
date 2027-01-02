@@ -631,11 +631,13 @@ fn stands_alone(toks: &[Tok], text: &str, around: &Around) -> Result<(), &'stati
     if around.proposal {
         return Ok(());
     }
-    // "Was the frog in the box?" can mean the box of the story.
+    // "Was the frog in the box?" means the box of the story. "Use a word from the box." does not.
     let told = around.story.as_deref().map_or_default(words);
+    let looks_back = ["was", "were", "did"].iter().any(|w| has_word(toks, &[*w]))
+        && !has_word(toks, &["word", "words", "letter", "number"]);
     let on_paper = |w: &str| {
-        let thing = matches!(w, "box" | "boxes" | "line" | "row" | "next");
-        SEEN.contains(&w) && !(thing && told.iter().any(|t| t == w))
+        let of_story = looks_back && w == "box" && told.iter().any(|t| t == w);
+        SEEN.contains(&w) && !of_story
     };
     if toks
         .iter()

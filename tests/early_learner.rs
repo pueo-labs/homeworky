@@ -1342,6 +1342,7 @@ fn the_grown_up_agrees_keeps_or_rewrites_a_question() {
         only[0].source, sheet.cards[0].source,
         "answers stay with it"
     );
+    assert_eq!(set("1", Choice::Mine).for_child().count(), 0);
     // Nothing is proposed for drawing, so there is nothing to agree to.
     assert_eq!(set("3", Choice::AsShown).for_child().count(), 0);
 

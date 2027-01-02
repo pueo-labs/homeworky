@@ -100,6 +100,23 @@ fn a_direction_that_is_not_understood_stops_its_section() {
             "{above}\n\n1. Which animal can swim?\n   A. fish\n   B. cow\n"
         ));
     }
+    // The top and the end of a page speak for all its parts.
+    let parts = "Add.\n1. 2 + 2 = ___\n\nSubtract.\n2. 5 - 1 = ___\n";
+    assert_eq!(shown(parts).len(), 2);
+    nothing_shown(&format!("{parts}\nWrite each answer backwards.\n"));
+    nothing_shown(&format!("Write each answer backwards.\n\n{parts}"));
+    // One answer is asked for, and the question wants several.
+    nothing_shown(
+        "Circle the correct answer.\n1. Which animals can fly?\n   A. bird\n   B. bat\n   C. cow\n",
+    );
+    nothing_shown(
+        "Read the questions. Circle the correct answer.\n1. Which animals can fly?\n   A. bird\n   B. bat\n   C. cow\n",
+    );
+    nothing_shown(
+        "Circle the correct answer. Circle all that apply.\n1. Which animal can fly?\n   A. bird\n   B. cow\n",
+    );
+    // A harmless sentence beside a direction does not switch the direction off.
+    nothing_shown("Do your best. Subtract.\n1. 2 + 3 = ___\n");
     nothing_shown("1. 2 + 2 = ___\n2. For questions 3 to 6, write one less.\n3. 5 + 3 = ___\n");
 }
 
@@ -146,6 +163,18 @@ fn choices_keep_their_words_together() {
 
 #[test]
 fn a_question_about_a_story_needs_that_story() {
+    // The box of the story, and the box on the paper.
+    let box_story = "Read the story.\n\nBen found a frog by the pond. He put it in a box. The frog was sad.\n\n";
+    assert_eq!(
+        shown(&format!(
+            "{box_story}1. Was the frog in the box?   yes   no\n"
+        ))
+        .len(),
+        1
+    );
+    nothing_shown(&format!(
+        "{box_story}1. Which word is in the box?\n   A. frog\n   B. pond\n"
+    ));
     let passage = "Sam and his dog Max were at the park. The sky got dark.\nThey ran to the barn.";
     let ask = "1. Where did Sam run?\n   A. the barn\n   B. the school\n2. Was the sky dark?   yes   no\n";
     nothing_shown(&format!("{passage}\n\n{ask}"));

@@ -164,8 +164,13 @@ pub(super) fn under(directions: &[Direction], card: &Card) -> Option<Card> {
     let sum = card.answer.is_some() && card.show.contains('=');
     let plus = card.show.contains('+');
     let number = matches!(card.task, Task::Number { .. });
-    let fine = directions.is_empty()
-        || directions.iter().any(|d| match d {
+    // "Do your best." asks for nothing that another direction could not forbid.
+    let mut asking = directions
+        .iter()
+        .filter(|d| !matches!(d, Direction::Any | Direction::Read))
+        .peekable();
+    let fine = asking.peek().is_none()
+        || asking.any(|d| match d {
             Direction::Any | Direction::Read => true,
             Direction::Solve => number,
             Direction::Add => sum && plus,
