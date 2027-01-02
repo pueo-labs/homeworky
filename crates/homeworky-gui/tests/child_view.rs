@@ -607,7 +607,14 @@ fn a_tap_or_a_key_does_not_leave_the_child_view() {
     let d = Desk::new(EXAMPLE_01, EducationLevel::Grade(0), Tools::All);
     d.begin();
     d.tap("Grown-up: hold to leave");
-    Desk::pass(Duration::from_millis(400));
+    // Letting go too soon starts over, however often it is tried.
+    let way_out = d.middle("Grown-up: hold to leave");
+    for _ in 0..4 {
+        d.pointer(way_out, true);
+        Desk::pass(Duration::from_millis(600));
+        d.pointer(way_out, false);
+        assert_eq!(d.page().get_mode(), mode::CHILD);
+    }
     for text in [
         slint::SharedString::from(Key::Escape),
         Key::Return.into(),
