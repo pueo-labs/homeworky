@@ -4,7 +4,7 @@ When an assignment is a PDF worksheet or form, homeworky can hand back a filled 
 
 ## How to use it
 
-Desktop app: attach the PDF, run the assignment, then choose **Export .docx** on the finished job. If the assignment is a worksheet and its original is a PDF, the export is a PDF in `output/<job-id>/`:
+Desktop app: attach the PDF, run the assignment, then choose **Export File** on the finished job. If the assignment is a worksheet and its original is a PDF, the export is a PDF in `output/<job-id>/`:
 
 | File | Meaning |
 | --- | --- |
