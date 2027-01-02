@@ -5,7 +5,7 @@ use std::fs;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use homeworky::adaptive::{one_draft_is_enough, read_adaptive_decisions};
+use homeworky::adaptive::read_adaptive_decisions;
 use homeworky::deliver::{
     ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
     run_pipeline_with_policy_and_progress,
@@ -239,38 +239,74 @@ fn a_direct_draft_sees_the_attached_reading() {
     }
 }
 
+/// Runs each text by default and checks which path it really took.
 #[test]
 fn length_and_kind_of_work_decide() {
+    const TASKS: &str = "\n1. Explain one cause.\n2. Explain one effect.\n3. Give an example.\n";
     let cases = [
-        ("a-600", "Write a 400 to 600 word essay on tides.", true),
-        ("b-900", "Write at least 900 words on tides.", true),
-        ("c-2000", "Write at least 2000 words on tides.", false),
-        ("d-2p", "Write a 2 page essay on tides.", true),
-        ("e-10p", "Write a 10 page essay on tides.", false),
+        ("a", "Write a 400 to 600 word essay on tides.", true),
+        ("b", "Write at least 900 words on tides.", true),
+        ("c", "Write at least 2000 words on tides.", false),
+        ("d", "Write a 2 page essay on tides.", true),
+        ("e", "Write a 10 page essay on tides.", false),
+        ("f", "Explain how tides work.", true),
+        ("g", "Write a term paper on tides.", false),
         (
-            "f-none",
-            "Explain how tides work and solve the three problems.",
-            true,
-        ),
-        ("g-term", "Write a term paper on tides.", false),
-        (
-            "h-memoire",
-            "Rédigez votre mémoire de master sur les marées.",
+            "h",
+            "R\u{e9}digez votre m\u{e9}moire de master sur les mar\u{e9}es.",
             false,
         ),
+        ("i", "Write a 500 word literature review on tides.", true),
+        ("j", "Write a 2,500-word essay on tides.", false),
+        ("k", "Write a 10-page essay on tides.", false),
+        ("l", "Write three essays of 600 words each on tides.", false),
+        ("m", "Write my dissertation on tides.", false),
         (
-            "i-short-review",
-            "Write a 500 word literature review on tides.",
+            "n",
+            "Explain photosynthesis and state your hypothesis.",
             true,
         ),
+        ("o", "Escribe 2.500 palabras sobre las mareas.", false),
+        (
+            "p",
+            "\u{6f6e}\u{6c50}\u{306b}\u{3064}\u{3044}\u{3066}3000\u{5b57}\u{3067}\u{8ff0}\u{3079}\u{3088}\u{3002}",
+            false,
+        ),
     ];
-    for (tag, text, expected) in cases {
-        let (data, intake) = job(tag, pasted(text));
-        assert_eq!(
-            one_draft_is_enough(&intake.requirements, text),
-            expected,
-            "{text}"
-        );
+    for (tag, text, direct) in cases {
+        for (suffix, tasks) in [("bare", ""), ("tasks", TASKS)] {
+            let (data, intake) = job(
+                &format!("len-{tag}-{suffix}"),
+                pasted(&format!("{text}{tasks}")),
+            );
+            let route = Route::new(0);
+            let stages = run(&data, &intake, &route, ExecutionMode::Auto, false).expect("run");
+            assert_eq!(!stages.contains(&"outline"), direct, "{suffix}: {text}");
+            let _ = fs::remove_dir_all(data.root());
+        }
+    }
+}
+
+#[test]
+fn most_bundled_examples_get_one_direct_draft() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut staged = Vec::new();
+    for entry in fs::read_dir(dir).expect("examples") {
+        let path = entry.expect("entry").path();
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        if !name.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("read");
+        let (data, intake) = job(&format!("ex-{}", &name[..2]), pasted(&text));
+        if !homeworky::scope::one_draft_is_enough(&intake.requirements, &text) {
+            staged.push(name);
+        }
         let _ = fs::remove_dir_all(data.root());
     }
+    assert!(staged.is_empty(), "{staged:?}");
 }

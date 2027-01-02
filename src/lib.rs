@@ -43,6 +43,7 @@ pub mod retonr;
 pub mod review;
 pub mod routes;
 pub mod schema;
+pub mod scope;
 pub mod sources;
 pub mod stats;
 pub mod student_workflow;

@@ -665,54 +665,6 @@ pub fn is_short_direct_task(reqs: &Requirements) -> bool {
     (few_tasks && no_req_headings && reqs.rubric.is_empty()) || short_budget || fill_short
 }
 
-/// Longest requested length, in words, that one direct draft handles by default.
-const ONE_DRAFT_MAX_WORDS: u64 = 1_000;
-
-/// Longest requested length, in pages, that one direct draft handles by default.
-const ONE_DRAFT_MAX_PAGES: u64 = 3;
-
-/// Names of work that is long even when the assignment states no length.
-const LONG_FORMS: &[&str] = &[
-    "research paper",
-    "term paper",
-    "seminar paper",
-    "capstone",
-    "thesis",
-    "dissertation",
-    "literature review",
-    "systematic review",
-    "grant proposal",
-    "memoire de master",
-    "tesis",
-    "trabajo de fin de",
-    "revision bibliografica",
-    "masterarbeit",
-    "bachelorarbeit",
-    "hausarbeit",
-    "facharbeit",
-];
-
-/// Returns `true` when one direct draft and its checks suit the assignment better than writing
-/// it section by section: the requested length is moderate, or no length is given and the work
-/// is not a known long form. Supplied readings are the caller's decision.
-#[must_use]
-pub fn one_draft_is_enough(reqs: &Requirements, assignment: &str) -> bool {
-    let rules = &reqs.format_rules;
-    let words = rules.word_count_max.or(rules.word_count_min);
-    let pages = rules.page_count_max.or(rules.page_count_min);
-    if words.is_some_and(|w| w > ONE_DRAFT_MAX_WORDS)
-        || pages.is_some_and(|p| p > ONE_DRAFT_MAX_PAGES)
-    {
-        return false;
-    }
-    if words.is_some() || pages.is_some() {
-        return true;
-    }
-    let text = crate::helpers::fold_latin_diacritics(&format!("{} {assignment}", reqs.title))
-        .to_lowercase();
-    !LONG_FORMS.iter().any(|name| text.contains(name))
-}
-
 fn infer_primary_check_kind(reqs: &Requirements) -> &'static str {
     let lower = format!(
         "{} {}",

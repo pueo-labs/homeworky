@@ -190,7 +190,9 @@ We read both answers in full and found no errors. That is one run of each. An er
 | one plain call | 6.5, 4.25; 6.5, 7.0; 9.0, 8.5 | 7.0 | 1 of 4 | 74 to 195 |
 | fast, one draft and its checks | 7.0, 8.0; 7.0, 8.25; 7.75, 7.75 | 7.6 | 4 of 4 | 145 to 231 |
 
-So auto now writes one direct draft when the work has no supplied readings and asks for at most 1,000 words or 3 pages, or gives no length and is not a long form such as a thesis or a literature review. Everything else keeps every stage, and `--mode classic` always runs them.
+So auto now writes one direct draft when the work has no supplied readings, has at most 15 tasks, and asks for at most 1,000 words, 3 pages or 2,000 Chinese, Japanese or Korean characters in total. With no stated length, a long form such as a thesis or a literature review still gets every stage. So does a pair of models with a saved stage policy. Everything else keeps every stage too, and `--mode classic` always runs them.
+
+A program reads the length. When it is unsure it treats the work as long, which costs time and not content. For example, a long article mentioned as reading can trigger the long path.
 
 Limits of this evidence:
 
