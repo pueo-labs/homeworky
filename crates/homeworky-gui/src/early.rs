@@ -11,16 +11,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use homeworky::early::{
-    Answer, Card, Checked, ChildWork, Choice, Entry, LineIs, Picture, Task, Way, Worksheet, aloud,
-    assignment_text, by_hand, is_early, number_word, read_checked, read_worksheet, understand,
+    Answer, Card, Checked, ChildWork, Choice, Entry, Help, Picture, Stand, Task, Way, Worksheet,
+    aloud, assignment_text, by_hand, decided, help_request, is_early, is_useful, number_word,
+    proposed, read_worksheet, understand,
 };
 use homeworky::paths::JobLayout;
 use homeworky::read_aloud::{LocalTtsBackend, SpeechSegment, detect_local_tts, speak_local_until};
 use homeworky::retention::Config;
+use homeworky::routes::{LocalOpenAiAdapter, ModelRequest, RouteAdapter as _};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::voice::{phase, target};
-use crate::{ChildChoice, ChildLine, ChildPage, ChildRow, GuiState, MainWindow, lock_state};
+use crate::{ChildChoice, ChildGroup, ChildPage, ChildRow, GuiState, MainWindow, lock_state};
 
 /// Values of `ChildPage.mode`.
 pub mod mode {
@@ -44,8 +46,8 @@ pub mod kind {
     pub const END: i32 = 4;
 }
 
-/// A line with fewer words is no story.
-const MIN_STORY_WORDS: usize = 6;
+/// How long the local model may take for one worksheet.
+const HELP_LIMIT: Duration = Duration::from_secs(600);
 
 /// How long Talk waits for the voice to fall silent, so the microphone does not hear it.
 const QUIET_WAIT: Duration = Duration::from_millis(400);
@@ -80,11 +82,44 @@ impl Speaker for SystemSpeaker {
     }
 }
 
+/// A model on this computer. Tests use a stand-in.
+pub trait Helper: Debug + Send + Sync {
+    /// Gives back the reply, or why there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for the grown-up when the model does not answer.
+    fn ask(&self, endpoint: &str, request: &ModelRequest) -> Result<String, String>;
+}
+
+/// The model server that is set up on this computer.
+#[derive(Debug)]
+pub struct LocalHelper;
+
+impl Helper for LocalHelper {
+    fn ask(&self, endpoint: &str, request: &ModelRequest) -> Result<String, String> {
+        // Takes addresses of this computer only.
+        let server =
+            LocalOpenAiAdapter::from_url(endpoint, HELP_LIMIT).map_err(|e| e.to_string())?;
+        server
+            .call(request)
+            .map(|reply| reply.text)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// What a local model wrote, or why it did not.
+type Reply = Result<String, String>;
+
 /// State of the child view kept in [`GuiState`].
 #[derive(Clone, Debug)]
 pub struct ChildDesk {
     /// Reads the questions out.
     pub speaker: Arc<dyn Speaker>,
+    /// Writes better questions when the grown-up asks for it.
+    pub helper: Arc<dyn Helper>,
+    /// Where the reply of the local model arrives, while it is awaited.
+    reply: Option<Arc<Mutex<Option<Reply>>>>,
     /// Set to silence what is being read now.
     stop: Arc<AtomicBool>,
     /// Held while something is read, so two voices never talk at once.
@@ -95,6 +130,8 @@ pub struct ChildDesk {
     title: String,
     /// The worksheet's text.
     text: String,
+    /// The questions before the grown-up decided.
+    first: Worksheet,
     /// The worksheet with what the grown-up decided.
     sheet: Worksheet,
     /// The questions for the child, from `sheet`.
@@ -115,12 +152,15 @@ impl Default for ChildDesk {
     fn default() -> Self {
         Self {
             speaker: Arc::new(SystemSpeaker),
+            helper: Arc::new(LocalHelper),
+            reply: None,
             stop: Arc::default(),
             mouth: Arc::default(),
             declined: HashSet::new(),
             job_id: String::new(),
             title: String::new(),
             text: String::new(),
+            first: Worksheet::default(),
             sheet: Worksheet::default(),
             cards: Vec::new(),
             work: None,
@@ -167,16 +207,10 @@ impl ChildDesk {
     /// Reads the worksheet again with what the grown-up decided.
     fn read(&mut self) {
         let checked = self.work.as_ref().map(|w| w.checked().clone());
-        self.sheet = read_checked(&self.text, &checked.unwrap_or_default());
+        let checked = checked.unwrap_or_default();
+        self.first = proposed(&self.text, &checked);
+        self.sheet = decided(&self.first, &checked);
         self.cards = self.sheet.for_child().cloned().collect();
-    }
-
-    /// Whether the grown-up wants to do `card`.
-    fn is_kept(&self, card: &Card) -> bool {
-        self.work.as_ref().is_some_and(|w| {
-            let mut all = w.checked().cards.iter();
-            all.any(|c| c.0 == card.id && c.1 == card.source && c.2 == Choice::Mine)
-        })
     }
 
     fn card(&self) -> Option<&Card> {
@@ -227,7 +261,7 @@ fn layout_of(guard: &GuiState, job_id: &str) -> Result<JobLayout, String> {
 }
 
 /// Whether the open assignment gets the offer: a young learner, not turned down, and something
-/// on the page for a child, or that the grown-up can make ready with one tap.
+/// on the page that a child can tap or say.
 pub(crate) fn sync_offer(guard: &GuiState, win: &MainWindow) {
     let offer = guard.jobs.get(guard.selected_job).is_some_and(|job| {
         is_early(&job.level)
@@ -236,7 +270,7 @@ pub(crate) fn sync_offer(guard: &GuiState, win: &MainWindow) {
                 read_worksheet(&assignment_text(&layout))
                     .cards
                     .iter()
-                    .any(|c| c.proposal.is_some() || !matches!(c.task, Task::GrownUp { .. }))
+                    .any(|c| c.task != Task::Paper)
             })
     });
     win.global::<ChildPage>().set_offer(offer);
@@ -270,11 +304,14 @@ fn open(guard: &mut GuiState, win: &MainWindow) {
     let desk = &mut guard.child;
     (desk.job_id, desk.title, desk.text, desk.work) = (job_id, title, text, Some(work));
     desk.read();
+    desk.reply = None;
     (desk.page, desk.pending, desk.heard) = (0, None, None);
     desk.offered.clear();
     let ui = win.global::<ChildPage>();
     ui.set_finished(finished);
     ui.set_status(SharedString::default());
+    ui.set_changing(SharedString::default());
+    ui.set_noting(SharedString::default());
     tell_what_is_missing(guard, win);
     show_grown_up(guard, win);
 }
@@ -343,11 +380,7 @@ fn before_that(entry: Option<&Entry>) -> String {
 /// An answer to a question that is no longer on the worksheet.
 fn old_row(entry: &Entry) -> ChildRow {
     ChildRow {
-        source: format!(
-            "From before the question changed: {}. {}",
-            entry.id, entry.question
-        )
-        .into(),
+        source: format!("{}. {}", entry.id, entry.question).into(),
         child: format!("{}{}", in_words(Some(entry)), before_that(Some(entry))).into(),
         note: entry.grown_up.as_deref().unwrap_or_default().into(),
         old: true,
@@ -358,34 +391,18 @@ fn old_row(entry: &Entry) -> ChildRow {
 /// How a question is answered, for the grown-up.
 fn answered_with(card: &Card) -> String {
     match &card.task {
-        Task::Number { highest } => format!("Your child taps a number up to {highest}."),
+        Task::Number { highest } => format!("Taps a number up to {highest}"),
         Task::Choose { options, many } => format!(
             "{}: {}",
             if *many {
-                "Choices, one or more"
+                "Taps one or more"
             } else {
-                "Choices"
+                "Taps one"
             },
             options.join(", ")
         ),
-        Task::Say => "Your child says the answer.".into(),
-        Task::GrownUp { .. } => String::new(),
-    }
-}
-
-/// What a change of `card` starts with: the question, its choices and how it is answered.
-fn to_change(card: &Card) -> (String, String, i32) {
-    let asked = card.proposal.as_deref().unwrap_or(card);
-    match &asked.task {
-        Task::Number { .. } => (asked.show.clone(), String::new(), 2),
-        Task::Choose { options, many } => {
-            (asked.show.clone(), options.join("\n"), i32::from(*many))
-        }
-        Task::Say => (asked.show.clone(), String::new(), 3),
-        Task::GrownUp { .. } => {
-            let text = format!("{} {}", card.above, card.source).replace("___", " ");
-            (text.trim().to_owned(), String::new(), 0)
-        }
+        Task::Say => "Says the answer".into(),
+        Task::Paper => String::new(),
     }
 }
 
@@ -405,159 +422,194 @@ fn same_words(a: &str, b: &str) -> bool {
 fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
     let entry = desk.work.as_ref().and_then(|w| w.entry(card));
     let answer = entry.and_then(|e| e.answer.as_ref());
-    let ready = !matches!(card.task, Task::GrownUp { .. });
-    let started = desk
-        .work
-        .as_ref()
-        .is_some_and(|w| w.entries().iter().any(|e| e.answer.is_some()));
-    let mut child = if answer.is_some() || ready && started {
-        in_words(entry)
-    } else {
-        String::new()
-    };
+    let mut child = String::new();
+    if answer.is_some() {
+        child = in_words(entry);
+    }
     if let (Some(Answer::Number(n)), Some(known)) = (answer, card.answer)
         && *n != known
     {
         child = format!("{child}. The app counted {known}");
     }
     child.push_str(&before_that(entry));
-    let asked = card.proposal.as_deref().unwrap_or(card);
-    let waits = card.proposal.is_some();
-    let (text, options, way) = to_change(card);
-    let asks = if ready || waits {
-        asked.show.as_str()
-    } else {
-        ""
+    let asked = card.task != Task::Paper;
+    let listed = match &card.task {
+        Task::Choose { options, .. } => format!("{} {}", card.show, options.join(" ")),
+        _ => card.show.clone(),
     };
-    let listed = match &asked.task {
-        Task::Choose { options, .. } => format!("{asks} {}", options.join(" ")),
-        _ => asks.to_owned(),
-    };
+    let same = asked && (same_words(&card.show, &card.source) || same_words(&listed, &card.source));
+    let first = desk.first.cards.iter().find(|c| c.id == card.id);
+    let checked = desk.work.as_ref().map(ChildWork::checked);
+    let changed = first.zip(checked).and_then(|(c, all)| all.choice(c));
     ChildRow {
-        state: if ready {
-            0
-        } else if waits {
-            1
-        } else {
-            2
-        },
-        number: card.id.as_str().into(),
-        asks: asks.into(),
-        answers: answered_with(asked).into(),
-        source: if same_words(asks, &card.source) || same_words(&listed, &card.source) {
-            SharedString::default()
-        } else {
-            card.source.as_str().into()
-        },
+        id: card.id.as_str().into(),
+        asks: if asked { card.show.as_str() } else { "" }.into(),
+        answers: answered_with(card).into(),
+        source: if same { "" } else { &card.source }.into(),
         child: child.into(),
-        why: match &card.task {
-            Task::GrownUp { why } => why.into(),
-            _ => SharedString::default(),
-        },
         note: entry
             .and_then(|e| e.grown_up.as_deref())
             .unwrap_or_default()
             .into(),
-        text: text.into(),
-        options: options.into(),
-        way,
-        kept: desk.is_kept(card),
+        kept: matches!(card.stand, Stand::Kept(_)),
+        changed: matches!(changed, Some(Choice::Changed { .. })),
         ..ChildRow::default()
     }
 }
 
-/// All rows. A direction or a story stands at the first question it belongs to.
-fn rows(desk: &ChildDesk) -> Vec<ChildRow> {
+/// The rows of `cards`. A direction or a story stands at the first question it belongs to.
+fn rows<'a>(desk: &ChildDesk, cards: impl Iterator<Item = &'a Card>) -> Vec<ChildRow> {
     let (mut above, mut story) = ("", "");
-    desk.sheet
-        .cards
-        .iter()
+    cards
         .map(|card| {
             let mut row = row_for(desk, card);
-            let asked = card.proposal.as_deref().unwrap_or(card);
-            let told = asked.story.as_deref().unwrap_or_default();
-            if card.above != above {
+            let told = card.story.as_deref().unwrap_or_default();
+            if card.above != above || told != story {
                 row.above = card.above.as_str().into();
             }
-            // A question that waits always shows its story, since it may be the wrong one.
-            if (told != story || row.state == 1) && !told.is_empty() {
+            if told != story {
                 row.story = told.into();
-                story = told;
             }
-            above = &card.above;
+            (above, story) = (&card.above, told);
             row
         })
         .collect()
 }
 
+/// The questions for the child, then those for the grown-up with each reason said once.
+fn groups(desk: &ChildDesk) -> Vec<ChildGroup> {
+    let all = &desk.sheet.cards;
+    let list = |rows: Vec<ChildRow>| ModelRc::new(VecModel::from(rows));
+    let mut out = Vec::new();
+    let given = rows(desk, all.iter().filter(|c| !is_kept(c)));
+    if !given.is_empty() {
+        out.push(ChildGroup {
+            title: format!("Your child gets these: {}", given.len()).into(),
+            rows: list(given),
+            ..ChildGroup::default()
+        });
+    }
+    let mut reasons: Vec<&str> = Vec::new();
+    for card in all {
+        if let Stand::Kept(why) = &card.stand
+            && !reasons.contains(&why.as_str())
+        {
+            reasons.push(why);
+        }
+    }
+    let count = all.iter().filter(|c| is_kept(c)).count();
+    for (i, why) in reasons.into_iter().enumerate() {
+        let cards = || {
+            all.iter()
+                .filter(move |c| matches!(&c.stand, Stand::Kept(w) if w == why))
+        };
+        let can_ask = cards().filter(|c| c.task != Task::Paper).count();
+        out.push(ChildGroup {
+            title: if i == 0 {
+                format!("You keep these: {count}").into()
+            } else {
+                SharedString::default()
+            },
+            why: why.into(),
+            ask_all: if can_ask > 1 {
+                format!("Ask These {can_ask} Too").into()
+            } else {
+                SharedString::default()
+            },
+            rows: list(rows(desk, cards())),
+        });
+    }
+    let old = desk.work.as_ref().map_or_default(|w| {
+        w.left_over(&desk.sheet)
+            .into_iter()
+            .map(old_row)
+            .collect::<Vec<_>>()
+    });
+    if !old.is_empty() {
+        out.push(ChildGroup {
+            title: "Answers from before the questions changed".into(),
+            rows: list(old),
+            ..ChildGroup::default()
+        });
+    }
+    out
+}
+
+const fn is_kept(card: &Card) -> bool {
+    matches!(card.stand, Stand::Kept(_))
+}
+
 fn show_grown_up(guard: &GuiState, win: &MainWindow) {
     let desk = &guard.child;
     let ui = win.global::<ChildPage>();
-    let answer = |c: &&Card| desk.work.as_ref().and_then(|w| w.answer(c)).cloned();
-    let given: Vec<Answer> = desk.cards.iter().filter_map(|c| answer(&c)).collect();
-    let skipped = given.iter().filter(|a| **a == Answer::Skipped).count();
-    let unsure = given
+    let all = &desk.sheet.cards;
+    let given: Vec<&Card> = all.iter().filter(|c| !is_kept(c)).collect();
+    let to_check = given.iter().filter(|c| c.stand == Stand::Check).count();
+    let answers: Vec<&Answer> = given
+        .iter()
+        .filter_map(|c| desk.work.as_ref().and_then(|w| w.answer(c)))
+        .collect();
+    let skipped = answers.iter().filter(|a| ***a == Answer::Skipped).count();
+    let unsure = answers
         .iter()
         .filter(|a| matches!(a, Answer::Heard(_)))
         .count();
-    let answered = given.len() - skipped - unsure;
-    let for_you = desk.sheet.cards.len() - desk.cards.len();
-    let waiting = desk
-        .sheet
-        .cards
-        .iter()
-        .filter(|c| c.proposal.is_some() && !desk.is_kept(c))
-        .count();
-    let mut summary = if given.is_empty() {
-        let mut text = format!(
-            "Ready for your child: {}. Please look: {waiting}. For you: {}.",
-            desk.cards.len(),
-            for_you - waiting
-        );
-        if for_you > 0 || !desk.sheet.unclear.is_empty() {
-            text.push_str(" Your child gets only the ready ones.");
-        }
-        text
+    let answered = answers.len() - skipped - unsure;
+    let advice = if given.is_empty() {
+        "Nothing here is ready for your child yet. Below, press Ask It for a question that is fine, or Change to write one."
+    } else if to_check > 0 {
+        "Compare with the paper. Pictures do not come through. Change or keep what is not right, then press the button."
+    } else if answers.is_empty() && desk.first.cards.iter().all(|c| c.stand == Stand::Ready) {
+        "These are plain sums and rows to count. You can start."
+    } else if answers.is_empty() {
+        "You checked these. You can start."
     } else {
-        format!(
-            "Answered: {answered} of {}. Skipped: {skipped}. To do with you: {for_you}.",
-            desk.cards.len()
-        )
+        ""
     };
-    if unsure > 0 {
-        let _ = write!(summary, " Not confirmed: {unsure}.");
-    }
-    let old: Vec<ChildRow> = desk
-        .work
-        .as_ref()
-        .map_or_default(|w| w.left_over(&desk.sheet).into_iter().map(old_row).collect());
-    if !old.is_empty() {
+    let mut summary = String::new();
+    if !answers.is_empty() {
         let _ = write!(
             summary,
-            "\nAnswers from before the questions changed: {}. They are at the end of the list.",
-            old.len()
+            "Answered: {answered} of {}. Skipped: {skipped}.",
+            given.len()
         );
+        if unsure > 0 {
+            let _ = write!(summary, " Not confirmed: {unsure}.");
+        }
     }
-    let lines: Vec<ChildLine> = desk
+    let go = if given.is_empty() {
+        ""
+    } else if to_check > 0 {
+        "I Checked These. Start"
+    } else if answers.is_empty() {
+        "Start"
+    } else if answered + skipped == given.len() {
+        "See The Questions Again"
+    } else {
+        "Go On With The Questions"
+    };
+    let tried = desk
+        .work
+        .as_ref()
+        .is_some_and(|w| w.checked().help.is_some());
+    let model = guard.route_snapshot.suggested_model.as_deref();
+    let helping = desk.reply.is_some();
+    ui.set_can_help(model.is_some() && !tried && !helping && is_useful(&desk.sheet));
+    ui.set_helping(helping);
+    // A rubric or an answer key is long and changes no question, so it comes last.
+    let (rest, notes): (Vec<&str>, Vec<&str>) = desk
         .sheet
-        .unclear
+        .notes
         .iter()
-        .map(|line| ChildLine {
-            text: line.into(),
-            may_be_story: line.split_whitespace().count() >= MIN_STORY_WORDS,
-        })
-        .collect();
-    ui.set_lines(ModelRc::new(VecModel::from(lines)));
-    ui.set_notes(desk.sheet.notes.join("\n").into());
-    ui.set_changed(desk.work.as_ref().is_some_and(|w| !w.checked().is_empty()));
+        .map(String::as_str)
+        .partition(|n| n.starts_with("I left out"));
+    ui.set_notes(notes.join("\n").into());
+    ui.set_left_out(rest.join("\n").into());
     ui.set_title(SharedString::from(&desk.title));
+    ui.set_advice(advice.into());
     ui.set_summary(summary.into());
-    ui.set_can_start(!desk.cards.is_empty());
-    ui.set_started(!given.is_empty());
-    ui.set_all_done(answered + skipped == desk.cards.len());
-    let mut rows = rows(desk);
-    rows.extend(old);
-    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_go(go.into());
+    ui.set_groups(ModelRc::new(VecModel::from(groups(desk))));
     ui.set_mode(mode::GROWN_UP);
 }
 
@@ -655,7 +707,7 @@ fn show_page(guard: &mut GuiState, win: &MainWindow, before: &str) {
                 3
             });
         }
-        Task::Say | Task::GrownUp { .. } => ui.set_kind(kind::SAY),
+        Task::Say | Task::Paper => ui.set_kind(kind::SAY),
     }
     let saved = desk.work.as_ref().and_then(|w| w.answer(&card)).cloned();
     match saved {
@@ -718,7 +770,7 @@ fn show_answer(guard: &mut GuiState, win: &MainWindow, answer: Option<Answer>) {
                 chosen: matches!(&answer, Some(Answer::Chosen(items)) if items.contains(o)),
             })
             .collect(),
-        Task::Say | Task::GrownUp { .. } => {
+        Task::Say | Task::Paper => {
             ui.set_told(answer == Some(Answer::Told));
             ui.set_heard(match &answer {
                 Some(Answer::Said(text)) => text.into(),
@@ -785,7 +837,7 @@ fn tap_choice(guard: &mut GuiState, win: &MainWindow, index: i32) {
                 label,
             )
         }
-        Task::Say | Task::GrownUp { .. } => return,
+        Task::Say | Task::Paper => return,
     };
     win.global::<ChildPage>()
         .set_message(SharedString::default());
@@ -1070,10 +1122,31 @@ fn close(guard: &mut GuiState, win: &MainWindow) {
         win.set_job_tab(0);
     }
     ui.set_mode(mode::CLOSED);
+    guard.child.reply = None;
     sync_offer(guard, win);
 }
 
+/// The one press for the whole list: everything that is not kept goes to the child.
 fn start(guard: &mut GuiState, win: &MainWindow) {
+    let desk = &mut guard.child;
+    let fine: Vec<Card> = desk
+        .sheet
+        .cards
+        .iter()
+        .filter(|c| c.stand == Stand::Check)
+        .cloned()
+        .collect();
+    // A reply that comes later would change questions that were just checked.
+    desk.reply = None;
+    if !fine.is_empty()
+        && !check(guard, win, |checked| {
+            for card in &fine {
+                checked.set(card, Some(Choice::Ask));
+            }
+        })
+    {
+        return;
+    }
     let desk = &mut guard.child;
     if desk.cards.is_empty() {
         return;
@@ -1087,93 +1160,176 @@ fn start(guard: &mut GuiState, win: &MainWindow) {
     show_page(guard, win, "");
 }
 
-/// Saves what the grown-up decided and shows the questions as they are now.
-fn check(guard: &mut GuiState, win: &MainWindow, edit: impl FnOnce(&mut Checked)) {
+/// Saves what the grown-up decided and shows the questions as they are now. Gives back whether
+/// it was saved.
+fn check(guard: &mut GuiState, win: &MainWindow, edit: impl FnOnce(&mut Checked)) -> bool {
     let desk = &mut guard.child;
     let Some(work) = desk.work.as_mut() else {
-        return;
+        return false;
     };
     let status = match work.check(edit) {
         Ok(()) => String::new(),
         Err(err) => err.to_string(),
     };
+    let saved = status.is_empty();
     desk.read();
     win.global::<ChildPage>().set_status(status.into());
     show_grown_up(guard, win);
+    saved
 }
 
-/// The question in row `index`, by the name and the words that the page itself gives it.
-fn on_page(desk: &ChildDesk, index: i32) -> Option<Card> {
-    let lines = Checked {
-        lines: desk.work.as_ref()?.checked().lines.clone(),
-        cards: Vec::new(),
+/// Keeps a choice for the question `id`, or takes it back with `None`.
+fn choose(guard: &mut GuiState, win: &MainWindow, id: &str, choice: Option<Choice>) {
+    let first = guard.child.first.cards.iter().find(|c| c.id == id).cloned();
+    if let Some(card) = first {
+        check(guard, win, |c| c.set(&card, choice));
+    }
+}
+
+/// Asks all questions that were kept for the reason of the question `id`.
+fn ask_all(guard: &mut GuiState, win: &MainWindow, id: &str) {
+    let desk = &guard.child;
+    let Some(like) = desk.sheet.cards.iter().find(|c| c.id == id) else {
+        return;
     };
-    let index = usize::try_from(index).ok()?;
-    read_checked(&desk.text, &lines).cards.get(index).cloned()
+    let ids: Vec<&str> = desk
+        .sheet
+        .cards
+        .iter()
+        .filter(|c| c.stand == like.stand && c.task != Task::Paper)
+        .map(|c| c.id.as_str())
+        .collect();
+    let cards: Vec<Card> = desk
+        .first
+        .cards
+        .iter()
+        .filter(|c| ids.contains(&c.id.as_str()))
+        .cloned()
+        .collect();
+    check(guard, win, |checked| {
+        for card in &cards {
+            checked.set(card, Some(Choice::Ask));
+        }
+    });
 }
 
-fn choose(guard: &mut GuiState, win: &MainWindow, index: i32, choice: Choice) {
-    if let Some(card) = on_page(&guard.child, index) {
-        check(guard, win, |c| {
-            c.set_card(&card.id, &card.source, Some(choice));
-        });
-    }
-}
-
-fn settle_line(guard: &mut GuiState, win: &MainWindow, index: i32, is: i32) {
-    let line = usize::try_from(index)
-        .ok()
-        .and_then(|i| guard.child.sheet.unclear.get(i).cloned());
-    if let Some(line) = line {
-        let is = if is == 1 {
-            LineIs::Story
-        } else {
-            LineIs::Nothing
-        };
-        check(guard, win, |c| c.set_line(&line, is));
-    }
+/// Opens the change of the question `id`, with what it says now.
+fn change(guard: &GuiState, win: &MainWindow, id: &str) {
+    let Some(card) = guard.child.sheet.cards.iter().find(|c| c.id == id) else {
+        return;
+    };
+    let (options, way) = match &card.task {
+        Task::Choose { options, many } => (options.join("\n"), i32::from(*many)),
+        Task::Number { .. } => (String::new(), 2),
+        Task::Say => (String::new(), 3),
+        Task::Paper => (String::new(), 0),
+    };
+    let text = if card.task == Task::Paper {
+        format!("{} {}", card.above, card.source)
+            .replace("___", " ")
+            .trim()
+            .to_owned()
+    } else {
+        card.show.clone()
+    };
+    let ui = win.global::<ChildPage>();
+    ui.set_edit_text(text.into());
+    ui.set_edit_options(options.into());
+    ui.set_edit_way(way);
+    ui.set_edit_problem(SharedString::default());
+    ui.set_noting(SharedString::default());
+    ui.set_changing(id.into());
 }
 
 /// Takes the grown-up's own question, or says what is wrong with it.
-fn change_question(
-    guard: &mut GuiState,
-    win: &MainWindow,
-    index: i32,
-    text: &str,
-    way: i32,
-    options: &str,
-) -> String {
-    let Some(card) = on_page(&guard.child, index) else {
-        return String::new();
+fn save_change(guard: &mut GuiState, win: &MainWindow) {
+    let ui = win.global::<ChildPage>();
+    let id = ui.get_changing();
+    let Some(card) = guard.child.first.cards.iter().find(|c| c.id == id.as_str()) else {
+        return;
     };
-    let way = match way {
+    let way = match ui.get_edit_way() {
         0 => Way::One,
         1 => Way::Several,
         2 => Way::Number,
         _ => Way::Say,
     };
-    let options: Vec<String> = options.lines().map(str::to_owned).collect();
-    if let Err(why) = by_hand(&card, text, way, &options) {
-        return why.to_owned();
+    let text = ui.get_edit_text().to_string();
+    let options: Vec<String> = ui.get_edit_options().lines().map(str::to_owned).collect();
+    if let Err(why) = by_hand(card, &text, way, &options) {
+        ui.set_edit_problem(why.into());
+        return;
     }
-    let text = text.to_owned();
-    choose(guard, win, index, Choice::Changed { text, way, options });
-    String::new()
+    ui.set_changing(SharedString::default());
+    choose(
+        guard,
+        win,
+        &id,
+        Some(Choice::Changed { text, way, options }),
+    );
 }
 
-fn save_note(guard: &mut GuiState, win: &MainWindow, index: i32, text: &str) {
+/// Lets the local model write questions for what the rules could not read. It runs in the
+/// background, and the page can be used meanwhile.
+fn ask_model(guard: &mut GuiState, win: &MainWindow) {
+    let Some(model) = guard.route_snapshot.suggested_model.clone() else {
+        return;
+    };
+    let endpoint = guard.route_snapshot.local_endpoint.clone();
     let desk = &mut guard.child;
-    let card = usize::try_from(index)
-        .ok()
-        .and_then(|i| desk.sheet.cards.get(i));
+    let request = help_request(&read_worksheet(&desk.text), &desk.text, &model);
+    let (helper, reply) = (Arc::clone(&desk.helper), Arc::default());
+    desk.reply = Some(Arc::clone(&reply));
+    std::thread::spawn(move || {
+        let answer = helper.ask(&endpoint, &request);
+        *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    });
+    win.global::<ChildPage>()
+        .set_status(SharedString::default());
+    show_grown_up(guard, win);
+}
+
+/// Uses the reply of the local model once it is there and no change is open.
+fn help_arrived(guard: &mut GuiState, win: &MainWindow) {
+    let ui = win.global::<ChildPage>();
+    if !ui.get_changing().is_empty() || !ui.get_noting().is_empty() {
+        return;
+    }
+    let reply = guard
+        .child
+        .reply
+        .as_ref()
+        .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+    let Some(reply) = reply else {
+        return;
+    };
+    guard.child.reply = None;
+    match reply {
+        Ok(reply) => {
+            let help = Help::new(&guard.child.text, &reply);
+            check(guard, win, |c| c.help = Some(help));
+        }
+        Err(why) => {
+            ui.set_status(format!("The local model did not answer: {why}").into());
+            show_grown_up(guard, win);
+        }
+    }
+}
+
+fn save_note(guard: &mut GuiState, win: &MainWindow) {
+    let ui = win.global::<ChildPage>();
+    let (id, text) = (ui.get_noting(), ui.get_note_text());
+    ui.set_noting(SharedString::default());
+    let desk = &mut guard.child;
+    let card = desk.sheet.cards.iter().find(|c| c.id == id.as_str());
     let (Some(card), Some(work)) = (card, desk.work.as_mut()) else {
         return;
     };
-    let status = match work.set_grown_up(card, text) {
+    let status = match work.set_grown_up(card, &text) {
         Ok(()) => "Saved beside your child's answer.".to_owned(),
         Err(err) => err.to_string(),
     };
-    win.global::<ChildPage>().set_status(status.into());
+    ui.set_status(status.into());
     show_grown_up(guard, win);
 }
 
@@ -1236,37 +1392,25 @@ pub(crate) fn wire_child_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>
     wire!(on_count_together, |guard, w| count_together(guard, &w));
     wire!(on_tap_thing, |guard, w, i| tap_thing(guard, &w, i));
     wire!(on_done_counting, |guard, w| done_counting(guard, &w));
-    wire!(on_save_note, |guard, w, i, text| save_note(
-        guard, &w, i, &text
-    ));
-    wire!(on_settle_line, |guard, w, i, is| settle_line(
-        guard, &w, i, is
-    ));
-    wire!(on_ask_as_shown, |guard, w, i| choose(
+    wire!(on_save_note, |guard, w| save_note(guard, &w));
+    wire!(on_ask, |guard, w, id| choose(
         guard,
         &w,
-        i,
-        Choice::AsShown
+        &id,
+        Some(Choice::Ask)
     ));
-    wire!(on_keep_for_me, |guard, w, i| choose(
+    wire!(on_ask_all, |guard, w, id| ask_all(guard, &w, &id));
+    wire!(on_keep_for_me, |guard, w, id| choose(
         guard,
         &w,
-        i,
-        Choice::Mine
+        &id,
+        Some(Choice::Mine)
     ));
-    wire!(on_undo_changes, |guard, w| check(guard, &w, |c| *c =
-        Checked::default()));
-    {
-        let (st, weak) = (Arc::clone(state), win.as_weak());
-        win.global::<ChildPage>()
-            .on_change_question(move |i, text, way, options| {
-                weak.upgrade()
-                    .map_or_default(|w| {
-                        change_question(&mut lock_state(&st), &w, i, &text, way, &options)
-                    })
-                    .into()
-            });
-    }
+    wire!(on_undo, |guard, w, id| choose(guard, &w, &id, None));
+    wire!(on_change, |guard, w, id| change(guard, &w, &id));
+    wire!(on_save_change, |guard, w| save_change(guard, &w));
+    wire!(on_ask_model, |guard, w| ask_model(guard, &w));
+    wire!(on_help_tick, |guard, w| help_arrived(guard, &w));
     wire!(on_print_page, |guard, w| print_page(guard, &w));
     {
         let (st, weak) = (Arc::clone(state), win.as_weak());

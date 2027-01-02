@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Answer, Card, Checked, Choice, LineIs, Task, Way, Worksheet};
+use super::{Answer, Card, Checked, Choice, Help, Stand, Way, Worksheet};
 use crate::json::{self, JsonValue};
 use crate::paths::{JobLayout, read_bounded_text_file, write_private_atomic};
 
@@ -46,6 +46,8 @@ fn cannot(what: &str, err: &io::Error) -> RecordError {
 /// One question and what was answered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
+    /// The mark of the question, see [`Card::mark`].
+    pub mark: String,
     /// Question name within the worksheet.
     pub id: String,
     /// The worksheet's own words, so an answer stays readable if the worksheet changes.
@@ -105,6 +107,7 @@ fn answer_from(value: &JsonValue) -> Option<Answer> {
 
 fn entry_json(entry: &Entry) -> JsonValue {
     JsonValue::Object(vec![
+        ("mark".into(), JsonValue::string(&entry.mark)),
         ("id".into(), JsonValue::string(&entry.id)),
         ("question".into(), JsonValue::string(&entry.question)),
         (
@@ -131,6 +134,7 @@ fn entry_from(value: &JsonValue) -> Option<Entry> {
         other => Some(answer_from(other)?),
     };
     Some(Entry {
+        mark: value.get_str("mark")?.to_owned(),
         id: value.get_str("id")?.to_owned(),
         question: value.get_str("question")?.to_owned(),
         answer,
@@ -148,23 +152,10 @@ fn strings(items: &[String]) -> JsonValue {
 }
 
 fn checked_json(checked: &Checked) -> JsonValue {
-    let lines = checked.lines.iter().map(|(line, is)| {
-        let is = match is {
-            LineIs::Nothing => "nothing",
-            LineIs::Story => "story",
-        };
-        JsonValue::Object(vec![
-            ("line".into(), JsonValue::string(line)),
-            ("is".into(), JsonValue::string(is)),
-        ])
-    });
-    let cards = checked.cards.iter().map(|(id, question, choice)| {
-        let mut out = vec![
-            ("id".into(), JsonValue::string(id)),
-            ("question".into(), JsonValue::string(question)),
-        ];
+    let cards = checked.cards.iter().map(|(mark, choice)| {
+        let mut out = vec![("mark".into(), JsonValue::string(mark))];
         let kind = match choice {
-            Choice::AsShown => "as_shown",
+            Choice::Ask => "ask",
             Choice::Mine => "mine",
             Choice::Changed { text, way, options } => {
                 let way = match way {
@@ -182,28 +173,26 @@ fn checked_json(checked: &Checked) -> JsonValue {
         out.push(("kind".into(), JsonValue::string(kind)));
         JsonValue::Object(out)
     });
+    let help = checked.help.as_ref().map_or(JsonValue::Null, |help| {
+        JsonValue::Object(vec![
+            ("sheet".into(), JsonValue::string(&help.sheet)),
+            ("reply".into(), JsonValue::string(&help.reply)),
+        ])
+    });
     JsonValue::Object(vec![
-        ("lines".into(), JsonValue::Array(lines.collect())),
         ("questions".into(), JsonValue::Array(cards.collect())),
+        ("local_model".into(), help),
     ])
 }
 
 fn checked_from(value: &JsonValue) -> Option<Checked> {
-    let (lines, cards) = (value.get_array("lines")?, value.get_array("questions")?);
-    if lines.len() > MAX_CHECKED || cards.len() > MAX_CHECKED {
+    let cards = value.get_array("questions")?;
+    if cards.len() > MAX_CHECKED {
         return None;
     }
-    let line = |v: &JsonValue| {
-        let is = match v.get_str("is")? {
-            "nothing" => LineIs::Nothing,
-            "story" => LineIs::Story,
-            _ => return None,
-        };
-        Some((v.get_str("line")?.to_owned(), is))
-    };
     let card = |v: &JsonValue| {
         let choice = match v.get_str("kind")? {
-            "as_shown" => Choice::AsShown,
+            "ask" => Choice::Ask,
             "mine" => Choice::Mine,
             "changed" => Choice::Changed {
                 text: v.get_str("text")?.to_owned(),
@@ -222,12 +211,18 @@ fn checked_from(value: &JsonValue) -> Option<Checked> {
             },
             _ => return None,
         };
-        let text = |key| v.get_str(key).map(str::to_owned);
-        Some((text("id")?, text("question")?, choice))
+        Some((v.get_str("mark")?.to_owned(), choice))
+    };
+    let help = match value.get("local_model") {
+        None | Some(JsonValue::Null) => None,
+        Some(help) => Some(Help {
+            sheet: help.get_str("sheet")?.to_owned(),
+            reply: help.get_str("reply")?.to_owned(),
+        }),
     };
     Some(Checked {
-        lines: lines.iter().map(line).collect::<Option<_>>()?,
         cards: cards.iter().map(card).collect::<Option<_>>()?,
+        help,
     })
 }
 
@@ -345,20 +340,18 @@ impl ChildWork {
         self.update(|work| {
             let before = work.checked.clone();
             edit(&mut work.checked);
-            let most = work.checked.lines.len().max(work.checked.cards.len());
-            if most > MAX_CHECKED {
+            if work.checked.cards.len() > MAX_CHECKED {
                 return Err(RecordError("There are too many changes here.".into()));
             }
             Ok(work.checked != before)
         })
     }
 
-    /// The entry for `card`. An answer to a question that has since changed does not count.
+    /// The entry for `card`. An answer does not count when the question, its story, its directions
+    /// or the lines around it have changed since.
     #[must_use]
     pub fn entry(&self, card: &Card) -> Option<&Entry> {
-        self.entries
-            .iter()
-            .find(|e| e.id == card.id && e.question == card.source)
+        self.entries.iter().find(|e| e.mark == card.mark)
     }
 
     /// The child's answer to `card`.
@@ -375,10 +368,7 @@ impl ChildWork {
             .iter()
             .filter(|e| {
                 (e.answer.is_some() || e.grown_up.is_some())
-                    && !sheet
-                        .cards
-                        .iter()
-                        .any(|c| c.id == e.id && c.source == e.question)
+                    && !sheet.cards.iter().any(|c| c.mark == e.mark)
             })
             .collect()
     }
@@ -425,10 +415,7 @@ impl ChildWork {
             return Ok(());
         };
         for entry in std::mem::take(&mut self.entries) {
-            if !entries
-                .iter()
-                .any(|e| e.id == entry.id && e.question == entry.question)
-            {
+            if !entries.iter().any(|e| e.mark == entry.mark) {
                 entries.push(entry);
             }
         }
@@ -437,16 +424,20 @@ impl ChildWork {
     }
 
     fn entry_mut(&mut self, card: &Card) -> Option<&mut Entry> {
-        let at = self
-            .entries
-            .iter()
-            .position(|e| e.id == card.id && e.question == card.source);
+        let at = self.entries.iter().position(|e| e.mark == card.mark);
         let at = match at {
             Some(at) => at,
             None if self.entries.len() < MAX_ENTRIES => {
+                // What the child was asked, when that is not what the page says.
+                let question = if same_words(&card.show, &card.source) {
+                    card.source.clone()
+                } else {
+                    format!("{}\nAsked as: {}", card.source, card.show)
+                };
                 self.entries.push(Entry {
+                    mark: card.mark.clone(),
                     id: card.id.clone(),
-                    question: card.source.clone(),
+                    question,
                     ..Entry::default()
                 });
                 self.entries.len() - 1
@@ -627,7 +618,7 @@ impl ChildWork {
                 Some(answer) => {
                     let _ = writeln!(out, "<div class=\"a\">{}</div>", escape(&answer.words()));
                 }
-                None if matches!(card.task, Task::GrownUp { .. }) => {
+                None if matches!(card.stand, Stand::Kept(_)) => {
                     out.push_str("<div>To do on paper: ____________________</div>\n");
                 }
                 None => out.push_str("<div>Not answered yet</div>\n"),
@@ -637,12 +628,8 @@ impl ChildWork {
             }
             out.push_str("</li>\n");
         }
-        for line in &sheet.unclear {
-            let _ = writeln!(
-                out,
-                "<li><div class=\"s\">The page also says: {}</div></li>",
-                escape(line)
-            );
+        for note in &sheet.notes {
+            let _ = writeln!(out, "<li><div class=\"s\">{}</div></li>", escape(note));
         }
         let old = self.left_over(sheet);
         if !old.is_empty() {
@@ -665,6 +652,11 @@ impl ChildWork {
         out.push_str("</ul>\n</body>\n</html>\n");
         out
     }
+}
+
+/// The same words, whatever the spaces, blanks and signs.
+pub(super) fn same_words(a: &str, b: &str) -> bool {
+    super::hear::words(a) == super::hear::words(b)
 }
 
 fn escape(text: &str) -> String {

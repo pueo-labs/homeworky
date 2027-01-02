@@ -10,9 +10,7 @@ export struct ChildChoice {
 }
 
 export struct ChildRow {
-    // 0 = ready for the child, 1 = ready when the grown-up agrees, 2 = for the grown-up
-    state: int,
-    number: string,
+    id: string,
     // What the child sees: the question, and how it is answered.
     asks: string,
     answers: string,
@@ -22,23 +20,22 @@ export struct ChildRow {
     story: string,
     // What the child did, in words.
     child: string,
-    // Why this question is not ready, or empty.
-    why: string,
     note: string,
+    // For the grown-up, and not for the child.
+    kept: bool,
+    // The grown-up wrote it.
+    changed: bool,
     // An answer to a question that is no longer on the worksheet.
     old: bool,
-    // What a change starts with.
-    text: string,
-    options: string,
-    way: int,
-    // The grown-up wants to do this one.
-    kept: bool,
 }
 
-// A line of the page that the app does not understand.
-export struct ChildLine {
-    text: string,
-    may-be-story: bool,
+// Questions that stand together. A reason is said once for all of them.
+export struct ChildGroup {
+    title: string,
+    why: string,
+    // The button for all of them, or empty.
+    ask-all: string,
+    rows: [ChildRow],
 }
 
 export global ChildPage {
@@ -84,14 +81,25 @@ export global ChildPage {
     in-out property <string> notice;
     in-out property <string> tools;
     in-out property <string> status;
-    in-out property <bool> can-start: false;
-    in-out property <bool> started: false;
-    in-out property <bool> all-done: false;
+    in-out property <string> advice;
+    // The main button, or empty.
+    in-out property <string> go;
     in-out property <bool> finished: false;
-    in-out property <[ChildRow]> rows;
-    in-out property <[ChildLine]> lines;
+    in-out property <[ChildGroup]> groups;
     in-out property <string> notes;
-    in-out property <bool> changed: false;
+    in-out property <string> left-out;
+    in-out property <bool> can-help: false;
+    in-out property <bool> helping: false;
+    // The question that is being changed, and the one that gets a note. Kept here, so that
+    // nothing that is typed is lost when the list changes.
+    in-out property <string> changing;
+    in-out property <string> edit-text;
+    in-out property <string> edit-options;
+    in-out property <int> edit-way;
+    in-out property <string> edit-problem;
+    in-out property <string> noting;
+    in-out property <string> note-text;
+    out property <bool> busy: changing != "" || noting != "";
 
     callback open();
     callback decline();
@@ -114,14 +122,15 @@ export global ChildPage {
     callback go-on();
     callback tap-thing(int);
     callback done-counting();
-    callback save-note(int, string);
-    // What a line is: 0 = it changes nothing, 1 = the story
-    callback settle-line(int, int);
-    callback ask-as-shown(int);
-    callback keep-for-me(int);
-    // Gives back what is wrong, or nothing.
-    callback change-question(int, string, int, string) -> string;
-    callback undo-changes();
+    callback ask(string);
+    callback ask-all(string);
+    callback keep-for-me(string);
+    callback undo(string);
+    callback change(string);
+    callback save-change();
+    callback save-note();
+    callback ask-model();
+    callback help-tick();
     callback print-page();
     callback open-folder();
 }
@@ -831,230 +840,170 @@ component TextBox inherits Rectangle {
 
 // The grown-up's own wording of a question, with its choices.
 component ChangeQuestion inherits VerticalLayout {
-    in property <int> index;
-    in property <ChildRow> item;
-    in-out property <string> text;
-    in-out property <string> options;
-    in-out property <int> way;
-    property <string> problem;
-    callback done();
     spacing: 8px;
     Words { text: "Question"; font-weight: 600; }
-    TextBox { label: "Question for your child"; lines: true; text <=> root.text; }
+    TextBox { label: "Question for your child"; lines: true; text <=> ChildPage.edit-text; }
     Words { text: "Your child answers with"; font-weight: 600; }
     FlexboxLayout {
         spacing: 8px;
         flex-wrap: wrap;
         for name[i] in ["One choice", "Several choices", "A number", "Own words"] : PlainButton {
             label: name;
-            primary: root.way == i;
-            clicked => { root.way = i; }
+            primary: ChildPage.edit-way == i;
+            clicked => { ChildPage.edit-way = i; }
         }
     }
-    if root.way < 2 : Words { text: "Choices, one on each line"; font-weight: 600; }
-    if root.way < 2 : TextBox { label: "Choices, one on each line"; lines: true; text <=> root.options; }
-    if root.problem != "" : Words { text: root.problem; color: StudioTheme.status-warn; }
+    if ChildPage.edit-way < 2 : Words { text: "Choices, one on each line"; font-weight: 600; }
+    if ChildPage.edit-way < 2 : TextBox { label: "Choices, one on each line"; lines: true; text <=> ChildPage.edit-options; }
+    if ChildPage.edit-problem != "" : Words { text: ChildPage.edit-problem; color: StudioTheme.status-warn; }
     HorizontalLayout {
         spacing: 8px;
         alignment: start;
-        PlainButton {
-            label: "Ask This";
-            primary: true;
-            clicked => {
-                root.problem = ChildPage.change-question(root.index, root.text, root.way, root.options);
-                if root.problem == "" { root.done(); }
-            }
-        }
-        PlainButton { label: "Cancel"; clicked => { root.done(); } }
+        PlainButton { label: "Ask This"; primary: true; clicked => { ChildPage.save-change(); } }
+        PlainButton { label: "Cancel"; clicked => { ChildPage.changing = ""; } }
+    }
+}
+
+// What the grown-up can do with one question.
+component RowButtons inherits HorizontalLayout {
+    in property <ChildRow> item;
+    spacing: 8px;
+    alignment: start;
+    if item.kept && item.asks != "" : PlainButton {
+        label: "Ask It";
+        clicked => { ChildPage.ask(item.id); }
+    }
+    PlainButton {
+        label: "Change";
+        clicked => { ChildPage.change(item.id); }
+    }
+    if item.changed : PlainButton {
+        label: "Undo";
+        clicked => { ChildPage.undo(item.id); }
+    }
+    if !item.kept : PlainButton {
+        label: "Keep For Me";
+        clicked => { ChildPage.keep-for-me(item.id); }
+    }
+    if item.kept || item.child != "" : PlainButton {
+        label: item.note != "" ? "Change Note" : item.kept ? "Write An Answer" : "Add A Note";
+        clicked => { ChildPage.note-text = item.note; ChildPage.noting = item.id; }
     }
 }
 
 component GrownUpRow inherits Rectangle {
     in property <ChildRow> item;
-    in property <int> index;
-    property <bool> noting: false;
-    property <bool> changing: false;
-    property <string> typed;
-    property <string> text;
-    property <string> options;
-    property <int> way;
+    property <bool> noting: !item.old && ChildPage.noting == item.id;
+    property <bool> changing: !item.old && ChildPage.changing == item.id;
+    property <bool> buttons: !item.old && !ChildPage.busy;
+    in property <bool> wide;
     border-radius: 10px;
     background: StudioTheme.bg-surface;
     border-width: 1px;
     border-color: StudioTheme.border;
     VerticalLayout {
-        padding: 14px;
-        spacing: 7px;
-        if !item.old : Words {
-            text: item.number + ". " + (item.state == 0 ? "Ready" : item.state == 1 && !item.kept ? "Please look" : "For you");
-            color: item.state == 0 ? StudioTheme.fg-secondary : StudioTheme.status-warn;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        if item.above != "" : Words { text: "Above it: " + item.above; color: StudioTheme.fg-secondary; font-size: 13px; }
-        if item.story != "" : Words { text: "Story: " + item.story; color: StudioTheme.fg-secondary; font-size: 13px; }
-        if item.source != "" : Words { text: (item.state < 2 && !item.old ? "On the page: " : "") + item.source; color: StudioTheme.fg-secondary; font-size: 13px; }
-        if item.why != "" : Words { text: item.why; }
-        if item.state == 1 : Words { text: "Your child would see:"; color: StudioTheme.fg-secondary; font-size: 13px; }
-        if item.asks != "" : Words { text: item.asks; font-size: 16px; font-weight: 600; }
-        if item.answers != "" : Words { text: item.answers; }
-        if item.child != "" : Words { text: item.child; font-size: 15.5px; font-weight: 600; }
-        if item.note != "" && !root.noting : Words { text: "You wrote: " + item.note; }
-        if !root.noting && !root.changing && !item.old : FlexboxLayout {
-            spacing: 8px;
-            flex-wrap: wrap;
-            if item.state == 1 : PlainButton {
-                label: "Ask It Like This";
-                primary: true;
-                clicked => { ChildPage.ask-as-shown(root.index); }
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                if item.above != "" : Words { text: "Direction: " + item.above; color: StudioTheme.fg-secondary; font-size: 13px; }
+                if item.story != "" : Words { text: "Story: " + item.story; color: StudioTheme.fg-secondary; font-size: 13px; }
+                if item.source != "" && item.asks != "" : Words { text: "On the page: " + item.source; color: StudioTheme.fg-secondary; font-size: 13px; }
+                if item.asks == "" : Words { text: (item.old ? "" : item.id + ". ") + item.source; font-size: 15px; }
+                if item.asks != "" : Words { text: item.id + ". " + item.asks; font-size: 16px; font-weight: 600; }
+                if item.answers != "" : Words { text: item.answers; }
+                if item.child != "" : Words { text: item.child; font-size: 15.5px; font-weight: 600; }
+                if item.note != "" && !root.noting : Words { text: "You wrote: " + item.note; }
             }
-            PlainButton {
-                label: item.state == 2 ? "Make It A Question" : "Change It";
-                clicked => {
-                    root.text = item.text;
-                    root.options = item.options;
-                    root.way = item.way;
-                    root.changing = true;
-                }
-            }
-            if item.state == 0 : PlainButton {
-                label: "Keep It For Me";
-                clicked => { ChildPage.keep-for-me(root.index); }
-            }
-            if item.state > 0 || ChildPage.started : PlainButton {
-                label: item.note != "" ? "Change Your Note" : "Write An Answer";
-                clicked => { root.typed = item.note; root.noting = true; }
+            if root.buttons && root.wide : VerticalLayout {
+                horizontal-stretch: 0;
+                alignment: center;
+                RowButtons { item: root.item; }
             }
         }
-        if root.changing : ChangeQuestion {
-            index: root.index;
-            item: root.item;
-            text <=> root.text;
-            options <=> root.options;
-            way <=> root.way;
-            done => { root.changing = false; }
-        }
+        if root.buttons && !root.wide : RowButtons { item: root.item; }
+        if root.changing : ChangeQuestion {}
         if root.noting : HorizontalLayout {
             spacing: 8px;
             TextBox {
                 horizontal-stretch: 1;
                 label: "Your answer or note";
-                text <=> root.typed;
-                accepted => { root.noting = false; ChildPage.save-note(root.index, root.typed); }
+                text <=> ChildPage.note-text;
+                accepted => { ChildPage.save-note(); }
             }
-            PlainButton {
-                label: "Save";
-                primary: true;
-                clicked => { root.noting = false; ChildPage.save-note(root.index, root.typed); }
-            }
+            PlainButton { label: "Save"; primary: true; clicked => { ChildPage.save-note(); } }
         }
     }
 }
 
-component UnclearLine inherits Rectangle {
-    in property <ChildLine> item;
-    in property <int> index;
-    border-radius: 10px;
-    background: StudioTheme.accent-soft;
-    VerticalLayout {
-        padding: 14px;
-        spacing: 8px;
-        Words { text: "I do not understand this line. Questions near it wait until you say what it is."; }
-        Words { text: item.text; font-size: 16px; font-weight: 600; }
-        FlexboxLayout {
-            spacing: 8px;
-            flex-wrap: wrap;
-            PlainButton {
-                label: "It Changes No Question";
-                clicked => { ChildPage.settle-line(root.index, 0); }
-            }
-            if item.may-be-story : PlainButton {
-                label: "It Is The Story";
-                clicked => { ChildPage.settle-line(root.index, 1); }
-            }
-        }
+component Group inherits VerticalLayout {
+    in property <ChildGroup> item;
+    in property <bool> wide;
+    spacing: 8px;
+    if item.title != "" : Words { text: item.title; font-size: 17px; font-weight: 700; }
+    if item.why != "" : Words { text: item.why; color: StudioTheme.status-warn; font-weight: 600; }
+    if item.ask-all != "" && !ChildPage.busy : HorizontalLayout {
+        alignment: start;
+        PlainButton { label: item.ask-all; clicked => { ChildPage.ask-all(item.rows[0].id); } }
     }
+    for row in item.rows : GrownUpRow { item: row; wide: root.wide; }
 }
 
 component GrownUpPage inherits Rectangle {
     property <length> side: max(16px, (root.width - 860px) / 2);
     background: StudioTheme.bg-root;
+    Timer {
+        interval: 200ms;
+        running: ChildPage.helping;
+        triggered => { ChildPage.help-tick(); }
+    }
     VerticalLayout {
         VerticalLayout {
             padding-left: root.side;
             padding-right: root.side;
-            padding-top: 20px;
-            padding-bottom: 14px;
-            spacing: 10px;
-            Text {
-                text: "For The Grown-Up";
-                color: StudioTheme.fg-primary;
-                font-size: 22px;
-                font-weight: 700;
-            }
-            Text {
-                text: ChildPage.title;
-                color: StudioTheme.fg-secondary;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            Text {
-                text: ChildPage.summary;
-                color: StudioTheme.fg-primary;
+            padding-top: 16px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            Words { text: "For The Grown-Up: " + ChildPage.title; font-size: 20px; font-weight: 700; }
+            if ChildPage.summary != "" : Words { text: ChildPage.summary; font-size: 15px; }
+            if ChildPage.advice != "" || ChildPage.busy : Words {
+                text: ChildPage.busy ? "Save what you are writing, then go on." : ChildPage.advice;
                 font-size: 15px;
-                wrap: word-wrap;
-                accessible-role: text;
-                accessible-label: self.text;
             }
             if ChildPage.notice != "" : Rectangle {
                 border-radius: 10px;
                 background: StudioTheme.accent-soft;
                 VerticalLayout {
                     padding: 12px;
-                    Text {
-                        text: ChildPage.notice;
-                        color: StudioTheme.fg-primary;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                        accessible-label: self.text;
-                    }
+                    Words { text: ChildPage.notice; }
                 }
             }
             FlexboxLayout {
                 spacing: 8px;
                 flex-wrap: wrap;
-                if ChildPage.can-start : PlainButton {
-                    label: ChildPage.all-done ? "See The Questions Again"
-                        : ChildPage.started ? "Go On With The Questions" : "Start";
+                if ChildPage.go != "" : PlainButton {
+                    label: ChildPage.go;
                     primary: true;
+                    enabled: !ChildPage.busy;
                     clicked => { ChildPage.start(); }
                 }
-                if ChildPage.changed : PlainButton {
-                    label: "Undo My Changes";
-                    clicked => { ChildPage.undo-changes(); }
-                }
-                PlainButton {
-                    label: "Make A Page To Print";
-                    clicked => { ChildPage.print-page(); }
-                }
-                PlainButton {
-                    label: "Open The Folder";
-                    clicked => { ChildPage.open-folder(); }
+                if ChildPage.can-help : PlainButton {
+                    label: "Let My Local Model Write More";
+                    enabled: !ChildPage.busy;
+                    clicked => { ChildPage.ask-model(); }
                 }
                 PlainButton {
                     label: ChildPage.finished ? "See The Finished Worksheet" : "Close";
                     clicked => { ChildPage.close(); }
                 }
             }
-            Text {
-                text: ChildPage.status != "" ? ChildPage.status : ChildPage.tools;
-                color: StudioTheme.fg-muted;
-                font-size: 12.5px;
-                wrap: word-wrap;
-                accessible-role: text;
-                accessible-label: self.text;
-            }
+            if ChildPage.helping : Words { text: "The model on this computer is reading the worksheet. This can take a minute or more. You can go on here."; }
+            if ChildPage.status != "" : Words { text: ChildPage.status; }
         }
         Rectangle { height: 1px; background: StudioTheme.border; }
         ScrollView {
@@ -1065,11 +1014,18 @@ component GrownUpPage inherits Rectangle {
                 padding-right: root.side;
                 padding-top: 14px;
                 padding-bottom: 20px;
-                spacing: 10px;
+                spacing: 12px;
                 alignment: start;
-                for line[i] in ChildPage.lines : UnclearLine { item: line; index: i; }
                 if ChildPage.notes != "" : Words { text: ChildPage.notes; color: StudioTheme.fg-secondary; }
-                for row[i] in ChildPage.rows : GrownUpRow { item: row; index: i; }
+                for group in ChildPage.groups : Group { item: group; wide: root.width >= 700px; }
+                if ChildPage.left-out != "" : Words { text: ChildPage.left-out; color: StudioTheme.fg-secondary; }
+                FlexboxLayout {
+                    spacing: 8px;
+                    flex-wrap: wrap;
+                    PlainButton { label: "Make A Page To Print"; clicked => { ChildPage.print-page(); } }
+                    PlainButton { label: "Open The Folder"; clicked => { ChildPage.open-folder(); } }
+                }
+                Words { text: ChildPage.tools; color: StudioTheme.fg-muted; font-size: 12.5px; }
             }
         }
     }
@@ -1092,7 +1048,7 @@ export component ChildOffer inherits Rectangle {
         y: root.small ? 8px : 0px;
         width: root.small ? root.width - 32px : root.width - 250px;
         height: root.small ? 24px : 52px;
-        text: "Your child can do this worksheet by tapping and talking.";
+        text: "Turn this into questions your child can tap or say. You check them first.";
         color: StudioTheme.fg-primary;
         font-size: 13px;
         vertical-alignment: center;

@@ -1,8 +1,0 @@
-True or False
-
-Circle True or False.
-
-1. A dog has four legs.     True   False
-2. The moon is made of cheese.     True   False
-3. Fish live in water.     True   False
-4. A triangle has five sides.     True   False

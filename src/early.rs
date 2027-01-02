@@ -1,15 +1,16 @@
 //! Worksheets for children who cannot read yet (Kindergarten to grade 2).
 //!
 //! [`read_worksheet`] turns a worksheet into single questions that can be answered by tapping,
-//! with fixed rules and no model. [`understand`] matches spoken words to the choices.
+//! with fixed rules. A local model can write better ones ([`help_request`]), and every word and
+//! number of them is compared with the page. [`understand`] matches spoken words to the choices.
 //! [`ChildWork`] keeps what the child answered, apart from any draft.
 //!
-//! Three rules hold everywhere. A question is given to the child only when a rule accounts for
-//! every word, number and sign in it. Every line around it must be understood too: a direction,
-//! a heading or its story. All other questions wait for the grown-up, who can make them ready
-//! ([`Checked`]). And a right answer is only ever claimed for a number that this code worked out
-//! itself.
+//! Text cannot tell whether a question needs a picture, a story or another question. So all of
+//! this only makes proposals. The grown-up, who has the paper, sees every one before the child
+//! does. Only a page of nothing but plain sums and rows to count needs no look ([`Stand`]). And a
+//! right answer is only ever claimed for a number that this code worked out itself.
 
+mod assist;
 mod check;
 mod forms;
 mod hear;
@@ -17,12 +18,14 @@ mod lines;
 mod read;
 mod record;
 
-pub use check::{Checked, Choice, LineIs, Way, by_hand, read_checked};
+pub use assist::{help_request, is_useful};
+pub use check::{Checked, Choice, Help, Way, by_hand, decided, proposed};
 pub use forms::aloud;
 pub use hear::{number_word, understand};
 pub use read::read_worksheet;
 pub use record::{ChildWork, Entry, RecordError, assignment_text};
 
+use crate::passages::sha256_hex;
 use crate::profile::EducationLevel;
 
 /// Largest number a child can tap in.
@@ -33,29 +36,47 @@ pub const MOST_TO_COUNT: u32 = 20;
 /// A worksheet as a list of questions, in the order of the page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Worksheet {
-    /// Every question, including the ones for the grown-up.
+    /// Every question.
     pub cards: Vec<Card>,
-    /// What the grown-up should know about the sheet as a whole.
+    /// What stands in no question, and what the grown-up should know about the whole sheet.
     pub notes: Vec<String>,
-    /// Lines that are not understood. They may change the questions near them, so those wait
-    /// until the grown-up says what the line is.
-    pub unclear: Vec<String>,
 }
 
 impl Worksheet {
-    /// The questions a child answers on screen.
+    /// The questions a child may be given now.
     pub fn for_child(&self) -> impl Iterator<Item = &Card> {
-        self.cards
-            .iter()
-            .filter(|c| !matches!(c.task, Task::GrownUp { .. }))
+        self.cards.iter().filter(|c| c.stand == Stand::Ready)
     }
+
+    /// Gives every question the mark of what it says now.
+    fn sign(&mut self) {
+        let notes = self.notes.join("\n");
+        for card in &mut self.cards {
+            card.mark = card.signed(&notes);
+        }
+    }
+}
+
+/// Whether a question goes to the child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// It is a plain sum or a row to count on a page of these, or the grown-up agreed to it.
+    Ready,
+    /// The grown-up agrees to it with one press, together with all others like it.
+    Check,
+    /// The grown-up does it, unless they say otherwise. With the reason.
+    Kept(String),
 }
 
 /// One question.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
-    /// Stable name within the worksheet, such as `1` or `3b`.
+    /// Name within the worksheet, such as `1` or `3b`.
     pub id: String,
+    /// Stands for everything that belongs to the question: its words, choices, story and
+    /// directions, and the lines around it. When one of them changes, so does this. Answers and
+    /// decisions are kept under it.
+    pub mark: String,
     /// The worksheet's own words.
     pub source: String,
     /// The question in few words, for the screen.
@@ -68,12 +89,12 @@ pub struct Card {
     pub above: String,
     /// How it is answered.
     pub task: Task,
+    /// Whether the child gets it.
+    pub stand: Stand,
     /// A picture of the data, when the question gives the data.
     pub picture: Option<Picture>,
     /// The number this code worked out, when there is one.
     pub answer: Option<u32>,
-    /// What a child would see if the grown-up agrees. Only on cards for the grown-up.
-    pub proposal: Option<Box<Card>>,
 }
 
 /// How a question is answered.
@@ -93,11 +114,8 @@ pub enum Task {
     },
     /// Say a short answer.
     Say,
-    /// Not for the child alone. `why` tells the grown-up the reason.
-    GrownUp {
-        /// Plain reason.
-        why: String,
-    },
+    /// Nothing to tap or say. Such a question is always [`Stand::Kept`].
+    Paper,
 }
 
 /// Objects to look at and count.
@@ -182,6 +200,26 @@ impl Answer {
 }
 
 impl Card {
+    fn signed(&self, notes: &str) -> String {
+        let options = match &self.task {
+            Task::Choose { options, many } => format!("{many} {}", options.join("\u{1f}")),
+            Task::Number { .. } => "number".into(),
+            Task::Say => "say".into(),
+            Task::Paper => "paper".into(),
+        };
+        let story = self.story.as_deref().unwrap_or_default();
+        let all = [
+            &self.id,
+            &self.source,
+            &self.show,
+            &options,
+            story,
+            &self.above,
+            notes,
+        ];
+        sha256_hex(all.join("\u{1e}").as_bytes())
+    }
+
     /// One kind sentence that is true whatever the answer is.
     #[must_use]
     pub fn thanks(&self, answer: &Answer) -> String {

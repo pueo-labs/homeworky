@@ -1,8 +1,0 @@
-1. Which animal is NOT a pet?
-   A. dog
-   B. lion
-   C. cat
-2. Which animal lives on a farm, but not in water?
-   A. cow
-   B. fish
-3. Circle two animals that fly.   bird   bat   cow

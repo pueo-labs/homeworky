@@ -1,9 +1,0 @@
-Addition
-
-1. 2 + 3 = 6   True or False?
-2. 4 + 4 = 8   True   False
-3. Is 5 + 1 the same as 1 + 5?   yes   no
-4. Which sum is equal to 10?
-   A. 5 + 5
-   B. 6 + 3
-5. 3 + 3 = ____ + 2

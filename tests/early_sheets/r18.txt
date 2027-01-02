@@ -1,0 +1,12 @@
+Shapes
+
+Circle all that apply.
+
+1. Which shape has four sides?
+   ( ) square   ( ) circle   ( ) rectangle
+2. Which one is round?
+   ( ) ball   ( ) box   ( ) coin
+3. Which animals are the same?
+   ( ) cat   ( ) dog   ( ) pig
+4. Which one is not a shape?
+   ( ) circle   ( ) dog   ( ) square

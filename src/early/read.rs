@@ -1,43 +1,40 @@
 //! Worksheet text to single questions, with fixed rules.
 //!
-//! The text is split into numbered blocks, and each block into pieces that ask one thing. Each
-//! piece is then matched against the forms in `forms.rs`. Everything on the page ends up in a
-//! card, in a story or in a note: nothing is dropped without a word.
+//! The text is split into questions and into the lines between them, and each question is matched
+//! against the forms in `forms.rs`. Everything on the page ends up in a question, above one, in
+//! its story or in a note: nothing is dropped without a word.
 
-use super::check::{Checked, LineIs};
 use super::forms::{
-    Around, NO_STORY, PICTURE, UNKNOWN, counted, counted_noun, grown_up, is_task, picks, read_piece,
+    Around, NO_STORY, NO_WORDS, PAPER, UNKNOWN, counted, is_picking, is_task, leans, on_paper,
+    read_piece,
 };
 use super::hear::words;
-use super::lines::{Direction, direction, is_heading, is_part, only_fields, segments, under};
-use super::{Card, Task, Worksheet};
+use super::lines::{
+    Direction, Kind, direction, fits_under, is_title, kind, segments, without_fields, without_label,
+};
+use super::{Card, Stand, Task, Worksheet};
 use crate::language::{Detected, Lang, detect};
 
 const MAX_TEXT: usize = 64 * 1024;
 const MAX_CARDS: usize = 60;
 const MAX_LINES: usize = 2_000;
-/// Longest name of a part, such as "Section three".
-const MAX_PART: usize = 16;
 /// Longer lines are no worksheet lines and are not tidied.
 const MAX_TIDY: usize = 4 * 1024;
+/// How far the two halves of a page with two columns may be out of line.
+const MAX_SHIFT: usize = 8;
+/// A longer reason than this is no help.
+const MAX_QUOTE: usize = 160;
 
-const LOOK_FIRST: &str =
-    "A line on the page may change this one, and I do not understand that line. Please look.";
-const OTHER_LANGUAGE: &str =
-    "I can only ask questions in English for now. Please ask this one yourself.";
 const NO_NUMBER: &str =
-    "This has no number on the page, so it may be a title or a question. Please look.";
-const NOT_TOGETHER: &str =
-    "The directions above it and this question do not fit together. Please look.";
+    "It has no number on the page, so it may be a title or belong to another question.";
+const NOT_TOGETHER: &str = "The direction above and the question do not fit together.";
+const PART: &str = "One part of this question is for paper, so its parts stay together.";
+const OTHER_LANGUAGE: &str = "The voice reads only English for now. Please ask these yourself.";
+const COLUMNS: &str = "I cannot tell which choices belong to which question.";
 
 /// Turns worksheet text into questions.
 #[must_use]
 pub fn read_worksheet(text: &str) -> Worksheet {
-    read_lines(text, &Checked::default())
-}
-
-/// Reads the page with what the grown-up said about single lines.
-pub(super) fn read_lines(text: &str, checked: &Checked) -> Worksheet {
     let mut sheet = Worksheet::default();
     let mut end = text.len().min(MAX_TEXT);
     while !text.is_char_boundary(end) {
@@ -53,35 +50,13 @@ pub(super) fn read_lines(text: &str, checked: &Checked) -> Worksheet {
         .take(MAX_LINES)
         .map(clean_line)
         .collect();
-    let mut page = split_page(&lines, checked);
-    if !page.other.is_empty() {
-        sheet
-            .notes
-            .push(format!("The page also says: {}", page.other.join(" ")));
-    }
-    if !page.end.is_empty() {
-        sheet.notes.push(format!(
-            "I left out the part after the questions (rubric or answer key): {}",
-            page.end.join("\n")
-        ));
-    }
-    let read: Vec<Vec<Card>> = (0..page.blocks.len().min(MAX_CARDS + 1))
-        .map(|at| page.read(at))
-        .collect();
-    page.spread();
-    for (block, cards) in page.blocks.iter().zip(read) {
-        let section = &page.sections[block.section];
+    let (page, rest) = Page::split(&lines);
+    page.notes(&rest, &mut sheet.notes);
+    for block in &page.blocks {
+        let cards = page.read(block);
         let single = cards.len() == 1;
         for (i, mut card) in cards.into_iter().enumerate() {
-            card.above = section.directions.join("\n");
             card.id = unique_id(&sheet.cards, &block.number, (!single).then_some(i));
-            if !section.unclear.is_empty() && !matches!(card.task, Task::GrownUp { .. }) {
-                card = proposed(&card, LOOK_FIRST);
-            }
-            if let Some(proposal) = &mut card.proposal {
-                proposal.source.clone_from(&card.source);
-                (proposal.id, proposal.above) = (card.id.clone(), card.above.clone());
-            }
             sheet.cards.push(card);
         }
         if sheet.cards.len() > MAX_CARDS {
@@ -92,38 +67,67 @@ pub(super) fn read_lines(text: &str, checked: &Checked) -> Worksheet {
             break;
         }
     }
-    for line in page.sections.iter().flat_map(|s| &s.own) {
-        if !sheet.unclear.contains(line) {
-            sheet.unclear.push(line.clone());
-        }
-    }
-    // A story that no question carries is still on the page.
-    for story in page.stories {
-        if !sheet.cards.iter().any(|c| c.story.as_ref() == Some(&story)) {
-            sheet.notes.push(format!("The page has a story: {story}"));
-        }
-    }
     if sheet.cards.is_empty() {
         sheet
             .notes
             .push("I found no questions on this worksheet.".into());
     }
+    // "4. Go back and change every plus to a minus." stands among the sums that it changes.
+    let order = sheet
+        .cards
+        .iter()
+        .find(|c| is_order(c))
+        .map(|c| not_understood(&c.source));
+    let foreign = is_foreign(text);
+    for card in &mut sheet.cards {
+        if foreign {
+            card.stand = Stand::Kept(OTHER_LANGUAGE.into());
+            card.answer = None;
+        } else if let Some(why) = order.as_ref().filter(|_| {
+            card.stand == Stand::Check && card.answer.is_some() && card.show.contains('=')
+        }) {
+            card.stand = Stand::Kept(why.clone());
+            card.answer = None;
+        }
+    }
+    // Only a page of nothing but sums and rows to count says for certain what it asks.
+    let plain = sheet.notes.is_empty()
+        && page.sections.iter().all(Section::is_plain)
+        && sheet.cards.iter().all(carries_all);
+    for card in &mut sheet.cards {
+        if plain {
+            card.stand = Stand::Ready;
+        }
+    }
+    sheet.sign();
     sheet
 }
 
-/// `card` as something the grown-up has to agree to first.
-pub(super) fn proposed(card: &Card, why: &str) -> Card {
-    Card {
-        id: card.id.clone(),
-        above: card.above.clone(),
-        story: card.story.clone(),
-        proposal: Some(Box::new(card.clone())),
-        ..grown_up(&card.source, why)
-    }
+/// Something with a number that asks nothing and that no form fits.
+fn is_order(card: &Card) -> bool {
+    card.stand == Stand::Kept(UNKNOWN.into()) && !asks(&card.source) && !card.source.contains('\n')
+}
+
+/// The voice reads English. One plain English word is enough, since the detection can be wrong
+/// about a few words.
+fn is_foreign(text: &str) -> bool {
+    const PLAIN: [&str; 17] = [
+        "the", "is", "are", "what", "how", "many", "which", "does", "with", "your", "you", "do",
+        "there", "write", "can", "has", "yes",
+    ];
+    !words(text).iter().any(|w| PLAIN.contains(&w.as_str()))
+        && !matches!(detect(text), Detected::Known(Lang::En) | Detected::Unclear)
+}
+
+/// A sum with its numbers, or a row that is shown in full.
+fn carries_all(card: &Card) -> bool {
+    let sum = card.show.contains('=');
+    let row = card.show == "Count." && card.picture.is_some();
+    card.stand == Stand::Check && card.answer.is_some() && (sum || row)
 }
 
 /// `1`, `1b`, and `1-2` when a worksheet starts its numbers again.
-fn unique_id(cards: &[Card], number: &str, part: Option<usize>) -> String {
+pub(super) fn unique_id(cards: &[Card], number: &str, part: Option<usize>) -> String {
     let letter = part.map_or_else(String::new, |i| {
         u8::try_from(i)
             .ok()
@@ -201,16 +205,6 @@ fn without_emphasis(line: &str) -> String {
     line
 }
 
-struct Block {
-    number: String,
-    lines: Vec<String>,
-    section: usize,
-    /// Lines of it that may be no part of the question.
-    loose: Vec<String>,
-    /// A line without a number on a page with numbers.
-    unnumbered: bool,
-}
-
 /// `3.`, `3)`, `(3)`, `3a)`, `Q3:`, `Question 3.` and the text after it.
 fn numbered(line: &str) -> Option<(String, &str)> {
     // "____ 1. The sun is hot."
@@ -239,39 +233,57 @@ fn numbered(line: &str) -> Option<(String, &str)> {
     Some((rest[..digits].to_owned(), tail.trim_start()))
 }
 
-/// Splits `1. 3 + 4 = ___    6. 5 + 2 = ___` into its two questions.
-fn columns(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut from = 0;
+/// The questions in `1. 3 + 4 = ___    6. 5 + 2 = ___`, and where each starts.
+fn columns(line: &str) -> Vec<(usize, &str)> {
+    let mut starts = vec![0];
     if numbered(line).is_some() {
         for (at, _) in line.match_indices(' ') {
-            let before = &line[from..at];
-            let gap = before.ends_with(' ') || before.ends_with("___");
+            let before = &line[starts[starts.len() - 1]..at];
+            let gap = before.ends_with(' ') || before.ends_with("___") || before.ends_with('=');
             let next = &line[at + 1..];
             if gap
                 && before.contains(char::is_alphanumeric)
                 && next.starts_with(|c: char| c.is_ascii_digit() || c == '(')
                 && numbered(next).is_some_and(|(_, rest)| !rest.is_empty())
             {
-                out.push(before.trim().to_owned());
-                from = at + 1;
+                starts.push(at + 1);
             }
         }
     }
-    out.push(line[from..].trim().to_owned());
-    out
+    let ends = starts.iter().skip(1).copied().chain([line.len()]);
+    let parts = starts.iter().zip(ends);
+    parts.map(|(a, b)| (*a, line[*a..b].trim())).collect()
 }
 
-/// The line without places for a name or a date beside something else.
+/// `line` cut where the columns above it start. `None` when it does not say where.
+fn cut<'a>(line: &'a str, starts: &[usize]) -> Option<Vec<&'a str>> {
+    let mut cuts = vec![0];
+    for start in &starts[1..] {
+        let found = (2..line.len())
+            .filter(|at| line.is_char_boundary(*at) && line[..*at].ends_with("  "))
+            .filter(|at| !line[*at..].starts_with(' ') && at.abs_diff(*start) <= MAX_SHIFT)
+            .min_by_key(|at| at.abs_diff(*start))?;
+        cuts.push(found);
+    }
+    let ends = cuts.iter().skip(1).copied().chain([line.len()]);
+    cuts.iter()
+        .zip(ends)
+        .map(|(a, b)| line.get(*a..b).map(str::trim))
+        .collect()
+}
+
+/// The line without places for a name or a date, also beside something else.
 fn without_places(line: &str) -> String {
-    if line.len() > MAX_TIDY || !line.contains("  ") && !line.contains('|') {
+    if line.len() > MAX_TIDY {
         return line.to_owned();
     }
+    let line = without_fields(line);
     // "3. 3 + 4 = ___    Name: ____"
-    let kept: Vec<&str> = line
-        .split("   ")
-        .filter(|part| !only_fields(part))
-        .collect();
+    let empty = |part: &&str| part.trim().is_empty() || !without_fields(part).is_empty();
+    if line.split("   ").all(|part| empty(&part)) {
+        return line.to_owned();
+    }
+    let kept: Vec<&str> = line.split("   ").filter(empty).collect();
     kept.join("   ").trim().to_owned()
 }
 
@@ -304,16 +316,6 @@ fn end_of_questions(lines: &[String]) -> Option<usize> {
     let at = lines.iter().position(|l| starts(l))?;
     lines[at + 1..].iter().all(small).then_some(at)
 }
-
-fn story_start(line: &str) -> Option<&str> {
-    let (label, rest) = line.split_once(':')?;
-    matches!(
-        label.trim().to_ascii_lowercase().as_str(),
-        "story" | "passage" | "text" | "the story" | "short story"
-    )
-    .then(|| rest.trim())
-}
-
 fn asks(line: &str) -> bool {
     line.contains('?')
         || line.contains("___")
@@ -325,425 +327,552 @@ fn only_numbers(line: &str) -> bool {
     line.contains(|c: char| c.is_ascii_digit()) && !line.contains(char::is_alphabetic)
 }
 
-/// Questions under the same directions.
-#[derive(Default)]
-struct Section {
-    /// Directions that are understood, and what they say.
-    directions: Vec<String>,
-    kinds: Vec<Direction>,
-    /// Lines in this section that are not understood.
-    own: Vec<String>,
-    /// The ones that may reach its questions, also from the sections beside it.
-    unclear: Vec<String>,
-    story: Option<String>,
-    /// Whether a question came already.
-    used: bool,
-}
-
-#[derive(Default)]
-struct Page {
-    /// Parts that ask something.
-    blocks: Vec<Block>,
-    sections: Vec<Section>,
-    stories: Vec<String>,
-    /// Lines that are understood and ask nothing.
-    other: Vec<String>,
-    /// The rubric or answer key at the end.
-    end: Vec<String>,
-    /// Lines of questions that the grown-up said change nothing.
-    settled: Vec<String>,
-}
-
-impl Page {
-    fn section(&mut self) -> &mut Section {
-        if self.sections.is_empty() {
-            self.sections.push(Section::default());
-        }
-        self.sections.last_mut().expect("never empty")
-    }
-
-    /// The section for a line that is no question. After a question it is a new one.
-    fn fresh(&mut self) -> &mut Section {
-        if self.section().used {
-            self.sections.push(Section::default());
-        }
-        self.section()
-    }
-
-    fn question(&mut self, number: String, line: &str) -> &mut Block {
-        self.section().used = true;
-        self.blocks.push(Block {
-            number,
-            lines: if line.is_empty() {
-                Vec::new()
-            } else {
-                vec![line.to_owned()]
-            },
-            section: self.sections.len() - 1,
-            loose: Vec::new(),
-            unnumbered: false,
-        });
-        self.blocks.last_mut().expect("just added")
-    }
-
-    /// The number for a question that has none.
-    fn next_number(&self) -> String {
-        (self.blocks.len() + 1).to_string()
-    }
-
-    /// Lets every line that is not understood reach the questions it may be about: its own
-    /// section, the one before it, and the whole page when it stands before the first question
-    /// or after the last one.
-    fn spread(&mut self) {
-        // A direction after the last question is for the questions above.
-        if let Some(last) = self.sections.last_mut().filter(|s| !s.used)
-            && last.kinds.iter().any(|k| *k != Direction::Any)
-        {
-            last.own.append(&mut last.directions);
-        }
-        let all: Vec<Vec<String>> = self.sections.iter().map(|s| s.own.clone()).collect();
-        let last_used = self.sections.iter().rposition(|s| s.used).unwrap_or(0);
-        for (at, section) in self.sections.iter_mut().enumerate() {
-            section.unclear = all
-                .iter()
-                .enumerate()
-                .filter(|(from, _)| {
-                    *from == 0 || *from == at || *from == at + 1 || *from > last_used
-                })
-                .flat_map(|(_, lines)| lines.iter().cloned())
-                .collect();
-        }
-    }
-}
-
-/// `Part 2: Add.` gives `Add.`
-fn after_part(line: &str) -> Option<&str> {
-    if is_part(line) {
-        return Some("");
-    }
-    line.match_indices([':', '.', '-'])
-        .take_while(|(at, _)| *at <= MAX_PART)
-        .map(|(at, sign)| (&line[..at], &line[at + sign.len()..]))
-        .find(|(part, _)| is_part(part))
-        .map(|(_, rest)| rest.trim())
-}
-
-/// What a line alone tells the child to do, when all of it is understood.
-fn directs(line: &str) -> Option<Vec<Direction>> {
-    direction(line).or_else(|| {
-        let counts = line.chars().all(|c| c.is_ascii() && c != '*') && counted_noun(line).is_ok();
-        counts.then(|| vec![Direction::Count])
-    })
-}
-
 fn is_example(line: &str) -> bool {
     let w = words(line);
-    let first = w.first().map_or("", String::as_str);
-    matches!(first, "example" | "examples" | "ex")
-        || w.starts_with(&["for".into(), "example".into()])
+    matches!(
+        w.first().map_or("", String::as_str),
+        "example" | "examples" | "ex"
+    ) || w.starts_with(&["for".into(), "example".into()])
+}
+
+/// Short words next to each other: "dog    rock    tree".
+fn is_row(line: &str) -> bool {
+    !line.contains('|')
+        && segments(line).count() > 1
+        && segments(line).all(|s| words(s).len() <= 3 && !is_task(s) && !asks(s))
 }
 
 /// Only room for an answer, or a part of a list of choices.
 fn belongs_to_question(line: &str) -> bool {
     line.starts_with('|')
         || line.starts_with("___")
-        // "dog    rock    tree"
-        || segments(line).count() > 1 && segments(line).all(|s| words(s).len() <= 2 && !is_task(s))
         || bullet(line).is_some()
         || option_line(line).is_some()
         || !line.contains(char::is_alphanumeric)
 }
 
-/// Every word of a title starts with a capital letter.
-fn looks_like_title(line: &str) -> bool {
-    let all: Vec<&str> = line.split_whitespace().collect();
-    all.len() > 2
-        && all.iter().all(|w| {
-            w.starts_with(|c: char| !c.is_lowercase())
-                || matches!(
-                    *w,
-                    "of" | "the" | "a" | "an" | "and" | "in" | "to" | "is" | "for"
-                )
-        })
+/// Whether lines tell a story: a few sentences, or the lines of a poem, and no orders.
+fn is_story(lines: &[String]) -> bool {
+    let text = lines.join(" ");
+    let all = sentences(&text);
+    let count = words(&text).len();
+    let told = all.len() >= 3 && count >= 9 || all.len() == 2 && count >= 15;
+    let poem = lines.len() >= 4 && count >= 4 * lines.len() && !lines.iter().any(|l| is_row(l));
+    (told || poem) && !all.iter().any(|s| is_task(s)) && !text.contains(['_', '=', '|'])
 }
 
-fn split_page(raw: &[String], checked: &Checked) -> Page {
-    let end = end_of_questions(raw).unwrap_or(raw.len());
-    let lines: Vec<String> = raw[..end].iter().flat_map(|line| columns(line)).collect();
-    let mut walk = Walk {
-        has_numbers: lines.iter().any(|l| numbered(l).is_some()),
-        lines: &lines,
-        checked,
-        page: Page {
-            end: raw[end..]
-                .iter()
-                .filter(|l| !l.is_empty())
-                .cloned()
-                .collect(),
-            settled: checked.harmless(),
-            ..Page::default()
-        },
-        at: 0,
-        open: false,
-        in_story: false,
-    };
-    let mut gap = false;
-    while let Some(line) = lines.get(walk.at) {
-        walk.at += 1;
-        if line.is_empty() {
-            // Without numbers, an empty line ends a question.
-            walk.open &= walk.has_numbers;
-            gap = true;
-            continue;
-        }
-        let line = without_places(line);
-        if !line.is_empty() && !only_fields(&line) {
-            walk.line(&line, std::mem::take(&mut gap));
-        }
+/// Two sentences are enough after "Read the story.", when they only tell something.
+fn is_short_story(lines: &[String]) -> bool {
+    let text = lines.join(" ");
+    let all = sentences(&text);
+    all.len() >= 2
+        && words(&text).len() >= 8
+        && all.iter().all(|s| s.ends_with('.') && !is_task(s))
+        && !text.contains(['_', '=', '|', '!'])
+}
+
+fn story_start(line: &str) -> Option<&str> {
+    let (label, rest) = line.split_once(':')?;
+    let label = label.trim().to_ascii_lowercase();
+    matches!(
+        label.as_str(),
+        "story" | "passage" | "the story" | "short story"
+    )
+    .then(|| rest.trim())
+}
+
+/// One question with its lines.
+struct Block {
+    number: String,
+    lines: Vec<String>,
+    section: usize,
+    /// Why the grown-up has to look, whatever the question is.
+    doubt: Option<String>,
+}
+
+/// Questions under the same lines.
+#[derive(Clone, Default)]
+struct Section {
+    /// Lines of its own, and what they are.
+    lines: Vec<(String, Kind)>,
+    story: Option<String>,
+    /// Words to choose from, for all its questions.
+    bank: Vec<String>,
+    /// Whether a question came already.
+    used: bool,
+}
+
+impl Section {
+    /// Nothing but directions for sums and for counting.
+    fn is_plain(&self) -> bool {
+        use Direction::{Add, Count, Missing, Solve, Subtract};
+        self.story.is_none()
+            && self.lines.iter().all(|(_, kind)| {
+                matches!(kind, Kind::Known(all) if all.iter().all(|d| matches!(d, Add | Count | Missing | Solve | Subtract)))
+            })
     }
-    walk.end_story();
-    let mut page = walk.page;
-    page.section();
-    page.stories.retain(|s| !s.is_empty());
-    page
+
+    fn directs(&self) -> bool {
+        self.lines.iter().any(|(_, kind)| *kind != Kind::Title)
+    }
+
+    fn directions(&self) -> impl Iterator<Item = &(String, Kind)> {
+        self.lines.iter().filter(|(_, kind)| *kind != Kind::Title)
+    }
+
+    fn known(&self) -> Vec<Direction> {
+        let known = self.lines.iter().filter_map(|(_, kind)| match kind {
+            Kind::Known(all) => Some(all.clone()),
+            _ => None,
+        });
+        known.flatten().collect()
+    }
 }
 
-/// Goes down the page line by line. Each line ends up in a question, in a story, among the
-/// directions, or in the list for the grown-up.
-struct Walk<'a> {
-    lines: &'a [String],
-    checked: &'a Checked,
-    has_numbers: bool,
+#[derive(Default)]
+struct Page {
+    blocks: Vec<Block>,
+    sections: Vec<Section>,
+}
+
+/// Goes down the page line by line.
+#[derive(Default)]
+struct Walk {
     page: Page,
-    /// The next line.
-    at: usize,
+    has_numbers: bool,
     /// Whether the next line may still belong to the last question.
     open: bool,
-    in_story: bool,
+    /// Lines between two empty lines that are in no question.
+    paragraph: Vec<String>,
+    /// Whether the paragraph starts right under a question.
+    close: bool,
+    /// The questions beside each other on the last numbered line, and where they start.
+    row: Vec<(usize, usize)>,
 }
 
-impl Walk<'_> {
-    fn line(&mut self, line: &str, gap: bool) {
-        if let Some((number, rest)) = numbered(line) {
-            self.end_story();
-            self.page.question(number, rest);
-            self.open = true;
-            return;
+impl Walk {
+    fn section(&mut self) -> &mut Section {
+        if self.page.sections.last().is_none_or(|s| s.used) {
+            self.page.sections.push(Section::default());
         }
-        if is_example(line) {
-            return self.unclear(line);
+        self.page.sections.last_mut().expect("just added")
+    }
+
+    fn question(&mut self, number: String, line: &str) -> &mut Block {
+        if self.page.sections.is_empty() {
+            self.page.sections.push(Section::default());
         }
-        let mut text = line;
-        if let Some(rest) = after_part(line) {
-            self.end_story();
-            self.open = false;
-            self.page.fresh();
-            text = rest;
-            if rest.is_empty() {
-                return self.page.other.push(line.to_owned());
+        let section = self.page.sections.len() - 1;
+        self.page.sections[section].used = true;
+        self.open = true;
+        self.page.blocks.push(Block {
+            number,
+            lines: Some(line.to_owned())
+                .into_iter()
+                .filter(|l| !l.is_empty())
+                .collect(),
+            section,
+            doubt: None,
+        });
+        self.page.blocks.last_mut().expect("just added")
+    }
+
+    fn line(&mut self, line: &str, gap: bool, next: &[String]) {
+        let parts = columns(line);
+        if numbered(line).is_some() {
+            self.end_paragraph();
+            self.row.clear();
+            for (at, part) in parts {
+                if let Some((number, rest)) = numbered(part) {
+                    self.question(number, rest);
+                    self.row.push((at, self.page.blocks.len() - 1));
+                }
             }
-        }
-        if self.open && self.continues(text, gap) {
             return;
+        }
+        if self.open && self.continues(line, gap, next) {
+            return;
+        }
+        if self.paragraph.is_empty() {
+            self.close = !gap && self.open;
         }
         self.open = false;
-        if self.in_story && !self.ends_story(text, gap) {
-            return self.add_to_story(text);
+        let blank = line.contains("___") || only_numbers(line) || line.ends_with('=');
+        let ends = line.ends_with('?');
+        let new = self.paragraph.is_empty() || !self.has_numbers;
+        let asked =
+            blank || ends && new || !self.has_numbers && is_task(line) && direction(line).is_none();
+        if !asked || is_example(line) || ends && is_title(line) && self.page.blocks.is_empty() {
+            return self.paragraph.push(line.to_owned());
         }
-        if let Some(story) = story_start(text) {
-            self.end_story();
-            self.page.fresh().story = Some(story.to_owned());
-            self.in_story = true;
-        } else if let Some(kinds) = directs(text) {
-            self.end_story();
-            self.in_story = kinds.contains(&Direction::Read);
-            let section = self.page.fresh();
-            section.kinds.extend(kinds);
-            section.directions.push(line.to_owned());
-            self.page.other.push(line.to_owned());
-        } else if is_heading(text) {
-            self.end_story();
-            self.page.fresh();
-            self.page.other.push(line.to_owned());
-        } else {
-            self.question_or_unclear(line, text);
+        // "Circle the word that rhymes." may be about the rows under it.
+        let leads = !self.has_numbers
+            && !blank
+            && next
+                .iter()
+                .find(|l| !l.is_empty())
+                .is_some_and(|l| is_row(l));
+        if leads {
+            return self.paragraph.push(line.to_owned());
         }
+        self.end_paragraph();
+        let number = (self.page.blocks.len() + 1).to_string();
+        let doubt = (self.has_numbers && ends).then(|| NO_NUMBER.to_owned());
+        self.row.clear();
+        self.question(number, line).doubt = doubt;
     }
 
     /// Whether `line` is a part of the question above it, which it is added to then.
-    fn continues(&mut self, line: &str, gap: bool) -> bool {
-        let next_is_numbered = self
-            .lines
-            .get(self.at..)
-            .unwrap_or_default()
-            .iter()
-            .find(|l| !l.is_empty())
-            .is_some_and(|l| numbered(l).is_some());
-        let Some(block) = self.page.blocks.last_mut() else {
+    fn continues(&mut self, line: &str, gap: bool, next: &[String]) -> bool {
+        let Some(block) = self.page.blocks.last_mut().filter(|_| !is_example(line)) else {
             return false;
         };
         let complete = block
             .lines
             .iter()
             .any(|l| asks(l) || option_line(l).is_some() || bullet(l).is_some());
-        let own = belongs_to_question(line);
-        let for_sums = |k: &Direction| {
-            matches!(
-                k,
-                Direction::Solve | Direction::Add | Direction::Subtract | Direction::Missing
-            )
-        };
+        let own = belongs_to_question(line) || is_row(line) && !gap;
+        if self.row.len() > 1 && (own || !gap && !complete) {
+            let starts: Vec<usize> = self.row.iter().map(|r| r.0).collect();
+            let parts = cut(line, &starts);
+            for (i, (_, at)) in self.row.iter().enumerate() {
+                let block = &mut self.page.blocks[*at];
+                match &parts {
+                    Some(parts) if !parts[i].is_empty() => block.lines.push(parts[i].to_owned()),
+                    None if line.contains(char::is_alphanumeric) => {
+                        block.doubt = Some(COLUMNS.to_owned());
+                        if i == 0 {
+                            block.lines.push(line.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
+        if own {
+            block.lines.push(line.to_owned());
+            return true;
+        }
+        let sum_next = next
+            .iter()
+            .find(|l| !l.is_empty())
+            .is_some_and(|l| numbered(l).is_some() == self.has_numbers);
         // "Subtract." right under the last sum is for the sums below it.
-        if complete
-            && !own
-            && next_is_numbered
-            && directs(line).is_some_and(|kinds| kinds.iter().all(for_sums))
+        if gap && !block.lines.is_empty()
+            || !self.has_numbers && complete && asks(line)
+            || complete && sum_next && direction(line).is_some()
         {
             return false;
         }
-        // "Page 1 of 2" right under a question.
-        if complete && !own && is_heading(line) {
+        // "honey" and "milk" under "What do bees make?"
+        let choice = words(line).len() <= 4 && !is_task(line) && !line.ends_with(['.', '!']);
+        let asked = block.lines.iter().any(|l| l.contains('?'));
+        if complete && !asks(line) && !(choice && asked) {
             return false;
-        }
-        // Without numbers each line asks its own question.
-        if !self.has_numbers && complete && !own && asks(line) {
-            return false;
-        }
-        if gap && !own && !block.lines.is_empty() && (complete || !asks(line)) {
-            return false;
-        }
-        let ended = block
-            .lines
-            .last()
-            .is_some_and(|l| l.ends_with(['.', '!', '?', ':', '_']));
-        if !own && (complete && !asks(line) || ended) {
-            block.loose.push(line.to_owned());
         }
         block.lines.push(line.to_owned());
         true
     }
 
-    fn ends_story(&self, line: &str, gap: bool) -> bool {
-        let started = self.page.sections.last().is_some_and(|s| s.story.is_some());
-        story_start(line).is_some()
-            || line.contains("___")
-            || !self.has_numbers && line.ends_with('?')
-            || line.starts_with(char::is_alphabetic) && (is_task(line) || directs(line).is_some())
-            || started && gap && is_heading(line)
-    }
-
-    fn add_to_story(&mut self, line: &str) {
-        let story = self.page.section().story.get_or_insert_default();
-        if !story.is_empty() {
-            story.push('\n');
-        }
-        story.push_str(line);
-    }
-
-    fn end_story(&mut self) {
-        if std::mem::take(&mut self.in_story)
-            && let Some(story) = &mut self.page.section().story
-        {
-            *story = tidy_story(story);
-            let story = story.clone();
-            self.page.stories.push(story);
-        }
-    }
-
-    fn question_or_unclear(&mut self, line: &str, text: &str) {
-        let number = self.page.next_number();
-        let sum_or_gap = only_numbers(text) || asks(text) && !text.contains('?');
-        if sum_or_gap || text.contains("___") {
-            self.end_story();
-            self.page.question(number, line);
-            self.open = true;
-        } else if text.contains('?') {
-            self.end_story();
-            let first = self.page.blocks.is_empty();
-            if first && (self.has_numbers || looks_like_title(text)) {
-                self.unclear(line);
-            } else {
-                if self.has_numbers {
-                    self.unclear(line);
+    /// Puts the lines since the last empty line where they belong.
+    fn end_paragraph(&mut self) {
+        let mut lines: Vec<String> = Vec::new();
+        for line in std::mem::take(&mut self.paragraph) {
+            // A sentence goes on in the next line.
+            match lines.last_mut() {
+                Some(last)
+                    if line.starts_with(char::is_lowercase)
+                        && !last.ends_with(['.', '?', '!'])
+                        && !is_row(last) =>
+                {
+                    last.push(' ');
+                    last.push_str(&line);
                 }
-                self.page.question(number, line).unnumbered = self.has_numbers;
-                self.open = !self.has_numbers;
+                _ => lines.push(line),
             }
-        } else if !self.has_numbers && is_task(text) {
-            self.end_story();
-            // It may also be a direction for what follows.
-            self.page.question(number, line).loose = vec![line.to_owned()];
-            self.open = true;
+        }
+        if lines.is_empty() {
+            return;
+        }
+        // The last question, or all that stand beside it.
+        let count = self.page.blocks.len();
+        let close = if self.close {
+            count - self.row.len().max(1)..count
         } else {
-            self.unclear(line);
+            0..0
+        };
+        self.close = false;
+        let section = self.section();
+        // "Read the story." may stand right above the story.
+        let known = |l: &String| matches!(kind(l), Kind::Known(_));
+        let start = lines.iter().take_while(|l| known(l)).count();
+        let end = lines.len() - lines[start..].iter().rev().take_while(|l| known(l)).count();
+        let mut story = lines[start..end].to_vec();
+        let label = story
+            .first()
+            .and_then(|l| story_start(l))
+            .map(str::to_owned);
+        if let Some(rest) = &label {
+            story[0].clone_from(rest);
         }
-    }
-
-    /// A line that is not understood, with the lines right under it. The grown-up may have said
-    /// what it is.
-    fn unclear(&mut self, line: &str) {
-        let mut all = line.to_owned();
-        let example = is_example(line);
-        while let Some(next) = self.lines.get(self.at) {
-            let other = next.is_empty()
-                || numbered(next).is_some()
-                || !example
-                    && (asks(next)
-                        || after_part(next).is_some()
-                        || directs(next).is_some()
-                        || story_start(next).is_some()
-                        || is_task(next));
-            if other {
-                break;
-            }
-            all.push('\n');
-            all.push_str(next);
-            self.at += 1;
-        }
-        self.end_story();
-        self.open = false;
-        let section = self.page.fresh();
-        match self.checked.line(&all) {
-            Some(LineIs::Nothing) => self.page.other.push(all),
-            Some(LineIs::Story) => {
-                section.story = Some(all.clone());
-                self.page.stories.push(all);
-            }
-            None => section.own.push(all),
-        }
-    }
-}
-
-/// Whether a question has a word that is not in its own story but in another one on the page:
-/// "Who has a red hat?" after the second story, when only the first one tells of red things.
-fn fits_another_story(question: &str, own: &str, stories: &[String]) -> bool {
-    const SMALL: [&str; 44] = [
-        "a", "an", "the", "is", "are", "was", "were", "am", "be", "has", "have", "had", "do",
-        "does", "did", "can", "will", "in", "on", "at", "of", "to", "for", "from", "with", "by",
-        "and", "or", "not", "he", "she", "it", "they", "his", "her", "their", "its", "who", "what",
-        "where", "when", "why", "how", "story",
-    ];
-    let words = |t: &str| -> Vec<String> {
-        t.to_lowercase()
-            .replace("'s", "")
-            .replace("\u{2019}s", "")
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty() && !SMALL.contains(w))
-            .map(str::to_owned)
-            .collect()
-    };
-    let own_words = words(own);
-    let mut missing = words(question);
-    missing.retain(|w| !own_words.contains(w));
-    !missing.is_empty()
-        && stories
+        let announced = section
+            .lines
             .iter()
-            .filter(|s| s.as_str() != own)
-            .any(|s| words(s).iter().any(|w| missing.contains(w)))
+            .any(|(l, _)| kind(l) == Kind::Known(vec![Direction::Read]));
+        let told = label.is_some() || is_story(&story) || announced && is_short_story(&story);
+        let mut asked = None;
+        for (i, line) in lines.iter().enumerate() {
+            if told && (start..end).contains(&i) {
+                continue;
+            }
+            // "Word Box:  jump   milk   red"
+            let named = |label: &str| words(label).len() <= 3;
+            let row = match line.split_once(':') {
+                Some((label, rest)) if named(label) && is_row(rest.trim()) => rest.trim(),
+                _ => line,
+            };
+            let words: Vec<String> = segments(row).map(str::to_owned).collect();
+            let bank = is_row(row) && words.len() > 2;
+            // "Circle the things a plant needs." with the things right under it.
+            if bank
+                && let Some((told, Kind::Unknown)) = section.lines.last()
+                && is_picking(told)
+            {
+                asked = Some(format!("{told}\n{line}"));
+                section.lines.pop();
+                continue;
+            }
+            let kind = if bank { Kind::Title } else { kind(line) };
+            if bank {
+                section.bank.extend(words);
+            }
+            section.lines.push((line.clone(), kind));
+        }
+        if told {
+            let text = story.join("\n");
+            let text = text.trim().trim_matches('"').trim();
+            let all = section.story.get_or_insert_default();
+            if !all.is_empty() {
+                all.push_str("\n\n");
+            }
+            all.push_str(text);
+        }
+        let unknown = section
+            .lines
+            .iter()
+            .find(|(_, kind)| *kind == Kind::Unknown)
+            .map(|l| l.0.clone());
+        if let Some(line) = unknown {
+            for block in &mut self.page.blocks[close] {
+                block.doubt = Some(not_understood(&line));
+            }
+        }
+        if let Some(asked) = asked {
+            let number = (self.page.blocks.len() + 1).to_string();
+            self.question(number, &asked);
+            self.open = false;
+        }
+    }
 }
 
-fn tidy_story(text: &str) -> String {
-    text.trim().trim_matches('"').trim().to_owned()
+pub(super) fn not_understood(line: &str) -> String {
+    let mut short: String = line.chars().take(MAX_QUOTE).collect();
+    if short.len() < line.len() {
+        short.push_str("...");
+    }
+    format!("I do not understand this line of the page, and it may change the answer: \"{short}\"")
+}
+
+impl Page {
+    /// The page, and the rubric or answer key after it.
+    fn split(raw: &[String]) -> (Self, Vec<String>) {
+        let end = end_of_questions(raw).unwrap_or(raw.len());
+        let lines: Vec<String> = raw[..end].iter().map(|l| without_places(l)).collect();
+        let mut walk = Walk {
+            has_numbers: lines.iter().any(|l| numbered(l).is_some()),
+            ..Walk::default()
+        };
+        let mut gap = false;
+        for (at, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                walk.end_paragraph();
+                // Without numbers, an empty line ends a question. A place for a name does not.
+                walk.open &= walk.has_numbers || !raw[at].is_empty();
+                gap = gap || raw[at].is_empty();
+            } else {
+                walk.line(line, std::mem::take(&mut gap), &lines[at + 1..]);
+            }
+        }
+        walk.end_paragraph();
+        let mut page = walk.page;
+        page.hand_down();
+        let rest = raw[end..].iter().filter(|l| !l.is_empty()).cloned();
+        (page, rest.collect())
+    }
+
+    /// Directions hold until there are new ones, and so does a story.
+    fn hand_down(&mut self) {
+        // The words to choose from may stand at the end.
+        if let Some(last) = self.sections.last().filter(|s| !s.used) {
+            let bank = last.bank.clone();
+            for section in self.sections.iter_mut().filter(|s| s.bank.is_empty()) {
+                section.bank.clone_from(&bank);
+            }
+        }
+        // What stands at the top of the page, above the first direction, is for all its parts.
+        let first = self.sections.first().map_or(&[][..], |s| &s.lines[..]);
+        let end = first.iter().rposition(|(_, kind)| *kind != Kind::Title);
+        let top: Vec<(String, Kind)> = first[..end.unwrap_or(0)]
+            .iter()
+            .filter(|(_, kind)| *kind == Kind::Unknown)
+            .cloned()
+            .collect();
+        for at in 1..self.sections.len() {
+            if self.sections[at].directs() {
+                self.sections[at].lines.splice(0..0, top.iter().cloned());
+            }
+            let (before, here) = self.sections.split_at_mut(at);
+            let (before, here) = (&before[at - 1], &mut here[0]);
+            if here.story.is_none() {
+                here.story.clone_from(&before.story);
+            }
+            if here.used && !here.directs() {
+                let lines = before.directions().cloned();
+                here.lines.splice(0..0, lines.collect::<Vec<_>>());
+                if here.bank.is_empty() {
+                    here.bank.clone_from(&before.bank);
+                }
+            }
+        }
+    }
+
+    /// Everything that stands in no question and above none.
+    fn notes(&self, rest: &[String], notes: &mut Vec<String>) {
+        let mut other: Vec<&str> = Vec::new();
+        for section in &self.sections {
+            for (line, kind) in &section.lines {
+                if *kind == Kind::Title || !section.used {
+                    other.push(line);
+                }
+            }
+            if let (false, Some(story)) = (section.used, &section.story)
+                && !self
+                    .sections
+                    .iter()
+                    .any(|s| s.used && s.story.as_ref() == Some(story))
+            {
+                other.push(story);
+            }
+        }
+        if !other.is_empty() {
+            notes.push(format!("Also on the page: {}", other.join(" / ")));
+        }
+        if !rest.is_empty() {
+            notes.push(format!(
+                "I left out the part after the questions (rubric or answer key): {}",
+                rest.join("\n")
+            ));
+        }
+    }
+
+    /// The questions in one block, each with the reason why the grown-up should do it.
+    fn read(&self, block: &Block) -> Vec<Card> {
+        let section = &self.sections[block.section];
+        let directions: Vec<&str> = section.directions().map(|(l, _)| l.as_str()).collect();
+        let mut around = Around {
+            told: without_label(directions.last().copied().unwrap_or_default()).to_owned(),
+            bank: section.bank.clone(),
+            before: None,
+        };
+        let pieces = split_pieces(&block.lines);
+        let mut cards: Vec<Card> = Vec::new();
+        for piece in &pieces {
+            let made = read_piece(piece, &around);
+            around.before = match &made[..] {
+                [card] => counted(card),
+                _ => None,
+            };
+            cards.extend(made);
+        }
+        if cards.is_empty() {
+            cards.push(on_paper(&format!("Question {}", block.number), NO_WORDS));
+        }
+        let broken = pieces.len() > 1 && cards.iter().any(|c| c.task == Task::Paper);
+        for card in &mut cards {
+            card.above = directions.join("\n");
+            if card.answer.is_none() {
+                card.story.clone_from(&section.story);
+            }
+            let open = [UNKNOWN, PAPER].map(|why| Stand::Kept(why.into()));
+            if (card.stand == Stand::Check || open.contains(&card.stand))
+                && let Some(why) = self.doubt(block, card, broken)
+            {
+                // Another line may change the number.
+                card.answer = None;
+                card.stand = Stand::Kept(why);
+            }
+            if let Task::Choose { many, options } = &mut card.task
+                && !*many
+                && section.known().contains(&Direction::All)
+                && options.len() > 2
+            {
+                *many = true;
+                card.show.push_str(" Tap all the right ones.");
+                card.say.push_str(" Tap all the right ones.");
+            }
+        }
+        cards
+    }
+
+    fn doubt(&self, block: &Block, card: &Card, broken: bool) -> Option<String> {
+        let section = &self.sections[block.section];
+        if block.doubt.is_some() {
+            return block.doubt.clone();
+        }
+        // A line after the last question is for the questions above it.
+        let late = self.sections.last().filter(|s| !s.used);
+        let late = late.into_iter().flat_map(Section::directions);
+        let heard = words(&format!("{} {}", card.show, card.source));
+        let from_bank =
+            matches!(&card.task, Task::Choose { options, .. } if *options == section.bank);
+        // What nobody can tap or say has no other problems.
+        let asked = card.task != Task::Paper;
+        let signs = matches!(&card.task, Task::Choose { options, .. } if options[0] == "<");
+        let unknown = section
+            .directions()
+            .filter(|(line, kind)| {
+                // The question says it itself, or it only tells where the choices are.
+                let said = words(without_label(line))
+                    .iter()
+                    .all(|w| heard.contains(w) || is_task(w));
+                let place = from_bank
+                    && words(line)
+                        .iter()
+                        .any(|w| matches!(w.as_str(), "word" | "words"));
+                let place = place || signs && line.contains('<');
+                *kind == Kind::Unknown && !said && !place
+            })
+            .chain(late)
+            .next();
+        if let Some((line, _)) = unknown {
+            return Some(not_understood(line));
+        }
+        let known = section.known();
+        if known.contains(&Direction::Read) && card.story.is_none() && card.answer.is_none() {
+            return Some(NO_STORY.into());
+        }
+        if !asked {
+            return None;
+        }
+        if broken {
+            return Some(PART.into());
+        }
+        if !fits_under(&known, card) {
+            return Some(NOT_TOGETHER.into());
+        }
+        leans(card, from_bank).map(str::to_owned)
+    }
 }
 
 // Pieces
@@ -751,23 +880,23 @@ fn tidy_story(text: &str) -> String {
 #[derive(Default)]
 pub(super) struct Piece {
     pub text: String,
-    /// Choices with a letter or a box.
+    /// The choices.
     pub options: Vec<String>,
-    pub bullets: Vec<String>,
     pub table: bool,
+    /// What the answer is counted in, when it stands after the place for the answer.
+    pub unit: String,
 }
 
 impl Piece {
     pub fn source(&self) -> String {
-        let mut out = self.text.clone();
-        for (mark, items) in [("", &self.options), ("- ", &self.bullets)] {
-            for item in items {
-                for part in ["\n", mark, item] {
-                    out.push_str(part);
-                }
-            }
-        }
-        out.trim().to_owned()
+        let lines = std::iter::once(&self.text)
+            .chain(&self.options)
+            .chain(std::iter::once(&self.unit));
+        let lines: Vec<&str> = lines
+            .map(String::as_str)
+            .filter(|l| !l.is_empty())
+            .collect();
+        lines.join("\n")
     }
 }
 
@@ -839,50 +968,52 @@ fn option_marks(line: &str) -> Vec<(usize, usize)> {
     marks
 }
 
-fn split_pieces(block: &Block) -> (Vec<Piece>, Option<String>) {
+/// Choices on lines of their own: with a mark, in a row, or a word or two on each line.
+fn choices(line: &str) -> Option<Vec<String>> {
+    bullet(line)
+        .map(|item| vec![item.to_owned()])
+        .or_else(|| option_line(line))
+}
+
+fn split_pieces(lines: &[String]) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = vec![Piece::default()];
-    let mut story: Option<String> = None;
-    let mut in_story = false;
-    for line in &block.lines {
+    for line in lines {
         let line = line.as_str();
-        if line.starts_with('|') {
-            if let Some(piece) = pieces.last_mut() {
-                piece.table = true;
-                piece.text.push('\n');
-                piece.text.push_str(line);
-            }
-            continue;
-        }
-        if let Some(rest) = story_start(line) {
-            story = Some(rest.to_owned());
-            in_story = !rest.ends_with('"');
-            continue;
-        }
         let piece = pieces.last_mut().expect("never empty");
-        if let Some(item) = bullet(line) {
-            in_story = false;
-            piece.bullets.push(item.to_owned());
-        } else if let Some(items) = option_line(line) {
-            in_story = false;
+        let asked = piece.text.contains('?');
+        if line.starts_with('|') {
+            piece.table = true;
+            let all = format!("{}\n{line}", piece.text);
+            all.trim().clone_into(&mut piece.text);
+        } else if let Some(items) = choices(line) {
             piece.options.extend(items);
-        } else if in_story && !asks(line) {
-            let text = story.get_or_insert_default();
-            text.push(' ');
-            text.push_str(line);
-        } else {
-            in_story = false;
-            let done = !piece.options.is_empty() || !piece.bullets.is_empty();
-            if done || piece.text.ends_with("___") || piece.text.ends_with('?') {
-                pieces.push(Piece {
-                    text: line.to_owned(),
-                    ..Piece::default()
-                });
-            } else if !piece.text.is_empty() {
-                piece.text.push('\n');
-                piece.text.push_str(line);
-            } else {
-                piece.text.push_str(line);
+        } else if (asked || is_picking(&piece.text)) && is_row(line) {
+            piece.options.extend(segments(line).map(str::to_owned));
+        } else if asked
+            && !asks(line)
+            && words(line).len() <= 4
+            && line.contains(char::is_alphanumeric)
+        {
+            piece.options.push(line.to_owned());
+        } else if piece.text.is_empty() && piece.options.is_empty() {
+            line.clone_into(&mut piece.text);
+        } else if !piece.options.is_empty() || piece.text.ends_with("___") || asked {
+            let bare = line.trim_matches(['_', ' ']);
+            // "___ trucks" is the place for the answer to "How many trucks are left?"
+            let unit = line.starts_with("___")
+                && !bare.contains(['_', '?', '='])
+                && words(bare).len() <= 2;
+            if unit {
+                piece.unit.push_str(bare);
+                continue;
             }
+            pieces.push(Piece {
+                text: line.to_owned(),
+                ..Piece::default()
+            });
+        } else {
+            piece.text.push('\n');
+            piece.text.push_str(line);
         }
     }
     let mut out = Vec::new();
@@ -894,30 +1025,35 @@ fn split_pieces(block: &Block) -> (Vec<Piece>, Option<String>) {
             if let Some(items) = option_line(&piece.text[at..]) {
                 piece.options = items;
                 piece.text.truncate(at);
+                piece.text.truncate(piece.text.trim_end().len());
             }
         }
         // "A. 8 + 5 = ___" has choices and no text.
-        let parts = if piece.table || piece.text.trim().is_empty() {
-            vec![piece.text.clone()]
-        } else {
-            split_after_blanks(&piece.text)
-        };
+        if piece.table || piece.text.trim().is_empty() {
+            out.push(piece);
+            continue;
+        }
+        let parts = split_after_blanks(&piece.text);
         let last = parts.len().saturating_sub(1);
         for (i, text) in parts.into_iter().enumerate() {
-            let mut part = Piece {
+            out.push(Piece {
                 text,
-                table: piece.table,
-                ..Piece::default()
-            };
-            if i == last {
-                part.options = std::mem::take(&mut piece.options);
-                part.bullets = std::mem::take(&mut piece.bullets);
-            }
-            out.push(part);
+                table: false,
+                unit: if i == last {
+                    std::mem::take(&mut piece.unit)
+                } else {
+                    String::new()
+                },
+                options: if i == last {
+                    std::mem::take(&mut piece.options)
+                } else {
+                    Vec::new()
+                },
+            });
         }
     }
     out.retain(|p| !p.source().is_empty());
-    (out, story.map(|s| tidy_story(&s)).filter(|s| !s.is_empty()))
+    out
 }
 
 /// `Count them: ___ If 3 more come, how many? ___` asks two things. `I see ___ cats` asks one.
@@ -934,7 +1070,9 @@ fn split_after_blanks(text: &str) -> Vec<String> {
                 .iter()
                 .any(|w| w.chars().count() > 1)
         };
-        if rest.starts_with(|c: char| c.is_uppercase()) && complete() {
+        // `"Let's play!" ___ Dad.` goes on after the gap.
+        let goes_on = rest.len() < 40 && rest.ends_with('.') && words(rest).len() <= 2;
+        if rest.starts_with(|c: char| c.is_uppercase()) && !goes_on && complete() {
             parts.push(text[from..end].trim().to_owned());
             from = end;
         }
@@ -942,277 +1080,6 @@ fn split_after_blanks(text: &str) -> Vec<String> {
     parts.push(text[from..].trim_start_matches(SPACE).trim().to_owned());
     parts.retain(|p| !p.is_empty());
     parts
-}
-
-/// Language detection can be wrong about a few words, so one plain English word is enough.
-fn has_english(text: &str) -> bool {
-    const PLAIN: [&str; 14] = [
-        "the", "is", "are", "what", "how", "many", "which", "does", "with", "your", "you", "do",
-        "there", "write",
-    ];
-    words(text).iter().any(|w| PLAIN.contains(&w.as_str()))
-}
-
-fn for_grown_up(card: &Card) -> bool {
-    matches!(card.task, Task::GrownUp { .. })
-}
-
-/// `2. For questions 3 to 6, write one less.` has a number and asks nothing itself.
-fn is_about_others(text: &str) -> bool {
-    const OTHERS: [&str; 10] = [
-        "question",
-        "questions",
-        "problem",
-        "problems",
-        "answer",
-        "answers",
-        "rest",
-        "below",
-        "above",
-        "following",
-    ];
-    let lower = text.to_lowercase();
-    let range = ["number ", "numbers "].iter().any(|word| {
-        lower
-            .match_indices(word)
-            .any(|(at, _)| lower[at + word.len()..].starts_with(|c: char| c.is_ascii_digit()))
-    });
-    !asks(text) && (range || words(text).iter().any(|w| OTHERS.contains(&w.as_str())))
-}
-
-/// `What do bees make?` with `honey` and `milk` on lines of their own, as a proposal.
-fn unmarked_choices(block: &Block, around: &Around) -> Option<Card> {
-    let (first, rest) = block.lines.split_first()?;
-    let options: Vec<String> = match rest {
-        [] => return None,
-        [one] => segments(one).map(str::to_owned).collect(),
-        more => more.to_vec(),
-    };
-    let short =
-        |o: &String| words(o).len() <= 4 && !is_task(o) && !o.contains(['?', '_', '=', '|']);
-    if options.len() < 2 || !options.iter().all(short) {
-        return None;
-    }
-    let piece = Piece {
-        text: first.clone(),
-        options,
-        ..Piece::default()
-    };
-    let looser = Around {
-        proposal: true,
-        ..around.clone()
-    };
-    match &read_piece(&piece, &looser)[..] {
-        [card] if !for_grown_up(card) => Some(card.clone()),
-        _ => None,
-    }
-}
-
-impl Page {
-    /// The cards of one question. When a line of it may be something else, and the question is
-    /// not understood, that line is added to the unclear ones.
-    fn read(&mut self, at: usize) -> Vec<Card> {
-        let block = &self.blocks[at];
-        let (pieces, own_story) = split_pieces(block);
-        let section = &self.sections[block.section];
-        let text = block.lines.join("\n");
-        let story = own_story.clone().or_else(|| section.story.clone());
-        let mut around = Around {
-            story: story.clone().filter(|s| !s.is_empty()),
-            heading: section.directions.last().cloned().unwrap_or_default(),
-            ..Around::default()
-        };
-        let mut cards: Vec<Card> = Vec::new();
-        for piece in &pieces {
-            let made = self.read_one(piece, &around, block);
-            around.before = match &made[..] {
-                [card] => counted(card),
-                _ => None,
-            };
-            cards.extend(made);
-        }
-        // The parts of one question belong together. When one of them cannot be asked, the
-        // grown-up gets them all.
-        if pieces.len() > 1 && cards.iter().any(for_grown_up) {
-            if cards
-                .iter()
-                .all(|c| !for_grown_up(c) || c.proposal.is_some())
-            {
-                cards = cards
-                    .into_iter()
-                    .map(|c| {
-                        if for_grown_up(&c) {
-                            c
-                        } else {
-                            proposed(&c, UNKNOWN)
-                        }
-                    })
-                    .collect();
-            } else {
-                let why = cards
-                    .iter()
-                    .find_map(|c| match &c.task {
-                        Task::GrownUp { why } if c.proposal.is_none() => Some(why.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                cards = vec![grown_up(&text, &why)];
-            }
-        }
-        if cards.is_empty() {
-            // A number with no text is often a picture that was not read.
-            cards.push(if text.is_empty() {
-                grown_up(&format!("Question {}", block.number), PICTURE)
-            } else {
-                grown_up(&text, UNKNOWN)
-            });
-        }
-        for card in &mut cards {
-            // Sums need no story.
-            if card.answer.is_none() {
-                card.story.clone_from(&around.story);
-            }
-            if let Some(offer) = &mut card.proposal
-                && offer.answer.is_none()
-                && offer.story.is_none()
-            {
-                offer.story.clone_from(&around.story);
-            }
-            if block.unnumbered && !for_grown_up(card) {
-                *card = proposed(card, NO_NUMBER);
-            }
-        }
-        let mut loose = block.loose.join("\n");
-        if let [only] = &mut cards[..]
-            && for_grown_up(only)
-            && only.proposal.is_none()
-            && let Some(found) = unmarked_choices(block, &around)
-        {
-            let source = only.source.clone();
-            *only = proposed(
-                &Card {
-                    source,
-                    story: only.story.clone(),
-                    ..found
-                },
-                UNKNOWN,
-            );
-            // Each line under it is one of the choices.
-            loose.clear();
-        }
-        if loose.is_empty() && is_about_others(&text) {
-            loose.clone_from(&text);
-        }
-        let section = block.section;
-        if cards.iter().any(for_grown_up) && !loose.is_empty() && !self.settled.contains(&loose) {
-            self.sections[section].own.push(loose);
-        }
-        if let Some(story) = own_story {
-            self.stories.push(story);
-        }
-        cards
-    }
-
-    /// One piece, read with all rules. What they refuse may still be proposed to the grown-up.
-    fn read_one(&self, piece: &Piece, around: &Around, block: &Block) -> Vec<Card> {
-        let section = &self.sections[block.section];
-        let source = piece.source();
-        let statement = Piece {
-            text: format!("{} True or False", piece.text.trim_end_matches(['_', ' '])),
-            ..Piece::default()
-        };
-        let judged = section.kinds.contains(&Direction::TrueFalse)
-            && piece.options.is_empty()
-            && !piece.text.to_lowercase().contains("true");
-        let made = read_piece(if judged { &statement } else { piece }, around);
-        let mut out = Vec::new();
-        for mut card in made {
-            if judged {
-                card.source.clone_from(&source);
-            }
-            if for_grown_up(&card) {
-                out.extend(self.propose(piece, card, around, block));
-                continue;
-            }
-            let no_story = section.kinds.contains(&Direction::Read)
-                && around.story.is_none()
-                && card.answer.is_none();
-            let other_story = around
-                .story
-                .as_deref()
-                .is_some_and(|own| fits_another_story(&card.show, own, &self.stories));
-            out.push(if no_story || other_story {
-                proposed(&card, NO_STORY)
-            } else {
-                under(&section.kinds, &card).unwrap_or_else(|| proposed(&card, NOT_TOGETHER))
-            });
-        }
-        out
-    }
-
-    /// A question that no rule allows, with the nearest one a child could be asked.
-    fn propose(&self, piece: &Piece, refused: Card, around: &Around, block: &Block) -> Vec<Card> {
-        let Task::GrownUp { why } = &refused.task else {
-            return vec![refused];
-        };
-        let sections = &self.sections[..=block.section];
-        let story = around
-            .story
-            .clone()
-            .or_else(|| sections.iter().rev().find_map(|s| s.story.clone()));
-        let looser = Around {
-            story: story.clone(),
-            proposal: true,
-            ..around.clone()
-        };
-        let mut found = read_piece(piece, &looser);
-        if found.iter().any(for_grown_up) {
-            // "1. 56   65" under "Circle the greater number."
-            let told = sections
-                .last()
-                .and_then(|s| s.own.last().or(s.directions.last()));
-            let choices: Vec<String> = segments(&piece.text).map(str::to_owned).collect();
-            if let Some(told) = told.filter(|t| picks(t) && choices.len() > 1) {
-                let picked = Piece {
-                    text: told.clone(),
-                    options: choices,
-                    ..Piece::default()
-                };
-                found = read_piece(&picked, &looser);
-            }
-        }
-        if found.iter().any(for_grown_up) {
-            let other = !has_english(&piece.text)
-                && !matches!(
-                    detect(&piece.text),
-                    Detected::Known(Lang::En) | Detected::Unclear
-                );
-            return vec![if other && why == UNKNOWN {
-                grown_up(&refused.source, OTHER_LANGUAGE)
-            } else {
-                refused
-            }];
-        }
-        let alone = found.len() == 1;
-        found
-            .into_iter()
-            .map(|card| {
-                let source = if alone {
-                    refused.source.clone()
-                } else {
-                    card.source.clone()
-                };
-                proposed(
-                    &Card {
-                        source,
-                        story: story.clone().filter(|_| card.answer.is_none()),
-                        ..card
-                    },
-                    why,
-                )
-            })
-            .collect()
-    }
 }
 
 /// Sentences. A new line alone does not end one.

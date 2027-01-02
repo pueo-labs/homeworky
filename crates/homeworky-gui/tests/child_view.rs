@@ -9,14 +9,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use homeworky::early::{Answer, ChildWork, assignment_text, read_worksheet};
+use homeworky::early::{
+    Answer, ChildWork, Stand, assignment_text, decided, proposed, read_worksheet,
+};
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::listen::{Audio, ListenError, SpeechTool, Transcript};
 use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
-use homeworky_gui::early::{Speaker, kind, mode};
+use homeworky::routes::ModelRequest;
+use homeworky_gui::early::{Helper, Speaker, kind, mode};
 use homeworky_gui::voice::{LiveRecording, VoiceBackend, phase};
-use homeworky_gui::{ChildPage, GuiState, MainWindow, headless_software_window, wire_callbacks};
+use homeworky_gui::{
+    ChildPage, ChildRow, GuiState, MainWindow, headless_software_window, wire_callbacks,
+};
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel};
@@ -204,6 +209,8 @@ impl Desk {
         let mut state = GuiState::load(data.clone());
         state.child.speaker = Arc::clone(speaker) as Arc<dyn Speaker>;
         state.voice.backend = Arc::clone(ears) as Arc<dyn VoiceBackend>;
+        // A model server on the computer that runs the tests must not change them.
+        state.route_snapshot.suggested_model = None;
         state
     }
 
@@ -250,12 +257,37 @@ impl Desk {
         self.pointer(at, false);
     }
 
-    /// Opens the view from the offer and starts.
+    /// Opens the view from the offer and starts with the one main button.
     fn begin(&self) {
         self.tap("Open Child View");
         assert_eq!(self.page().get_mode(), mode::GROWN_UP);
-        self.tap("Start");
+        self.tap(&self.page().get_go());
         assert_eq!(self.page().get_mode(), mode::CHILD);
+    }
+
+    /// The groups of the grown-up page: title, reason and the names of the questions.
+    fn groups(&self) -> Vec<(String, String, Vec<String>)> {
+        let groups = self.page().get_groups();
+        groups
+            .iter()
+            .map(|g| {
+                let ids = g.rows.iter().map(|r| r.id.to_string()).collect();
+                (g.title.into(), g.why.into(), ids)
+            })
+            .collect()
+    }
+
+    fn rows(&self) -> Vec<ChildRow> {
+        let groups = self.page().get_groups();
+        groups
+            .iter()
+            .flat_map(|g| g.rows.iter().collect::<Vec<_>>())
+            .collect()
+    }
+
+    fn row(&self, id: &str) -> ChildRow {
+        let found = self.rows().into_iter().find(|r| !r.old && r.id == id);
+        found.unwrap_or_else(|| panic!("no question {id}"))
     }
 
     /// Presses Talk, says `words` and waits until they are written down.
@@ -296,10 +328,13 @@ impl Desk {
     }
 
     fn answers(&self) -> Vec<(String, Option<Answer>)> {
-        let sheet = read_worksheet(&assignment_text(&self.data.job("sheet").expect("job")));
+        let text = assignment_text(&self.data.job("sheet").expect("job"));
         let work = self.work();
+        let sheet = decided(&proposed(&text, work.checked()), work.checked());
         sheet
-            .for_child()
+            .cards
+            .iter()
+            .filter(|c| !matches!(c.stand, Stand::Kept(_)))
             .map(|c| (c.id.clone(), work.answer(c).cloned()))
             .collect()
     }
@@ -427,7 +462,7 @@ fn the_whole_of_example_01_by_tapping_alone() {
     d.look("00-offer");
     d.tap("Open Child View");
     d.look("01-grown-up-before");
-    d.tap("Start");
+    d.tap("I Checked These. Start");
     assert!(
         !d.see("Talk") && !d.see("Hear It Again"),
         "nothing that cannot work"
@@ -500,8 +535,7 @@ fn the_whole_of_example_01_by_tapping_alone() {
 
     d.hold_to_leave();
     d.look("13-grown-up-after");
-    let rows = d.page().get_rows();
-    let first = rows.row_data(0).expect("row");
+    let first = d.row("1a");
     assert!(first.child.contains("chose 7") && first.child.contains("Before that: 6"));
     assert!(d.page().get_summary().contains("Answered: 7 of 7"));
     d.tap("See The Questions Again");
@@ -666,14 +700,8 @@ fn skip_back_and_a_second_visit() {
     d.tap("Next");
     assert_eq!(d.page().get_page(), 2, "counting together is offered once");
     d.hold_to_leave();
-    let rows = d.page().get_rows();
-    assert_eq!(rows.row_data(0).expect("row").child, "Skipped");
-    assert!(
-        rows.row_data(1)
-            .expect("row")
-            .child
-            .contains("The app counted 10")
-    );
+    assert_eq!(d.row("1a").child, "Skipped");
+    assert!(d.row("1b").child.contains("The app counted 10"));
     d.tap("Go On With The Questions");
     assert_eq!(d.page().get_page(), 3, "the first open question");
 }
@@ -697,14 +725,16 @@ fn the_grown_up_can_add_a_note_and_make_a_page_to_print() {
     assert_eq!(d.page().get_heard(), "fish");
     d.hold_to_leave();
     d.look("33-grown-up-mixed");
-    let rows = d.page().get_rows();
-    assert!(rows.row_data(0).expect("row").why.contains("pencil"));
-    assert_eq!(
-        rows.row_data(2).expect("row").child,
-        "Your child said: fish"
-    );
+    let groups = d.groups();
+    assert_eq!(groups[0].0, "Your child gets these: 2");
+    assert_eq!(groups[1].0, "You keep these: 1");
+    assert!(groups[1].1.contains("pencil"));
+    assert_eq!(d.row("3").child, "Your child said: fish");
 
-    d.page().invoke_save_note(2, "Fish and mice".into());
+    d.page().set_noting("3".into());
+    d.page().set_note_text("Fish and mice".into());
+    d.look("35-noting");
+    d.tap("Save");
     d.look("34-note");
     let work = d.work();
     let entry = work.entries().last().expect("entry");
@@ -765,9 +795,9 @@ fn skip_and_leaving_keep_what_a_child_chose_or_said() {
     assert!(
         d.page()
             .get_summary()
-            .contains("Answered: 1 of 4. Skipped: 0. To do with you: 0. Not confirmed: 3.")
+            .contains("Answered: 1 of 4. Skipped: 0. Not confirmed: 3.")
     );
-    let row = d.page().get_rows().row_data(1).expect("row");
+    let row = d.row("2");
     assert!(row.child.contains("fish") && row.child.contains("did not confirm"));
     // The child is asked again, and a yes keeps the words.
     d.tap("Go On With The Questions");
@@ -787,15 +817,11 @@ fn earlier_answers_are_listed_after_the_worksheet_changed() {
         .set_answer(&old.cards[0], Answer::Number(5))
         .expect("save");
     d.tap("Open Child View");
-    let rows = d.page().get_rows();
-    assert_eq!(rows.row_count(), 2);
-    let row = rows.row_data(1).expect("row");
+    let rows = d.rows();
+    assert_eq!(rows.len(), 2);
+    let row = &rows[1];
     assert!(row.old && row.source.contains("2 + 3") && row.child.contains("chose 5"));
-    assert!(
-        d.page()
-            .get_summary()
-            .contains("before the questions changed: 1")
-    );
+    assert!(d.groups()[1].0.contains("before the questions changed"));
     d.look("61-earlier");
 }
 
@@ -848,7 +874,7 @@ fn it_is_only_an_offer_and_only_for_young_learners() {
     let older = Desk::new(EXAMPLE_01, EducationLevel::Grade(5), Tools::All);
     assert!(!older.page().get_offer());
     older.tap("Child View");
-    older.tap("Start");
+    older.tap("I Checked These. Start");
     assert_eq!(older.page().get_mode(), mode::CHILD);
     drop(older);
 
@@ -856,7 +882,7 @@ fn it_is_only_an_offer_and_only_for_young_learners() {
     let d = Desk::new(essay, EducationLevel::Grade(1), Tools::All);
     assert!(!d.page().get_offer(), "nothing here to tap");
     d.tap("Child View");
-    assert!(!d.page().get_can_start() && !d.see("Start"));
+    assert_eq!(d.page().get_go(), "");
     d.look("50-nothing-to-tap");
 }
 
@@ -888,85 +914,64 @@ Sam and his dog Max were at the park. The sky got dark. They ran to the barn.
 2. Was the sky dark?   yes   no
 3. 2 + 2 = ___
 4. Draw the storm.
-5. Which animal can fly? Pick one.   bird   cow
+5. Which pencil is the longest?   red   blue
+6. Which pencil is the shortest?   red   blue
 ";
 
 #[test]
-fn nothing_uncertain_reaches_the_child_before_the_grown_up_looks() {
+fn nothing_reaches_the_child_before_the_grown_up_looks() {
     let d = Desk::new(PASSAGE, EducationLevel::Grade(1), Tools::All);
-    assert!(d.page().get_offer(), "one tap makes some of it ready");
     d.tap("Open Child View");
     d.look("70-check-first");
-    assert!(!d.see("Start"), "nothing is ready yet");
-    assert_eq!(d.page().get_lines().row_count(), 2);
-    let summary = d.page().get_summary();
-    assert!(
-        summary.starts_with("Ready for your child: 0. Please look: 3. For you: 2."),
-        "{summary}"
-    );
-
-    // The title, then the story.
-    d.page().invoke_settle_line(0, 0);
-    d.look("71-check-story");
-    d.page().invoke_settle_line(0, 1);
-    assert_eq!(d.page().get_lines().row_count(), 0);
-    d.look("72-check-ready");
-    let rows = d.page().get_rows();
-    let states: Vec<i32> = rows.iter().map(|r| r.state).collect();
-    assert_eq!(states, [0, 0, 0, 2, 2]);
-    let first = rows.row_data(0).expect("row");
+    assert!(d.page().get_advice().contains("Compare with the paper."));
+    assert!(d.page().get_notes().contains("The Big Storm"));
+    let groups = d.groups();
+    assert_eq!(groups.len(), 3, "each reason is said once: {groups:?}");
+    assert_eq!(groups[0].0, "Your child gets these: 3");
+    assert_eq!(groups[0].2, ["1", "2", "3"]);
+    assert_eq!(groups[1].0, "You keep these: 3");
+    assert!(groups[1].1.contains("pencil"));
+    assert_eq!(groups[2].2, ["5", "6"]);
+    let first = d.row("1");
     assert_eq!(first.asks, "Where did Sam run?");
-    assert_eq!(first.answers, "Choices: the barn, the school");
+    assert_eq!(first.answers, "Taps one: the barn, the school");
     assert!(first.story.contains("dog Max"));
-    assert_eq!(
-        rows.row_data(1).expect("row").story,
-        "",
-        "the story stands there once"
-    );
+    assert_eq!(d.row("2").story, "", "the story stands there once");
+    assert!(d.work().entries().is_empty() && d.work().checked().cards.is_empty());
 
-    // One for the grown-up, and one written anew.
-    d.page().invoke_keep_for_me(2);
-    let summary = d.page().get_summary();
-    assert!(
-        summary.starts_with("Ready for your child: 2. Please look: 0. For you: 3."),
-        "{summary}"
-    );
-    let wrong = d
-        .page()
-        .invoke_change_question(4, "Which one can fly?".into(), 0, "bird".into());
-    assert!(wrong.contains("two choices"), "{wrong}");
-    let fine =
-        d.page()
-            .invoke_change_question(4, "Which one can fly?".into(), 0, "bird\ncow\n".into());
-    assert_eq!(fine, "");
-    assert!(d.page().get_changed());
-    d.tap("Start");
+    // One press gives the child all that is not kept, and nothing else.
+    d.tap("I Checked These. Start");
     assert_eq!(d.page().get_pages(), 4, "three questions and the end");
     d.hears("They ran to the barn.");
     d.look("73-question-with-story");
     d.tap("the barn");
     d.tap("Next");
-    d.tap("Yes");
-    d.tap("Next");
-    assert_eq!(d.page().get_question(), "Which one can fly?");
-    d.tap("bird");
-    d.tap("Next");
     d.hold_to_leave();
-    d.look("74-check-answered");
-    let rows = d.page().get_rows();
-    assert!(rows.row_data(4).expect("row").child.contains("chose bird"));
-    assert_eq!(rows.row_count(), 5, "no answer is left over");
+
+    // Two more at once, one for the grown-up, and one written anew.
+    d.page().invoke_ask_all("5".into());
+    assert_eq!(d.groups()[0].2, ["1", "2", "3", "5", "6"]);
+    d.page().invoke_keep_for_me("3".into());
+    assert!(d.row("3").kept);
+    d.page().invoke_change("4".into());
+    assert_eq!(d.page().get_edit_text(), "Draw the storm.");
+    d.page().set_edit_text("What falls in a storm?".into());
+    d.page().set_edit_options("rain\npens\n".into());
+    d.look("74-change");
+    d.page().invoke_save_change();
+    assert!(d.row("4").changed);
+    assert_eq!(d.groups()[0].2, ["1", "2", "4", "5", "6"]);
 
     // All of it is still there after the app was closed.
     *d.state.lock().expect("lock") = Desk::state(&d.data, &d.speaker, &d.ears);
-    d.tap("Close");
+    d.page().invoke_close();
     d.tap("Open Child View");
-    let states: Vec<i32> = d.page().get_rows().iter().map(|r| r.state).collect();
-    assert_eq!(states, [0, 0, 1, 2, 0]);
-    assert!(d.page().get_rows().row_data(2).expect("row").kept);
-    d.tap("Undo My Changes");
-    assert_eq!(d.page().get_lines().row_count(), 2);
-    assert!(!d.page().get_changed());
+    assert_eq!(d.groups()[0].2, ["1", "2", "4", "5", "6"]);
+    assert!(d.row("1").child.contains("chose the barn"));
+    // Undo is for one question, and takes nothing else away.
+    d.page().invoke_undo("4".into());
+    assert!(d.row("4").kept && d.row("3").kept && !d.row("5").kept);
+    assert!(d.row("1").child.contains("chose the barn"));
 }
 
 #[test]
@@ -977,43 +982,172 @@ fn the_check_works_by_tapping_what_is_on_screen() {
         Tools::All,
     );
     d.tap("Open Child View");
-    d.tap("Ask It Like This");
-    assert!(d.see("Start"));
-    d.tap("Keep It For Me");
-    assert!(!d.see("Start"));
-    d.tap("Ask It Like This");
-    d.tap("Change It");
-    d.look("75-change");
+    assert!(d.see("I Checked These. Start"));
+    d.tap("Keep For Me");
+    assert!(!d.see("I Checked These. Start") && !d.see("Start"));
+    d.look("75-nothing-left");
+    d.tap("Ask It");
+    assert!(d.see("Start"), "this one was looked at");
+    d.tap("Change");
+    d.look("76-change");
     d.tap("One choice");
-    d.look("76-change-choices");
+    d.look("77-change-choices");
     d.tap("Ask This");
     assert!(d.see("Please write two choices or more, each on its own line."));
-    d.look("77-change-problem");
+    d.look("78-change-problem");
+    // Another decision, or the list being read again, closes no open change.
+    d.page().invoke_keep_for_me("1".into());
+    assert!(d.see("Ask This"));
     d.tap("A number");
     d.tap("Ask This");
     assert!(!d.see("Ask This"));
-    d.tap("It Changes No Question");
-    d.tap("Start");
+    d.tap("Undo");
+    assert!(!d.see("Undo"));
+    d.tap("I Checked These. Start");
     d.tap("4");
     d.tap("Next");
     assert_eq!(d.page().get_kind(), kind::END);
 }
 
 #[test]
-fn a_sheet_that_is_understood_needs_no_check() {
-    let d = Desk::new(
-        "Solve.\n1. 2 + 2 = ___\n",
-        EducationLevel::Grade(1),
-        Tools::All,
-    );
+fn a_page_of_plain_sums_starts_without_a_check() {
+    let text = "Solve.\n1. 2 + 2 = ___\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
     d.tap("Open Child View");
-    assert_eq!(d.page().get_lines().row_count(), 0);
     assert_eq!(
-        d.page().get_summary(),
-        "Ready for your child: 1. Please look: 0. For you: 0."
+        d.page().get_mode(),
+        mode::GROWN_UP,
+        "this page is always first"
     );
+    assert!(d.page().get_advice().contains("plain sums"));
     d.tap("Start");
     assert_eq!(d.page().get_question(), "2 + 2 = ?");
+}
+
+/// A model that gives back what the test wrote, once it may.
+#[derive(Debug, Default)]
+struct FakeHelper {
+    reply: Mutex<Option<Result<String, String>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Helper for FakeHelper {
+    fn ask(&self, endpoint: &str, request: &ModelRequest) -> Result<String, String> {
+        self.asked
+            .lock()
+            .expect("lock")
+            .push(format!("{endpoint} {} {}", request.model, request.user));
+        loop {
+            if let Some(reply) = self.reply.lock().expect("lock").take() {
+                return reply;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn a_local_model_writes_more_questions_and_the_grown_up_checks_them() {
+    let text = "1. 2 + 2 = ___\n2. The sky is ___ and blue.\n3. Draw a cat.\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    let helper = Arc::new(FakeHelper::default());
+    let model = |name: Option<&str>| {
+        let mut state = d.state.lock().expect("lock");
+        state.child.helper = Arc::clone(&helper) as Arc<dyn Helper>;
+        state.route_snapshot.suggested_model = name.map(str::to_owned);
+    };
+    model(None);
+    d.tap("Open Child View");
+    assert!(!d.see("Let My Local Model Write More"), "there is none");
+    model(Some("small:1b"));
+    d.tap("Close");
+    d.tap("Open Child View");
+    d.look("80-with-model");
+    assert!(d.row("2").kept);
+    d.tap("Let My Local Model Write More");
+    assert!(d.page().get_helping() && !d.see("Let My Local Model Write More"));
+    d.look("81-model-at-work");
+
+    // The reply waits while a question is being changed.
+    d.page().invoke_change("3".into());
+    d.page().set_edit_text("Half a sen".into());
+    *helper.reply.lock().expect("lock") = Some(Ok(
+        "{\"questions\":[{\"id\":\"2\",\"source\":\"The sky is ___ and blue.\",\"ask\":\"The sky is ___ and blue.\",\"way\":\"say\",\"choices\":[],\"needs\":\"nothing\"}]}".into(),
+    ));
+    let arrived = || {
+        let started = Instant::now();
+        while helper.reply.lock().expect("lock").is_some() {
+            assert!(started.elapsed() < Duration::from_secs(10), "never asked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Desk::pass(Duration::from_millis(600));
+    };
+    arrived();
+    assert!(d.page().get_helping());
+    assert_eq!(d.page().get_edit_text(), "Half a sen");
+    d.tap("Cancel");
+    Desk::pass(Duration::from_millis(600));
+    assert!(!d.page().get_helping());
+    assert!(!d.row("2").kept, "offered now");
+    assert_eq!(d.page().get_go(), "I Checked These. Start");
+    assert!(d.work().checked().cards.is_empty(), "nobody agreed yet");
+    d.look("82-model-wrote");
+    let asked = helper.asked.lock().expect("lock").clone();
+    assert!(asked.len() == 1 && asked[0].contains("small:1b") && asked[0].contains("The sky"));
+    assert!(asked[0].starts_with("http://127.0.0.1"), "{asked:?}");
+    d.tap("I Checked These. Start");
+    assert_eq!(d.page().get_pages(), 3);
+}
+
+#[test]
+fn a_local_model_that_does_not_answer_changes_nothing() {
+    let text = "1. 2 + 2 = ___\n2. The sky is ___ and blue.\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    let helper = Arc::new(FakeHelper::default());
+    *helper.reply.lock().expect("lock") = Some(Err("it is not running".into()));
+    {
+        let mut state = d.state.lock().expect("lock");
+        state.child.helper = Arc::clone(&helper) as Arc<dyn Helper>;
+        state.route_snapshot.suggested_model = Some("small:1b".into());
+    }
+    d.tap("Open Child View");
+    let before = d.groups();
+    d.tap("Let My Local Model Write More");
+    let started = Instant::now();
+    while d.page().get_helping() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never done");
+        Desk::pass(Duration::from_millis(50));
+    }
+    assert!(d.page().get_status().contains("it is not running"));
+    assert_eq!(d.groups(), before);
+    assert!(
+        d.see("Let My Local Model Write More"),
+        "it can be tried again"
+    );
+}
+
+#[test]
+fn a_long_sheet_says_each_reason_once() {
+    let sums: Vec<String> = (1..=24)
+        .map(|n| format!("{n}. {} + {} = ___", n % 6 + 1, n % 4 + 1))
+        .collect();
+    let chart: Vec<String> = (25..=40)
+        .map(|n| format!("{n}. How many children like pet {n}? ___"))
+        .collect();
+    let text = format!(
+        "Spring Math\n\nAdd.\n\n{}\n\nUse the chart.\n\n{}\n",
+        sums.join("\n"),
+        chart.join("\n")
+    );
+    let d = Desk::new(&text, EducationLevel::Grade(2), Tools::All);
+    d.tap("Open Child View");
+    let groups = d.groups();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert_eq!((groups[0].2.len(), groups[1].2.len()), (24, 16));
+    assert!(groups[1].1.contains("Use the chart."));
+    d.look("83-long-sheet");
+    d.tap("I Checked These. Start");
+    assert_eq!(d.page().get_pages(), 25);
 }
 
 #[test]

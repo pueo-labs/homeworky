@@ -1,12 +1,12 @@
-//! The question forms a child can be given, each matched against the whole text.
+//! The question forms, each matched against the whole text.
 //!
-//! A form accounts for every word, number and sign. Whatever is left over means that the
-//! question was not understood, and the grown-up gets it.
+//! A form turns the words of a worksheet into something to tap or say. What fits no form is for
+//! the grown-up. [`doubt`] says which questions may need more than their own words.
 
 use super::hear::{number_value, words};
 use super::lines::{Direction, direction, is_title, segments};
 use super::read::{Piece, sentences};
-use super::{Card, HIGHEST_NUMBER, Picture, Task};
+use super::{Card, HIGHEST_NUMBER, Picture, Stand, Task};
 
 pub(super) const MAX_OPTIONS: usize = 8;
 pub(super) const MAX_OPTION: usize = 40;
@@ -15,35 +15,28 @@ const MAX_SOURCE: usize = 2_000;
 const MAX_TOKENS: usize = 90;
 const MAX_ROW: u32 = 50;
 
-pub(super) const PAPER: &str =
-    "This one needs a pencil, crayons or scissors. Please do it on paper.";
-pub(super) const PICTURE: &str =
-    "This one needs the picture on the paper, and I cannot see it. Please do it together.";
-pub(super) const UNKNOWN: &str =
-    "I could not turn this into a question to tap. Please ask it yourself.";
-pub(super) const TABLE: &str =
-    "This one has a table, and I cannot ask about tables. Please do it together.";
-const EARLIER: &str =
-    "This one needs the question before it. Please do them together, or write it out in full.";
+pub(super) const PAPER: &str = "For a pencil, crayons or scissors. Please do it on paper.";
+pub(super) const UNKNOWN: &str = "I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.";
+const TABLE: &str = "I cannot ask about a table. Please do it together.";
+const TOO_MANY: &str = "Too many choices for one page. Please do it on paper.";
+const TOO_BIG: &str = "The numbers are too big to tap. Please do it on paper.";
+pub(super) const NO_WORDS: &str =
+    "There are no words here, so it is probably a picture. Please do it together.";
 pub(super) const NO_STORY: &str =
-    "This one asks about a story or a picture, and I cannot tell which one. Please look.";
-const TOO_MANY: &str = "This one has too many choices for one page. Please do it on paper.";
-const TOO_BIG: &str = "The numbers here are too big to tap. Please do it on paper.";
+    "The story is not on this page. Read it to your child first, or do these together.";
+const LEANS: &str = "These may need a picture, a story or another question. I see only the words.";
 
 type Cards = Result<Vec<Card>, &'static str>;
 
 /// What a question may lean on.
 #[derive(Clone, Default)]
 pub(super) struct Around {
-    /// The story it may be about.
-    pub story: Option<String>,
-    /// The instruction right above it.
-    pub heading: String,
+    /// The direction right above it.
+    pub told: String,
+    /// Words to choose from that stand above several questions.
+    pub bank: Vec<String>,
     /// What was counted in the question before it.
     pub before: Option<Counted>,
-    /// Whether a grown-up looks at the result before a child does. Then it is enough that the
-    /// words are complete, and not that nothing else is needed.
-    pub proposal: bool,
 }
 
 /// Things that were just counted.
@@ -55,11 +48,6 @@ pub(super) struct Counted {
 }
 
 // Words and signs
-
-/// Whether `word` is one of the words in `list`.
-pub(super) fn listed(list: &str, word: &str) -> bool {
-    list.split(' ').any(|w| w == word)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Tok {
@@ -144,7 +132,6 @@ pub(super) fn without_answer_space(toks: &mut Vec<Tok>) {
 fn plain(toks: &[Tok]) -> bool {
     toks.iter().all(|t| matches!(t, Tok::Word(_) | Tok::Num(_)))
 }
-
 pub(super) fn singular(word: &str) -> String {
     for (many, one) in [
         ("children", "child"),
@@ -340,6 +327,13 @@ fn on_screen(text: &str) -> String {
 #[must_use]
 pub fn aloud(text: &str) -> String {
     let text = text
+        .split_inclusive(char::is_whitespace)
+        .map(|word| match word.trim() {
+            "<" => " less than ",
+            ">" => " greater than ",
+            _ => word,
+        })
+        .collect::<String>()
         .replace("___", " blank ")
         .replace('&', " and ")
         .replace('%', " percent");
@@ -377,34 +371,27 @@ fn capital(word: &str) -> String {
 }
 
 // Cards
-
-pub(super) fn grown_up(source: &str, why: &str) -> Card {
-    Card {
-        id: String::new(),
-        source: source.trim().to_owned(),
-        show: source.trim().to_owned(),
-        say: String::new(),
-        story: None,
-        task: Task::GrownUp { why: why.into() },
-        picture: None,
-        answer: None,
-        above: String::new(),
-        proposal: None,
-    }
-}
-
 pub(super) fn card(source: &str, show: String, say: &str, task: Task) -> Card {
     Card {
         id: String::new(),
+        mark: String::new(),
         source: source.trim().to_owned(),
         show,
         say: aloud(say),
         story: None,
+        above: String::new(),
         task,
+        stand: Stand::Check,
         picture: None,
         answer: None,
-        above: String::new(),
-        proposal: None,
+    }
+}
+
+/// A question that the child cannot answer on screen.
+pub(super) fn on_paper(source: &str, why: &str) -> Card {
+    Card {
+        stand: Stand::Kept(why.to_owned()),
+        ..card(source, source.trim().to_owned(), "", Task::Paper)
     }
 }
 
@@ -518,7 +505,7 @@ fn list(raw: &str) -> Option<Vec<String>> {
 }
 
 /// Splits `question (a, b, c) ___` or `question: a b c` into the question and its list.
-fn with_list(text: &str) -> Option<(String, Vec<String>, bool)> {
+fn with_list(text: &str) -> Option<(String, Vec<String>)> {
     let text = text.trim().trim_end_matches(['_', ' ', '>', '-', '.']);
     if let Some(at) = text.find('(') {
         let inner = text[at + 1..].strip_suffix(')')?;
@@ -528,10 +515,9 @@ fn with_list(text: &str) -> Option<(String, Vec<String>, bool)> {
         }
         // Cards named one after another are a list only with something between them.
         let separated = inner.contains([',', '/', ';']) || inner.contains(" or ");
-        let strong = inner.contains('/') || inner.contains(" or ");
         return separated
             .then(|| list(inner))?
-            .map(|items| (lead.to_owned(), items, strong));
+            .map(|items| (lead.to_owned(), items));
     }
     // "Which word is a color? red, run"
     if let Some((lead, raw)) = text.split_once('?') {
@@ -539,7 +525,7 @@ fn with_list(text: &str) -> Option<(String, Vec<String>, bool)> {
         let good = separated && !raw.contains([':', '?']) && !lead.contains(':');
         return good
             .then(|| list(raw))?
-            .map(|items| (format!("{lead}?"), items, false));
+            .map(|items| (format!("{lead}?"), items));
     }
     let (lead, raw) = text.split_once(':')?;
     // 8:00 is a time.
@@ -548,7 +534,7 @@ fn with_list(text: &str) -> Option<(String, Vec<String>, bool)> {
     if raw.contains(':') || time {
         return None;
     }
-    list(raw).map(|items| (lead.to_owned(), items, false))
+    list(raw).map(|items| (lead.to_owned(), items))
 }
 
 // Questions
@@ -571,52 +557,9 @@ const PICKING: [&str; 9] = [
     "mark",
     "tap",
 ];
-/// Words that ask for a second thing, or start another instruction.
-const SECOND: [&str; 15] = [
-    "and", "then", "each", "write", "count", "say", "tell", "put", "spell", "explain", "show",
-    "sort", "order", "if", "both",
-];
-/// Words that point at something only the paper shows.
-const SEEN: [&str; 24] = [
-    "picture", "pictures", "image", "drawing", "above", "below", "map", "chart", "graph", "clock",
-    "shown", "this", "these", "here", "page", "box", "boxes", "line", "row", "pattern", "missing",
-    "next", "ruler", "tally",
-];
-const PEOPLE: [&str; 14] = [
-    "it",
-    "its",
-    "they",
-    "them",
-    "their",
-    "he",
-    "she",
-    "his",
-    "her",
-    "him",
-    "story",
-    "author",
-    "character",
-    "characters",
-];
-
 fn has_word(toks: &[Tok], list: &[&str]) -> bool {
     toks.iter()
         .any(|t| matches!(t, Tok::Word(w) if list.contains(&w.as_str())))
-}
-
-/// Work for the hands later in a sentence. "What color" is not.
-fn hands_inside(toks: &[Tok]) -> bool {
-    toks.windows(2).any(|pair| {
-        let [Tok::Word(before), Tok::Word(word)] = pair else {
-            return false;
-        };
-        let color = matches!(word.as_str(), "color" | "colour")
-            && matches!(
-                before.as_str(),
-                "what" | "which" | "the" | "a" | "same" | "favorite"
-            );
-        HANDS.contains(&word.as_str()) && !color
-    })
 }
 
 fn first_word(toks: &[Tok]) -> &str {
@@ -626,199 +569,20 @@ fn first_word(toks: &[Tok]) -> &str {
     }
 }
 
-/// Whether a question stands on its own, with the story when it has one.
-fn stands_alone(toks: &[Tok], text: &str, around: &Around) -> Result<(), &'static str> {
-    if around.proposal {
-        return Ok(());
-    }
-    // "Was the frog in the box?" means the box of the story. "Use a word from the box." does not.
-    let told = around.story.as_deref().map_or_default(words);
-    let looks_back = ["was", "were", "did"].iter().any(|w| has_word(toks, &[*w]))
-        && !has_word(toks, &["word", "words", "letter", "number"]);
-    let on_paper = |w: &str| {
-        let of_story = looks_back && w == "box" && told.iter().any(|t| t == w);
-        SEEN.contains(&w) && !of_story
-    };
-    if toks
-        .iter()
-        .any(|t| matches!(t, Tok::Word(w) if on_paper(w)))
-    {
-        return Err(PICTURE);
-    }
-    if around.story.is_none() && has_word(toks, &PEOPLE) {
-        return Err(NO_STORY);
-    }
-    if !is_known(text, around.story.as_deref()) {
-        return Err(NO_STORY);
-    }
-    Ok(())
-}
-
-/// Things there is only one of.
-const ONLY_ONE: &str = "\
-    sun moon sky earth world sea ocean alphabet week year day morning afternoon evening \
-    night winter summer spring fall water air mail";
-
-/// "The opposite of up": the rest of the question says which one.
-const EXPLAINED: &str = "\
-    opposite name number numbers word words letter letters sound sounds color shape same \
-    plural";
-
-/// Words that go on to say which one.
-const EXPLAINS: &str = "\
-    of that for after before between which with as who";
-
-/// Parts of a story.
-const ABOUT_STORY: &str = "\
-    story end beginning author passage poem";
-
-/// Names with a capital letter that are no person.
-const CALENDAR: &str = "\
-    i monday tuesday wednesday thursday friday saturday sunday january february march april \
-    may june july august september october november december";
-
-/// Verbs for what always is so.
-const ALWAYS: &str = "\
-    is are am do does can has have will would should could may isnt isn't arent aren't dont don't \
-    doesnt doesn't cant can't rhyme rhymes start starts begin begins end ends come comes mean \
-    means go goes make makes live lives eat eats fly flies swim swims need needs grow grows say \
-    says sound sounds belong belongs give gives lay lays keep keeps name names";
-
-/// Whether everyone and everything a question points at is known: from the story, or because
-/// there is only one in the world. "Where is the cat?" needs a story or a picture.
-fn is_known(text: &str, story: Option<&str>) -> bool {
-    const PAST: [&str; 4] = ["did", "was", "were", "had"];
-    let told: Option<Vec<String>> = story.map(|s| {
-        words(&s.replace("'s", "").replace("\u{2019}s", ""))
-            .iter()
-            .map(|w| singular(w))
-            .collect()
-    });
-    let in_story = |w: &str| told.as_ref().is_some_and(|t| t.contains(&singular(w)));
-    let text = text.replace("'s", "");
-    let all: Vec<&str> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let lower: Vec<String> = all.iter().map(|w| w.to_lowercase()).collect();
-    // "What did you like today?" asks the child. "What did Tom lose?" asks about a story.
-    let asks_child = lower.iter().any(|w| w == "you" || w == "your");
-    if told.is_none() && !asks_child && lower.iter().any(|w| PAST.contains(&w.as_str())) {
-        return false;
-    }
-    let picks = lower.first().is_some_and(|w| PICKING.contains(&w.as_str()));
-    // "What happened first?" and "Who got the cake?" ask about something that was told. What
-    // needs no story says so with a verb for what always is: "Which word rhymes with cat?"
-    if told.is_none()
-        && !asks_child
-        && !picks
-        && text.trim_end().ends_with('?')
-        && !lower.iter().any(|w| listed(ALWAYS, w))
-    {
-        return false;
-    }
-    // "Circle the fruits" means the choices.
-    let choices = lower.iter().position(|w| w == "the").filter(|_| picks);
-    lower.iter().enumerate().all(|(i, word)| {
-        let name = i > 0
-            && all[i].starts_with(char::is_uppercase)
-            && all[i].chars().any(char::is_lowercase)
-            && !listed(CALENDAR, word.as_str());
-        if name {
-            return in_story(word);
-        }
-        if word != "the" || choices == Some(i) {
-            return true;
-        }
-        let Some(next) = lower.get(i + 1).map(String::as_str) else {
-            return false;
-        };
-        listed(ONLY_ONE, next)
-            || next.len() > 4 && next.ends_with("est")
-            || next == "most"
-            || in_story(next)
-            || told.is_some() && listed(ABOUT_STORY, next)
-            // "the /m/ sound", "the letter b"
-            || next.chars().count() <= 2
-            || listed(EXPLAINED, next)
-                && lower[i + 2..]
-                    .iter()
-                    .any(|w| listed(EXPLAINS, w.as_str()) || w.chars().count() == 1)
-    })
-}
-
-/// How a sentence of a story may begin, apart from a name.
-const STARTS: &str = "\
-    a an the there he she they it we i you his her their my our its each every some one both \
-    on in at last after before then now later soon today yesterday two this all only but and";
-
-/// What people and things in a story have or do.
-const VERBS: &str = "\
-    has have had is are was were get gets got find finds found give gives gave eat eats ate \
-    buy buys bought see sees saw picks picked puts put lose loses lost make makes made take \
-    takes took want wants reads bake bakes baked plants planted go goes went come comes came \
-    fly flies flew swim swims swam hops hopped run runs ran walk walks walked join joins \
-    joined sit sits sat sleep sing collects collected catches caught brings brought sells \
-    sold uses used breaks broke drops dropped fall fell shares costs";
-
-/// A sentence that tells something, and is no instruction: it starts with someone or something
-/// and has a verb that says what they have or do.
-fn tells(sentence: &str) -> bool {
-    let toks = tokens(sentence);
-    let word = |i: usize| match toks.get(i) {
-        Some(Tok::Word(w)) => w.as_str(),
-        _ => "",
-    };
-    let verb = |i: usize| listed(VERBS, word(i));
-    let capital = sentence.trim().starts_with(char::is_uppercase);
-    let starts = matches!(toks.first(), Some(Tok::Num(_)))
-        || listed(STARTS, word(0))
-        || number_value(word(0)).is_some()
-        // "Ana has", "Ana and Leo have", "Mrs. Lee has", "Ana's dog has"
-        || capital
-            && (verb(1)
-                || word(1) == "and" && verb(3)
-                || matches!(word(0), "mr" | "mrs" | "ms")
-                || sentence.split_whitespace().next().is_some_and(|w| w.ends_with("'s")));
-    let orders = (0..toks.len()).any(|i| {
-        let wish = i > 0 && word(i - 1) == "to" && matches!(word(i), "pick" | "find" | "read");
-        is_order(word(i)) && !verb(i) && !wish
-    });
-    starts && !orders && (0..toks.len()).any(verb)
-}
-
-/// The first sentence of a number story. It may not lean on something before it.
-fn begins_a_story(sentence: &str) -> bool {
-    const LEANS: [&str; 22] = [
-        "then", "now", "later", "more", "back", "another", "other", "others", "again", "rest",
-        "too", "also", "still", "away", "them", "him", "he", "she", "they", "it", "this", "but",
-    ];
-    let toks = tokens(sentence);
-    let pronoun = ["he", "she", "they", "it", "his", "her", "their", "its"];
-    tells(sentence)
-        && !pronoun.contains(&first_word(&toks))
-        && !toks.iter().enumerate().any(|(i, t)| {
-            matches!(t, Tok::Word(w) if LEANS.contains(&w.as_str())
-                && (i == 0 || !pronoun.contains(&w.as_str())))
-        })
-}
-
+/// Whether `text` starts with a word that tells someone to do something.
 pub(super) fn is_task(text: &str) -> bool {
-    is_order(first_word(&tokens(text)))
+    const MORE: [&str; 13] = [
+        "count", "add", "subtract", "sort", "put", "write", "tell", "say", "look", "read", "fill",
+        "solve", "spell",
+    ];
+    let toks = tokens(text);
+    let first = first_word(&toks);
+    PICKING.contains(&first) || MORE.contains(&first) || HANDS.contains(&first)
 }
 
 /// Whether a direction asks to choose.
-pub(super) fn picks(text: &str) -> bool {
+pub(super) fn is_picking(text: &str) -> bool {
     PICKING.contains(&first_word(&tokens(text)))
-}
-
-/// A word that tells someone to do something.
-fn is_order(word: &str) -> bool {
-    const MORE: [&str; 15] = [
-        "count", "add", "subtract", "sort", "put", "write", "tell", "say", "which", "how", "look",
-        "read", "fill", "solve", "spell",
-    ];
-    PICKING.contains(&word) || MORE.contains(&word) || HANDS.contains(&word)
 }
 
 /// Takes a short heading such as `Counting Apples:` off the front.
@@ -830,6 +594,7 @@ fn drop_label(text: &str) -> &str {
     // A topic, or words that the question says again: "Counting Apples: Count the apples".
     let heading = rest.chars().any(char::is_alphabetic)
         && !label.contains(['`', '"'])
+        && !label.contains(" or ")
         && !is_task(label)
         && (is_title(label)
             || tokens(label).iter().all(|t| match t {
@@ -840,35 +605,28 @@ fn drop_label(text: &str) -> &str {
     if heading { rest.trim() } else { text }
 }
 
-/// Every question in `piece`, or the reason why it is for the grown-up.
+/// Every question in `piece`.
 pub(super) fn read_piece(piece: &Piece, around: &Around) -> Vec<Card> {
     let source = piece.source();
-    if source.len() > MAX_SOURCE {
-        return vec![grown_up(&source, UNKNOWN)];
-    }
-    if piece.table {
-        return vec![grown_up(&source, TABLE)];
-    }
-    questions(piece, &source, around).unwrap_or_else(|why| {
-        let toks = tokens(&piece.text);
-        let on_paper = [
-            "picture", "pictures", "chart", "graph", "map", "clock", "above", "below",
-        ];
-        let why = match why {
-            UNKNOWN if has_word(&toks, &on_paper) => PICTURE,
-            UNKNOWN if matches!(first_word(&toks), "write" | "spell" | "fill") => PAPER,
-            why => why,
-        };
-        vec![grown_up(&source, why)]
-    })
+    let found = if source.len() > MAX_SOURCE {
+        Err(UNKNOWN)
+    } else if piece.table {
+        Err(TABLE)
+    } else {
+        questions(piece, &source, around)
+    };
+    found.unwrap_or_else(|why| vec![on_paper(&source, why)])
 }
 
 fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
     let whole = piece.text.trim();
     let flat = whole.replace('\n', " ");
     let text = drop_label(&flat);
-    if sentences(text).iter().any(|s| {
-        let toks = tokens(s);
+    let told = around.told.as_str();
+    // "hop   hen   top" is a row of words.
+    let own = if segments(text).count() > 2 { "" } else { text };
+    if [own, told].into_iter().flat_map(sentences).any(|s| {
+        let toks = tokens(&s);
         let start = toks
             .iter()
             .position(|t| !matches!(t, Tok::Word(w) if JOINS.contains(&w.as_str())));
@@ -876,30 +634,33 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
     }) {
         return Err(PAPER);
     }
-    let asks = |t: &String| t.contains(['?', '=']) || t.contains("___") && t.contains(' ');
-    let items: Vec<String> = piece
-        .options
-        .iter()
-        .chain(&piece.bullets)
-        .cloned()
-        .collect();
-    if !piece.options.is_empty() && !piece.bullets.is_empty() {
-        return Err(UNKNOWN);
-    }
-    if !items.is_empty() {
-        if let Some(cards) = sorted(text, &items, whole) {
+    if !piece.options.is_empty() {
+        if let Some(cards) = sorted(text, &piece.options, whole) {
             return cards;
         }
         // Small questions of their own under a plain instruction.
-        if items.iter().any(asks) {
+        if piece
+            .options
+            .iter()
+            .any(|t| t.contains(['?', '=']) || t.contains("___") && t.contains(' '))
+        {
             return if is_generic(text) {
-                Ok(small_questions(whole, &items, around))
+                Ok(small_questions(whole, &piece.options, around))
             } else {
                 Err(UNKNOWN)
             };
         }
-        let options = options_from(&items).ok_or(UNKNOWN)?;
-        return choose(text, options, true, false, source, around).map(|c| vec![c]);
+        let options = options_from(&piece.options).ok_or(UNKNOWN)?;
+        let judged = true_or_false(&options).is_some();
+        let (lead, item) = if (text.is_empty() || is_one_thing(text)) && picks_or_asks(told) {
+            (told, text)
+        } else {
+            (text, "")
+        };
+        if judged {
+            return judge(text, source, &options).map(|c| vec![c]);
+        }
+        return choose(lead, item, options, source).map(|c| vec![c]);
     }
     if whole.contains(['=', '+']) || fits("what is {n} - {m} ?", &tokens(whole)).is_some() {
         return sums(whole.trim_end_matches('.'), source);
@@ -907,29 +668,63 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
     if let Some(cards) = sorted(text, &[], whole) {
         return cards;
     }
-    if let Some(card) = counting(text, source, around) {
+    if let Some(card) = counting(text, source, told) {
         return card.map(|c| vec![c]);
     }
-    if let Some(card) = yes_or_true(text, source, around) {
+    if let Some(card) = yes_or_true(text, source, told) {
         return card.map(|c| vec![c]);
     }
-    if let Some((lead, options, strong)) = with_list(text) {
-        return choose(&lead, options, false, strong, source, around).map(|c| vec![c]);
+    if let Some((lead, options)) = with_list(text) {
+        return choose(&lead, "", options, source).map(|c| vec![c]);
+    }
+    if let Some(card) = numbers_with_a_gap(text, source, told) {
+        return card.map(|c| vec![c]);
+    }
+    // "1. cat   dog   hat   sun" under "Circle the word that rhymes with the first word."
+    let row: Vec<String> = segments(text).map(str::to_owned).collect();
+    if row.len() > 1 && picks_or_asks(told) && row.iter().all(|i| words(i).len() <= 3) {
+        // "tree   L   N" under "Circle L for living or N for nonliving."
+        let named = words(told);
+        let is_named = |cell: &String| words(cell).iter().all(|w| named.contains(w));
+        let (item, row) = match &row[..] {
+            [item, rest @ ..] if rest.len() > 1 && !is_named(item) && rest.iter().all(is_named) => {
+                (item.as_str(), rest)
+            }
+            all => ("", all),
+        };
+        let options = options_from(row).ok_or(UNKNOWN)?;
+        return choose(told, item, options, source).map(|c| vec![c]);
     }
     let mut toks = tokens(text);
+    if !around.bank.is_empty()
+        && !is_task(text)
+        && toks.iter().filter(|t| **t == Tok::Blank).count() == 1
+    {
+        return choose(text, "", around.bank.clone(), source).map(|c| vec![c]);
+    }
     without_answer_space(&mut toks);
     if toks.len() > MAX_TOKENS {
         return Err(UNKNOWN);
     }
-    if let Some(card) = follow_up(&toks, text, source, around) {
+    if let Some(card) = follow_up(text, source, around) {
         return card.map(|c| vec![c]);
     }
     if has_word(&toks, &["many"]) {
-        return how_many(&toks, text, source, around).map(|c| vec![c]);
+        return how_many(&toks, text, source).map(|c| vec![c]);
     }
-    this_or_that(&toks, text, source, around)
-        .unwrap_or_else(|| say_it(&toks, text, source, around))
-        .map(|c| vec![c])
+    if let Some(card) = this_or_that(&toks, text, source) {
+        return card.map(|c| vec![c]);
+    }
+    say_it(&toks, text, source).map(|c| vec![c])
+}
+
+/// "doctor" or "the dog", which a direction above asks about.
+fn is_one_thing(text: &str) -> bool {
+    !text.contains(['?', '_', '.']) && words(text).len() <= 3 && !is_task(text)
+}
+
+fn picks_or_asks(told: &str) -> bool {
+    direction(told).is_none() && (is_picking(told) || told.contains('?'))
 }
 
 fn small_questions(lead: &str, items: &[String], around: &Around) -> Vec<Card> {
@@ -941,7 +736,7 @@ fn small_questions(lead: &str, items: &[String], around: &Around) -> Vec<Card> {
         };
         for mut card in read_piece(&piece, around) {
             // The first one keeps the instruction, and so does anything for the grown-up.
-            if (i == 0 || matches!(card.task, Task::GrownUp { .. })) && !lead.is_empty() {
+            if (i == 0 || card.task == Task::Paper) && !lead.is_empty() {
                 card.source = format!("{lead}\n- {}", card.source);
             }
             cards.push(card);
@@ -1168,7 +963,7 @@ fn sums(text: &str, source: &str) -> Cards {
                     say: sum.words(),
                     ..card
                 },
-                Err(why) => grown_up(&here, why),
+                Err(why) => on_paper(&here, why),
             })
         })
         .collect()
@@ -1220,13 +1015,15 @@ const SIGNS: [(&str, &str, &[&str]); 25] = [
 const ANYTHING: [&str; 5] = ["shape", "thing", "object", "picture", "item"];
 
 /// A question that asks for the number of the things shown, and for nothing else.
-const COUNT: [&str; 12] = [
+const COUNT: [&str; 14] = [
     "count",
     "count them|these",
+    "count the|each group|groups|row|set",
     "count the {N} ( in|on the {x} )~ ( and write|say|tell the number|answer )~",
     "count the {N} ( in|on the {x} )~ and write|say|tell how many ( there are )~",
     "count and write the number|answer",
     "count and write how many",
+    "write the number",
     "write the~ how~ many|number ( on|in the line|blank|box )~",
     "how many ?~",
     "how many are there altogether~ ?~",
@@ -1293,12 +1090,12 @@ pub(super) fn counted_noun(text: &str) -> Result<Option<String>, ()> {
     if any { Ok(noun) } else { Err(()) }
 }
 
-fn counting(text: &str, source: &str, around: &Around) -> Option<Result<Card, &'static str>> {
+fn counting(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
     if let Some((sign, n, rest)) = sign_row(text) {
         let bare = tokens(&rest)
             .iter()
             .all(|t| matches!(t, Tok::Blank | Tok::Mark('.')));
-        let asked = if bare { around.heading.as_str() } else { &rest };
+        let asked = if bare { told } else { &rest };
         let (_, shape, names) = SIGNS.iter().find(|s| s.0.contains(sign))?;
         // One sign may be a bullet or decoration.
         if n < 2 {
@@ -1398,12 +1195,7 @@ fn joined_total(text: &str) -> String {
 }
 
 /// `If we add 3 more apples, how many apples are there in total?` right after counting apples.
-fn follow_up(
-    toks: &[Tok],
-    text: &str,
-    source: &str,
-    around: &Around,
-) -> Option<Result<Card, &'static str>> {
+fn follow_up(text: &str, source: &str, around: &Around) -> Option<Result<Card, &'static str>> {
     const MORE: [&str; 2] = [
         "if we|you|i add|get|find|pick|buy {n} more {N}~ , how many {N}~ are|will there be~ altogether|now ?",
         "{n} more {N}~ come|join|hop|fly|swim|run|roll over|in~ . how many {N}~ are there altogether|now ?",
@@ -1417,7 +1209,6 @@ fn follow_up(
     let (found, more) = fits_any(&MORE, &joined)
         .map(|f| (f, true))
         .or_else(|| fits_any(&LESS, &joined).map(|f| (f, false)))?;
-    let _ = toks;
     let Some(before) = &around.before else {
         return Some(Err(UNKNOWN));
     };
@@ -1467,20 +1258,7 @@ const TAKE: [&str; 3] = [
 /// Parts that everybody can count on a real one.
 const PARTS: &str = "how many leg|legs|eye|eyes|ear|ears|wheels|wings|arms|feet|paws|tails does|do a|an|one {x} have ?";
 
-fn how_many(toks: &[Tok], text: &str, source: &str, around: &Around) -> Result<Card, &'static str> {
-    // Amounts that stand for other numbers.
-    const SIZED: [&str; 24] = [
-        "dozen", "hundred", "thousand", "half", "pair", "pairs", "week", "weeks", "year", "years",
-        "month", "months", "hour", "hours", "minutes", "cents", "dollar", "dollars", "dime",
-        "dimes", "nickel", "nickels", "quarter", "quarters",
-    ];
-    let mut parts = sentences(text);
-    parts.retain(|s| tokens(s).iter().any(|t| *t != Tok::Blank));
-    // "Then 3 ducks come back" needs the question before it.
-    if !around.proposal && parts.len() > 1 && !parts[0].contains('?') && !begins_a_story(&parts[0])
-    {
-        return Err(EARLIER);
-    }
+fn how_many(toks: &[Tok], text: &str, source: &str) -> Result<Card, &'static str> {
     let mut joined = tokens(&joined_total(text));
     without_answer_space(&mut joined);
     let amount = |found: &[(char, String)], name| slot(found, name).and_then(|n| n.parse().ok());
@@ -1504,66 +1282,14 @@ fn how_many(toks: &[Tok], text: &str, source: &str, around: &Around) -> Result<C
             return known_number(source, on_screen(text), answer, picture);
         }
     }
-    let mut all = sentences(text);
-    all.retain(|s| tokens(s).iter().any(|t| *t != Tok::Blank));
-    let (question, before) = all.split_last().ok_or(UNKNOWN)?;
-    let question = tokens(question);
-    let asked_once = first_word(&question) == "how"
-        && toks.iter().filter(|t| **t == Tok::Mark('?')).count() == 1
-        && toks.last() == Some(&Tok::Mark('?'));
     let clean = toks
         .iter()
         .all(|t| matches!(t, Tok::Word(_) | Tok::Num(_) | Tok::Mark('.' | '?' | ',')));
-    if !asked_once
-        || !clean
-        || has_word(toks, &SIZED)
-        || has_word(toks, &["about", "more"]) && before.is_empty()
-    {
-        return Err(UNKNOWN);
-    }
-    // "In the box" means the box of the story when the numbers are right here.
-    let needs_paper = if before.is_empty() {
-        has_word(toks, &SEEN)
-    } else {
-        has_word(
-            toks,
-            &[
-                "this", "these", "picture", "shown", "above", "below", "here",
-            ],
-        )
-    };
-    if needs_paper && !around.proposal {
-        return Err(PICTURE);
-    }
-    if !around.proposal && !before.iter().all(|s| tells(s)) {
-        return Err(UNKNOWN);
-    }
-    let value = |t: &Tok| match t {
-        Tok::Num(n) => Some(*n),
-        Tok::Word(w) => number_value(w),
-        _ => None,
-    };
-    let from: Vec<u32> = if before.is_empty() {
-        if let Some(story) = &around.story {
-            if has_word(&tokens(story), &SIZED) {
-                return Err(UNKNOWN);
-            }
-            if !around.proposal && !is_known(text, Some(story)) {
-                return Err(NO_STORY);
-            }
-            tokens(story).iter().filter_map(value).collect()
-        } else if fits(PARTS, toks).is_some() {
-            vec![1]
-        } else {
-            return Err(UNKNOWN);
-        }
-    } else {
-        toks.iter().filter_map(value).collect()
-    };
-    if from.is_empty() {
+    if !clean || toks.iter().filter(|t| **t == Tok::Mark('?')).count() != 1 {
         return Err(UNKNOWN);
     }
     // No number of ours here. Whatever the sum is about, it must be possible to tap it.
+    let from = amounts(toks);
     let sum = from.iter().fold(0u32, |a, n| a.saturating_add(*n));
     let product = from.iter().fold(1u32, |a, n| a.saturating_mul((*n).max(1)));
     if sum.max(product) > HIGHEST_NUMBER {
@@ -1574,107 +1300,67 @@ fn how_many(toks: &[Tok], text: &str, source: &str, around: &Around) -> Result<C
     Ok(card(source, show.clone(), &show, Task::Number { highest }))
 }
 
+fn amounts(toks: &[Tok]) -> Vec<u32> {
+    let value = |t: &Tok| match t {
+        Tok::Num(n) => Some(*n),
+        Tok::Word(w) => number_value(w),
+        _ => None,
+    };
+    toks.iter().filter_map(value).collect()
+}
+
+/// `2, 4, ___, 8`, and `12 ___ 15` under a direction with the signs `<` and `>`.
+fn numbers_with_a_gap(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
+    let toks = tokens(&text.replace(',', " "));
+    let gaps = toks.iter().filter(|t| **t == Tok::Blank).count();
+    let plain = toks.iter().all(|t| matches!(t, Tok::Num(_) | Tok::Blank));
+    if gaps != 1 || !plain || toks.len() < 3 {
+        return None;
+    }
+    if toks.len() == 3 {
+        if toks[1] != Tok::Blank || !told.contains('<') || !told.contains('>') {
+            return None;
+        }
+        let signs = ["<", ">", "="].map(str::to_owned).to_vec();
+        let show = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Some(choice(source, show, signs, false));
+    }
+    let highest = HIGHEST_NUMBER;
+    if amounts(&toks).iter().any(|n| *n > highest) {
+        return Some(Err(TOO_BIG));
+    }
+    let show = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let say = format!("{show}. What number goes in the blank?");
+    Some(Ok(card(source, show, &say, Task::Number { highest })))
+}
+
 // Choices
 
-/// Whether several choices may be right, from the grammar. `None` when that is not certain.
-fn wants_many(toks: &[Tok], explicit: bool) -> Option<bool> {
-    const ENDS_NOUN: [&str; 15] = [
-        "that", "which", "with", "in", "from", "of", "who", "you", "to", "on", "for", "we",
-        "whose", "is", "are",
-    ];
-    const ONE_DOES: [&str; 32] = [
-        "is", "has", "can", "does", "rhymes", "starts", "begins", "ends", "comes", "means", "goes",
-        "makes", "lives", "eats", "was", "would", "will", "did", "should", "lays", "flies",
-        "swims", "names", "says", "sounds", "belongs", "grows", "gives", "needs", "could", "keeps",
-        "had",
-    ];
-    const SINGLE: [&str; 20] = [
-        "word",
-        "number",
-        "letter",
-        "shape",
-        "animal",
-        "sentence",
-        "answer",
-        "one",
-        "color",
-        "name",
-        "vowel",
-        "consonant",
-        "noun",
-        "verb",
-        "thing",
-        "insect",
-        "season",
-        "month",
-        "day",
-        "bird",
-    ];
-    const MANY_DO: [&str; 18] = [
-        "are", "have", "can", "do", "rhyme", "start", "begin", "end", "mean", "go", "make", "live",
-        "eat", "were", "would", "will", "need", "grow",
+/// Whether the words ask for several choices. The grown-up sees it, and can change it.
+fn wants_many(toks: &[Tok]) -> bool {
+    const ENDS_NOUN: [&str; 10] = [
+        "that", "which", "with", "in", "from", "of", "who", "you", "to", "for",
     ];
     let words: Vec<&str> = toks
         .iter()
-        .map(|t| match t {
+        .filter_map(|t| match t {
             Tok::Word(w) => Some(w.as_str()),
-            Tok::Num(_) => Some("#"),
-            Tok::Mark('?') => Some("?"),
             _ => None,
         })
-        .collect::<Option<_>>()?;
-    let rest = words.get(1..)?;
-    // "Where did Ben find the frog?" picks nothing.
-    let asked = words.last() == Some(&"?");
-    if hands_inside(toks)
-        || rest
-            .iter()
-            .any(|w| SECOND.contains(w) || !asked && PICKING.contains(w))
-    {
-        return None;
+        .collect();
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    if *first == "which" && rest.first().is_some_and(|w| matches!(*w, "two" | "three")) {
+        return true;
     }
-    let first = words[0];
-    if PICKING.contains(&first) {
-        let end = rest
-            .iter()
-            .position(|w| ENDS_NOUN.contains(w))
-            .unwrap_or(rest.len());
-        let named = &rest[..end];
-        let noun = named.last()?;
-        if words.contains(&"?") || *noun == "the" {
-            return None;
-        }
-        if is_plural(noun)
-            || named
-                .iter()
-                .any(|w| matches!(*w, "all" | "two" | "three" | "every"))
-        {
-            return Some(true);
-        }
-        // "Circle the fruit" may mean one or several.
-        return SINGLE.contains(noun).then_some(false);
+    if PICKING.contains(first) {
+        let end = rest.iter().position(|w| ENDS_NOUN.contains(w));
+        let named = &rest[..end.unwrap_or(rest.len())];
+        return named.last().is_some_and(|noun| is_plural(noun))
+            || named.iter().any(|w| matches!(*w, "all" | "two" | "three"));
     }
-    if *words.last()? != "?" || words.iter().filter(|w| **w == "?").count() != 1 {
-        return None;
-    }
-    if first == "which" {
-        return match rest {
-            ["is" | "one", ..] => Some(false),
-            ["are", ..] => Some(true),
-            [noun, verb, ..] if !is_plural(noun) && ONE_DOES.contains(verb) => Some(false),
-            [noun, verb, ..] if is_plural(noun) && MANY_DO.contains(verb) => Some(true),
-            _ => None,
-        };
-    }
-    let open = matches!(first, "what" | "who" | "where" | "when" | "why" | "how");
-    let several = rest.iter().any(|w| {
-        matches!(
-            *w,
-            "two" | "three" | "all" | "some" | "many" | "things" | "#"
-        )
-    });
-    let how_many = words.starts_with(&["how", "many"]);
-    (explicit && open && (!several || how_many)).then_some(false)
+    *first == "which" && rest.first().is_some_and(|w| *w == "are" || is_plural(w))
 }
 
 fn is_no_choice(option: &str) -> bool {
@@ -1687,130 +1373,58 @@ fn is_no_choice(option: &str) -> bool {
         .is_some()
 }
 
-/// A choice from a list. `explicit` choices have a letter, a box or a line of their own.
-/// `strong` ones are separated in a way that only choices are.
+/// A choice from a list. `item` is what a question above several rows is about.
 fn choose(
     lead: &str,
+    item: &str,
     options: Vec<String>,
-    explicit: bool,
-    strong: bool,
     source: &str,
-    around: &Around,
 ) -> Result<Card, &'static str> {
-    const ONE: [&str; 2] = [
-        "choose|pick|circle|mark|tick|check the best|right|correct answer|word|one",
-        "choose|pick|circle|mark|tick|check one|it",
-    ];
-    const ALL: [&str; 1] = ["choose|pick|circle|mark|tick|check all that apply"];
+    const ONE: &str =
+        "choose|pick|circle|mark|tick|check the|one|it best|right|correct~ answer|word|one~";
+    const ALL: &str = "choose|pick|circle|mark|tick|check all that apply";
     // "Circle it." and "2 points" stand beside the choices and are none.
     if options.iter().any(|o| is_no_choice(o)) {
         return Err(UNKNOWN);
-    }
-    // "Which one is bigger?   A   B" means two things on the paper.
-    let letters = options
-        .iter()
-        .all(|o| o.chars().count() == 1 && o.starts_with(char::is_alphabetic));
-    let about_letters = [
-        "letter",
-        "letters",
-        "vowel",
-        "vowels",
-        "consonant",
-        "consonants",
-        "sound",
-    ];
-    if letters && !has_word(&tokens(lead), &about_letters) {
-        return Err(PICTURE);
-    }
-    // "The first one" and "the one on the left" are places on the paper.
-    let place = "the~ first|second|third|last|left|right|top|bottom|middle one~";
-    let places = [place, "the one on|at the left|right|top|bottom"];
-    if options
-        .iter()
-        .all(|o| fits_any(&places, &tokens(o)).is_some())
-    {
-        return Err(PICTURE);
     }
     let mut asked: Vec<String> = Vec::new();
     let (mut one, mut all) = (false, false);
     for sentence in sentences(lead) {
         let mut toks = tokens(&sentence);
         without_answer_space(&mut toks);
-        if toks.is_empty() {
-            continue;
-        }
-        if fits_any(&ONE, &toks).is_some() {
+        if fits(ONE, &toks).is_some() {
             one = true;
-        } else if fits_any(&ALL, &toks).is_some() {
+        } else if fits(ALL, &toks).is_some() {
             all = true;
-        } else {
+        } else if !toks.is_empty() {
             asked.push(sentence);
         }
     }
-    let [question] = &asked[..] else {
+    let question = asked.join(" ");
+    let mut toks = tokens(&question);
+    let gap = toks.contains(&Tok::Blank) && toks.len() > 2;
+    without_answer_space(&mut toks);
+    if toks.is_empty() {
         return Err(UNKNOWN);
-    };
-    let mut toks = tokens(question);
-    // "The cat sat on the ___." with words to fill in.
-    let gaps = toks.iter().filter(|t| **t == Tok::Blank).count();
-    let inner_gap = gaps == 1 && toks.len() > 3 && !is_task(question);
-    let show = if inner_gap {
-        let words: Vec<Tok> = toks
-            .iter()
-            .filter(|t| !matches!(t, Tok::Blank | Tok::Mark('.')))
-            .cloned()
-            .collect();
-        if !plain(&words) {
-            return Err(UNKNOWN);
-        }
-        toks = words;
+    }
+    let show = if gap {
         question.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else if question.ends_with(['.', '?', '!', ':', '_']) || is_task(&question) {
+        on_screen(&question)
     } else {
-        without_answer_space(&mut toks);
-        on_screen(question)
-    };
-    // "Which of these is a fruit?" means the choices.
-    if let Some(at) = toks
-        .windows(2)
-        .position(|w| matches!(w, [Tok::Word(a), Tok::Word(b)] if a == "of" && b == "these"))
-    {
-        toks.drain(at..at + 2);
-    }
-    if !inner_gap || has_word(&toks, &SEEN) {
-        stands_alone(&toks, question, around)?;
-    }
-    let many = if inner_gap {
-        false
-    } else if let Some(many) = wants_many(&toks, explicit) {
-        many
-    } else if (strong || around.proposal)
-        && plain(&toks)
-        && toks.len() > 1
-        && !is_task(question)
-        && !matches!(question.trim_end().chars().last(), Some('.' | '?' | '!'))
-    {
         // "The sky is (blue / loud)" is finished by the choice.
-        let show = format!("{} ...", show.trim_end_matches('.'));
-        return choice(source, show, options, false);
-    } else if around.proposal && (question.ends_with('?') || picks(question)) {
-        // The grown-up sees whether several may be chosen, and can change it.
-        !one && (picks(question) || has_word(&toks, &["two", "three", "all"]))
-    } else {
-        return Err(UNKNOWN);
+        format!("{} ...", on_screen(&question).trim_end_matches('.'))
     };
-    if all && (one || inner_gap) {
-        return Err(UNKNOWN);
-    }
-    choice(source, show, options, (many || all) && !one)
+    let show = if item.is_empty() {
+        show
+    } else {
+        format!("{}. {show}", capital(item))
+    };
+    choice(source, show, options, (all || wants_many(&toks)) && !one)
 }
 
 /// `Is an ant big or small?` and `Which is bigger, a cat or an ant?`
-fn this_or_that(
-    toks: &[Tok],
-    text: &str,
-    source: &str,
-    around: &Around,
-) -> Option<Result<Card, &'static str>> {
+fn this_or_that(toks: &[Tok], text: &str, source: &str) -> Option<Result<Card, &'static str>> {
     let found = fits_any(
         &[
             "is|are a|an|the~ {N} {a} or {b} ?",
@@ -1818,9 +1432,6 @@ fn this_or_that(
         ],
         toks,
     )?;
-    if let Err(why) = stands_alone(toks, text, around) {
-        return Some(Err(why));
-    }
     let options = vec![slot(&found, 'a')?.to_owned(), slot(&found, 'b')?.to_owned()];
     // The question names both already.
     let show = on_screen(text);
@@ -1832,86 +1443,89 @@ fn this_or_that(
 
 // Yes, no, true and false
 
-fn yes_or_true(text: &str, source: &str, around: &Around) -> Option<Result<Card, &'static str>> {
+/// The pair that `options` are, in the order yes and no.
+fn true_or_false(options: &[String]) -> Option<[&'static str; 2]> {
+    let [a, b] = options else { return None };
+    [["True", "False"], ["Yes", "No"]]
+        .into_iter()
+        .find(|pair| a.eq_ignore_ascii_case(pair[0]) && b.eq_ignore_ascii_case(pair[1]))
+}
+
+/// Takes `(yes / no)`, `True   False` or `Circle true or false.` off the end or the start.
+fn without_pair(text: &str) -> (&str, Option<[&'static str; 2]>) {
+    const BETWEEN: [char; 7] = [' ', '/', ',', '_', '(', ')', '|'];
+    for pair in [["True", "False"], ["Yes", "No"]] {
+        let [a, b] = pair.map(str::to_lowercase);
+        let lower = text.to_ascii_lowercase();
+        let end = lower.trim_end_matches(['.', '?', ' ', '_', ')']);
+        if let Some(rest) = end.strip_suffix(b.as_str()) {
+            let rest = rest.trim_end_matches(BETWEEN);
+            let rest = rest.strip_suffix(" or").unwrap_or(rest);
+            if let Some(rest) = rest.trim_end_matches(BETWEEN).strip_suffix(a.as_str())
+                && !rest.ends_with(char::is_alphanumeric)
+            {
+                let rest = rest.trim_end_matches(BETWEEN);
+                let rest = ["circle", "write", "answer"]
+                    .iter()
+                    .find_map(|w| rest.strip_suffix(w))
+                    .unwrap_or(rest);
+                return (text[..rest.len()].trim(), Some(pair));
+            }
+        }
+        for between in [" or ", "/", " / "] {
+            let start = format!("{a}{between}{b}");
+            if lower.starts_with(&start) {
+                return (
+                    text[start.len()..].trim_start_matches([':', '.', '?', ' ']),
+                    Some(pair),
+                );
+            }
+        }
+    }
+    (text, None)
+}
+
+fn yes_or_true(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
     const AUX: [&str; 13] = [
         "is", "are", "do", "does", "did", "can", "could", "was", "were", "has", "have", "will",
         "should",
     ];
     const OPEN: [&str; 8] = ["or", "what", "who", "where", "why", "how", "which", "when"];
-    let mut rest = text.trim().trim_end_matches(['_', ' ']).to_owned();
-    let mut told = None;
-    for (a, b, yes) in [("true", "false", false), ("yes", "no", true)] {
-        for (open, close) in [
-            ("circle ", "."),
-            ("write ", "."),
-            ("(", ")"),
-            ("", ":"),
-            ("", ""),
-        ] {
-            for between in [" or ", "/", " / ", "   ", ", ", " ___ "] {
-                let words = format!("{open}{a}{between}{b}{close}");
-                let lower = rest.to_ascii_lowercase();
-                if told.is_none()
-                    && let Some(left) = lower.strip_suffix(&words)
-                {
-                    rest.truncate(left.len());
-                    told = Some(yes);
-                } else if told.is_none() && lower.starts_with(&words) {
-                    rest = rest[words.len()..].to_owned();
-                    told = Some(yes);
-                }
-            }
-        }
+    let (rest, mut pair) = without_pair(text);
+    let toks = tokens(rest);
+    let asked = AUX.contains(&first_word(&toks)) && !has_word(&toks, &OPEN);
+    if pair.is_none() {
+        let by = direction(told).unwrap_or_default();
+        let marks = [Direction::TrueFalse, Direction::YesNo];
+        pair = marks
+            .iter()
+            .position(|m| by.contains(m))
+            // "Is the sun hot or cold?"
+            .filter(|_| asked || !AUX.contains(&first_word(&toks)))
+            .map(|i| [["True", "False"], ["Yes", "No"]][i])
+            .or((asked && rest.trim_end_matches(['_', ' ']).ends_with('?'))
+                .then_some(["Yes", "No"]));
     }
-    let rest = rest.trim().trim_start_matches([':', '.', ' ']).trim();
-    let all = sentences(rest);
+    Some(judge(rest, source, &pair?.map(str::to_owned)))
+}
+
+/// One sentence to call true or false, or a question for yes or no.
+fn judge(text: &str, source: &str, options: &[String]) -> Result<Card, &'static str> {
+    let pair = true_or_false(options).ok_or(UNKNOWN)?;
+    let all = sentences(text.trim_end_matches(['_', ' ']));
     let [sentence] = &all[..] else {
-        return told.map(|_| Err(UNKNOWN));
+        return Err(UNKNOWN);
     };
-    let mut toks = tokens(sentence);
-    without_answer_space(&mut toks);
-    let question = toks.last() == Some(&Tok::Mark('?'));
-    if question {
-        toks.pop();
+    if words(sentence).len() < 3 || is_task(sentence) || sentence.contains("___") {
+        return Err(UNKNOWN);
     }
-    let first = first_word(&toks);
-    let asked = question && AUX.contains(&first);
-    if told.is_none() && (!asked || has_word(&toks, &OPEN)) {
-        return None;
-    }
-    let right_kind = if told == Some(false) {
-        !question
-    } else {
-        asked
-    };
-    let for_someone = matches!(&toks[..], [Tok::Word(a), Tok::Word(b), ..]
-        if matches!(a.as_str(), "can" | "could" | "will") && matches!(b.as_str(), "you" | "i" | "we"));
-    if !right_kind
-        || !plain(&toks)
-        || toks.len() < 3
-        || for_someone
-        || has_word(&toks, &["or"])
-        || is_task(sentence)
-    {
-        return Some(Err(UNKNOWN));
-    }
-    if let Err(why) = stands_alone(&toks, sentence, around) {
-        return Some(Err(why));
-    }
-    let options = if told == Some(false) {
-        ["True", "False"]
-    } else {
-        ["Yes", "No"]
-    };
-    Some(choice(
-        source,
-        on_screen(sentence),
-        options.map(str::to_owned).to_vec(),
-        false,
-    ))
+    let options = pair.map(str::to_owned).to_vec();
+    choice(source, on_screen(sentence), options, false)
 }
 
 // Sorting
+
+const SORT: &str = "Where does it go?";
 
 /// `Sort each item into pets and farm animals: cow, cat`, one card for each thing.
 fn sorted(text: &str, items: &[String], lead: &str) -> Option<Cards> {
@@ -1962,7 +1576,7 @@ fn sorted(text: &str, items: &[String], lead: &str) -> Option<Cards> {
                     // The grown-up sees the instruction once.
                     here = format!("{lead}\n{here}");
                 }
-                let show = format!("{}. Where does it go?", capital(thing));
+                let show = format!("{}. {SORT}", capital(thing));
                 choice(&here, show, groups.clone(), false)
             })
             .collect(),
@@ -1971,34 +1585,250 @@ fn sorted(text: &str, items: &[String], lead: &str) -> Option<Cards> {
 
 // Answers in the child's own words
 
-fn say_it(toks: &[Tok], text: &str, source: &str, around: &Around) -> Result<Card, &'static str> {
-    let first = first_word(toks);
-    let (body, question) = match toks {
-        [body @ .., Tok::Mark('?')] => (body, true),
-        _ => (toks, false),
-    };
-    let asks = question
-        && matches!(
-            first,
-            "what" | "who" | "where" | "when" | "why" | "how" | "which"
-        );
-    let tells = !question
-        && fits_any(
-            &["tell me|us|someone~"],
-            &body[..body
-                .iter()
-                .position(|t| *t == Tok::Word("about".into()))
-                .unwrap_or(0)],
+fn say_it(toks: &[Tok], text: &str, source: &str) -> Result<Card, &'static str> {
+    const ASKS: [&str; 7] = ["what", "who", "where", "when", "why", "how", "which"];
+    let all = sentences(text.trim_end_matches(['_', ' ']));
+    let asks = all.last().is_some_and(|s| s.ends_with('?'))
+        && has_word(toks, &ASKS)
+        && !all.iter().any(|s| is_task(s));
+    let tells = first_word(toks) == "tell" && all.len() == 1;
+    let plain = toks.iter().all(|t| {
+        matches!(
+            t,
+            Tok::Word(_) | Tok::Num(_) | Tok::Mark('.' | ',' | '?' | '!')
         )
-        .is_some();
-    let time = fits_any(&["what time is it", "how do you know"], body).is_some();
-    if !(asks || tells) || !plain(body) || body.len() < 3 || body.len() > 24 || time {
+    });
+    let several = toks.iter().filter(|t| **t == Tok::Mark('?')).count() > 1;
+    if !(asks || tells)
+        || !plain
+        || several
+        || toks.len() > 40
+        || has_word(toks, &["essay", "paragraph"])
+    {
         return Err(UNKNOWN);
     }
-    if hands_inside(body) || has_word(&body[1..], &["and", "essay", "paragraph"]) {
-        return Err(UNKNOWN);
-    }
-    stands_alone(body, text, around)?;
     let show = on_screen(text);
+    // "What is 10 more than 25?"
+    if first_word(toks) == "what" && amounts(toks).len() == 2 {
+        let highest = HIGHEST_NUMBER;
+        return Ok(card(source, show.clone(), &show, Task::Number { highest }));
+    }
     Ok(card(source, show.clone(), &show, Task::Say))
+}
+
+// What a question needs besides its own words
+
+/// Words for what is on the paper. The last four may also be in a story with numbers.
+const SEEN: [&str; 24] = [
+    "picture", "pictures", "image", "drawing", "above", "below", "map", "chart", "graph", "clock",
+    "shown", "this", "these", "here", "page", "pattern", "missing", "see", "ruler", "problem",
+    "box", "boxes", "line", "row",
+];
+const PEOPLE: [&str; 14] = [
+    "it",
+    "its",
+    "they",
+    "them",
+    "their",
+    "he",
+    "she",
+    "his",
+    "her",
+    "him",
+    "story",
+    "author",
+    "character",
+    "characters",
+];
+/// Things there is only one of.
+const ONLY_ONE: [&str; 16] = [
+    "sun", "moon", "sky", "earth", "world", "sea", "ocean", "alphabet", "week", "year", "day",
+    "morning", "night", "winter", "summer", "water",
+];
+
+/// Whether a question may need a picture, a story or another question, as far as its words tell.
+/// This is no proof either way, so the grown-up looks at all of them.
+pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
+    /// How a sentence about all things of a kind starts. "Max likes to swim" is about one.
+    const ALL_KINDS: [&str; 8] = ["a", "an", "the", "all", "some", "most", "every", "no"];
+    if card.answer.is_some() || card.show.ends_with(SORT) {
+        return None;
+    }
+    let toks = tokens(&card.show);
+    let first = sentences(&card.show)
+        .first()
+        .map_or_else(Vec::new, |s| tokens(s));
+    let leans = match &card.task {
+        Task::Paper => false,
+        Task::Number { .. } => {
+            let enough = amounts(&toks).len() > 1 || card.story.is_some();
+            let known = fits(PARTS, &toks).is_some();
+            !(enough || known)
+                || has_word(&toks, &["your"])
+                || has_word(&first[..first.len().min(3)], &PEOPLE)
+                || has_word(&toks, &SEEN[..SEEN.len() - 4])
+        }
+        Task::Choose { .. } if from_bank => false,
+        Task::Choose { options, .. } => {
+            let name = options[0] == "True"
+                && card.story.is_none()
+                && !matches!(toks.first(), Some(Tok::Word(w)) if is_plural(w) || ALL_KINDS.contains(&w.as_str()));
+            name || are_places(options, &toks) || points(card, options)
+        }
+        // "Which one is different?" and "What is 1 more?"
+        Task::Say => {
+            let open = has_word(&toks, &["which"]) && !has_word(&toks, &["or"]);
+            points(card, &[])
+                || card.story.is_none()
+                    && (!is_for_everyone(&toks)
+                        || first_word(&toks) == "why"
+                        || open
+                        || !amounts(&toks).is_empty())
+        }
+    };
+    leans.then_some(LEANS)
+}
+
+/// `A`, `B` and `1`, `2`, `3` may be names of pictures, and "the first one" is a place.
+fn are_places(options: &[String], toks: &[Tok]) -> bool {
+    const SAYS_SO: [&str; 8] = [
+        "letter", "letters", "vowel", "vowels", "sound", "sounds", "number", "numbers",
+    ];
+    const PLACES: [&str; 2] = [
+        "the~ first|second|third|last|left|right|top|bottom|middle one~",
+        "the one on|at the left|right|top|bottom",
+    ];
+    let letters = options
+        .iter()
+        .all(|o| o.chars().count() == 1 && o.starts_with(char::is_alphabetic));
+    // "Tap L for living or N for nonliving." says what the letters are.
+    let explained = options
+        .iter()
+        .all(|o| has_word(toks, &[o.to_lowercase().as_str()]));
+    let in_order = (1..)
+        .zip(options)
+        .all(|(n, o): (usize, _)| *o == n.to_string());
+    (letters || in_order) && !explained && !has_word(toks, &SAYS_SO)
+        || options
+            .iter()
+            .all(|o| fits_any(&PLACES, &tokens(o)).is_some())
+}
+
+/// "What do you like?" and "What do cats eat?" need nothing else. "Who is the tallest?" does.
+fn is_for_everyone(toks: &[Tok]) -> bool {
+    let words: Vec<&str> = toks
+        .iter()
+        .filter_map(|t| match t {
+            Tok::Word(w) => Some(w.as_str()),
+            _ => None,
+        })
+        .collect();
+    let about = words
+        .iter()
+        .position(|w| matches!(*w, "do" | "does" | "is" | "are" | "can"))
+        .and_then(|at| {
+            let rest = &words[at + 1..];
+            let a = rest
+                .first()
+                .is_some_and(|w| matches!(*w, "a" | "an" | "the"));
+            rest.get(usize::from(a))
+        });
+    words.iter().any(|w| matches!(*w, "you" | "your"))
+        || about.is_some_and(|w| {
+            w.len() > 2
+                && !w.ends_with("er")
+                && !w.ends_with("est")
+                && !matches!(*w, "there" | "first" | "last" | "next")
+        })
+}
+
+/// Whether the words point at someone or something that neither the question nor its story names.
+fn points(card: &Card, options: &[String]) -> bool {
+    const PAST: [&str; 6] = ["did", "was", "were", "had", "happened", "got"];
+    const CALENDAR: [&str; 20] = [
+        "i",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    let bare = |t: &str| t.replace("'s", "");
+    let told: Option<Vec<String>> = card
+        .story
+        .as_ref()
+        .map(|s| words(&bare(s)).iter().map(|w| singular(w)).collect());
+    let in_story = |w: &str| told.as_ref().is_some_and(|t| t.contains(&singular(w)));
+    let figures = !options.is_empty()
+        && options
+            .iter()
+            .all(|o| o.chars().all(|c| c.is_ascii_digit()));
+    let text = bare(&card.show);
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let lower: Vec<String> = raw
+        .iter()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .collect();
+    let has = |list: &[&str]| lower.iter().any(|w| list.contains(&w.as_str()));
+    let most = |w: &str| w.len() > 4 && w.ends_with("est") || w == "most";
+    if told.is_none() {
+        let there = lower.windows(2).any(|w| {
+            w.contains(&"there".to_owned())
+                && (w[0] == "is" || w[1] == "is" || w.contains(&"are".to_owned()))
+        });
+        if has(&PEOPLE) || there || has(&PAST) && !has(&["you", "your"]) {
+            return true;
+        }
+    }
+    lower.iter().enumerate().any(|(i, word)| {
+        let before = i.checked_sub(1).map_or("", |at| lower[at].as_str());
+        let next = lower.get(i + 1).map_or("", String::as_str);
+        let after = lower.get(i + 2).map_or("", String::as_str);
+        if SEEN.contains(&word.as_str()) {
+            // "Which word is in the box?"
+            return !in_story(word) || has(&["word", "words", "letter"]);
+        }
+        let name = i > 0
+            && raw[i].starts_with(char::is_uppercase)
+            && raw[i].chars().any(char::is_lowercase)
+            && !raw[i - 1].ends_with(['.', '?', '!', ':'])
+            && !CALENDAR.contains(&word.as_str());
+        if name {
+            return !in_story(word);
+        }
+        if before == "is" && (most(word) || matches!(word.as_str(), "first" | "last")) {
+            return !figures;
+        }
+        word == "the"
+            && !(ONLY_ONE.contains(&next)
+                || next.chars().count() <= 2
+                || in_story(next)
+                || most(next) && figures
+                // "Tap the fruits."
+                || i == 1 && PICKING.contains(&before) && !most(next)
+                // "the opposite of up"
+                || !most(next)
+                    && matches!(
+                        after,
+                        "of" | "that" | "for" | "after" | "before" | "between" | "as" | "word"
+                            | "letter" | "number" | "sound"
+                    ))
+    })
 }

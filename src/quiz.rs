@@ -544,7 +544,7 @@ fn early_questions(reqs: &Requirements) -> Vec<QuizQuestion> {
     let sheet = crate::early::read_worksheet(&task_text(reqs));
     let mut questions = Vec::new();
     let mut numbers: Vec<u32> = Vec::new();
-    for card in sheet.for_child().take(12) {
+    for card in sheet.cards.iter().take(12) {
         if let Some(n) = card.answer {
             let prompt = card.source.replace("___", " ").replace('`', "");
             let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");

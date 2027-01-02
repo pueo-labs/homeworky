@@ -1,9 +1,0 @@
-Plants
-
-True or False?
-
-1. Plants need light.   True   False
-2. All plants are trees.   True   False
-3. This plant has five leaves.   True   False
-4. Roots grow under the ground.   True   False
-5. The plant on the left is taller.   True   False

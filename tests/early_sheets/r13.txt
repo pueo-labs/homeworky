@@ -1,0 +1,12 @@
+Counting
+
+Count the stars. Write the number.
+
+1. ★ ★ ★ ★
+   ★ ★
+2. ★ ★ ★ ☆ ☆
+3. ★ ★ ★ ★ ★
+   Color 2 of them red.
+4. ★ ★ ★
+   How many more to make 5?
+5. ★★★ ★★★

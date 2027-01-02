@@ -329,6 +329,6 @@ pub fn understand(card: &Card, said: &str) -> Option<Answer> {
         }
         Task::Choose { options, many } => said_choices(&heard, options, *many).map(Answer::Chosen),
         Task::Say => Some(Answer::Said(said.trim().to_owned())),
-        Task::GrownUp { .. } => None,
+        Task::Paper => None,
     }
 }

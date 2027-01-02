@@ -1,7 +1,0 @@
-Family
-
-1. Who lives in your house?
-2. Is your mother older than you?   yes   no
-3. What is the baby's name?
-4. Which one of these can you ride?   bike   cup   sock
-5. Who is the tallest in your family?

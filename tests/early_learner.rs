@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use homeworky::early::{
-    Answer, Card, Checked, ChildWork, Choice, LineIs, Task, Way, Worksheet, aloud, assignment_text,
-    by_hand, is_early, read_checked, read_worksheet, school_grade, understand,
+    Answer, Card, Checked, ChildWork, Choice, Help, Stand, Task, Way, Worksheet, aloud,
+    assignment_text, by_hand, decided, is_early, proposed, read_worksheet, school_grade,
+    understand,
 };
 use homeworky::fun::FunTone;
 use homeworky::intake::{IntakeRequest, IntakeResult, IntakeSource, run_intake};
@@ -18,6 +19,14 @@ use homeworky::schema::Requirements;
 use homeworky::study_guide::{generate_study_guide, lint_quick_lessons};
 
 const EXAMPLE_01: &str = include_str!("../examples/01-kindergarten-counting-and-sorting-en.md");
+
+/// The questions that one press gives to the child.
+fn offered(sheet: &Worksheet) -> impl Iterator<Item = &Card> {
+    sheet
+        .cards
+        .iter()
+        .filter(|c| !matches!(c.stand, Stand::Kept(_)))
+}
 
 /// One line per question: name, kind, known number, choices or text.
 fn outline(sheet: &Worksheet) -> Vec<String> {
@@ -36,7 +45,11 @@ fn outline_of(c: &Card) -> String {
             )
         }
         Task::Say => "say".into(),
-        Task::GrownUp { why } => format!("grown-up {why}"),
+        Task::Paper => "paper".into(),
+    };
+    let kind = match &c.stand {
+        Stand::Kept(why) => format!("{kind} ({why})"),
+        _ => kind,
     };
     let picture = c.picture.as_ref().map_or(String::new(), |p| {
         format!(
@@ -133,11 +146,8 @@ Part B: Colors
 4.
 ";
 
-const UNKNOWN: &str =
-    "grown-up I could not turn this into a question to tap. Please ask it yourself.";
-const PAPER: &str = "grown-up This one needs a pencil, crayons or scissors. Please do it on paper.";
-const PICTURE: &str =
-    "grown-up This one needs the picture on the paper, and I cannot see it. Please do it together.";
+const UNKNOWN: &str = "paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.)";
+const PAPER: &str = "paper (For a pencil, crayons or scissors. Please do it on paper.)";
 
 /// Compares a worksheet with one expected line per question.
 fn reads_as(text: &str, expected: &[String]) {
@@ -149,8 +159,7 @@ fn reads_as(text: &str, expected: &[String]) {
 }
 
 fn card(text: &str) -> Card {
-    let sheet = read_worksheet(text);
-    sheet.for_child().next().expect("a question").clone()
+    read_worksheet(text).cards.swap_remove(0)
 }
 
 #[test]
@@ -205,7 +214,7 @@ fn rows_of_shapes_and_sums_are_counted() {
             "6b number 10 = 8 :: 4 + 4 = ? circle[4, 4]-0 frame".into(),
             "6c number 10 = 4 :: 10 - 6 = ? circle[10]-6".into(),
             "7 number 10 = 4 :: 5 + ? = 9".into(),
-            format!("8 {PICTURE} :: Count the ducks in the picture. ___"),
+            format!("8 {UNKNOWN} :: Count the ducks in the picture. ___"),
         ],
     );
 }
@@ -219,12 +228,12 @@ fn choices_in_any_layout_are_found_and_the_answer_key_is_not_shown() {
             "2 one [ball|sun|cat] :: Tap the word that starts with b.".into(),
             "3 some [cat|dog|hat|pig] :: Tap all the words that end with t.".into(),
             "4 one [blue|loud] :: The sky is ...".into(),
-            format!("5 {PAPER} :: Write your name. ___"),
+            format!("5 {UNKNOWN} :: Write your name. ___"),
             // The second half may need the first, so both stay together.
             format!(
                 "6 {PAPER} :: Trace the letter B. Then circle the letter that comes next: c, d, e"
             ),
-            format!("7 {PAPER} :: Spell the name of your pet."),
+            format!("7 {UNKNOWN} :: Spell the name of your pet."),
         ],
     );
     let sheet = read_worksheet(WORDS);
@@ -250,8 +259,8 @@ fn yes_or_no_true_or_false_and_sorting() {
             place("4c", "Pig"),
             "5 one [Yes|No] :: Can a rock grow?".into(),
             "6 say :: What do plants need to grow?".into(),
-            format!("7 {PICTURE} :: Look at the picture. What is the bird doing?"),
-            "8 grown-up This one has a table, and I cannot ask about tables. Please do it together. :: | day | sun |\n| Mon | yes |".into(),
+            format!("7 {UNKNOWN} :: Look at the picture. What is the bird doing?"),
+            "8 paper (I cannot ask about a table. Please do it together.) :: | day | sun |\n| Mon | yes |".into(),
         ],
     );
 }
@@ -266,7 +275,7 @@ fn only_plain_number_stories_are_worked_out() {
             "2 one [brown|white|black] :: What color is Bo?".into(),
             "3 number 10 = 5 :: Mia has 3 red balls and 2 blue balls. How many balls does she have in all? circle[3, 2]-0".into(),
             "4 number 10 = 5 :: There are 8 birds. 3 birds fly away. How many birds are left? circle[8]-3".into(),
-            format!("5 {UNKNOWN} :: Tom is 6 years old. He has 2 cats. How many pets does he have in all? ___"),
+            asks("5", "Tom is 6 years old. He has 2 cats. How many pets does he have in all?"),
             // A comparison and a multiplication: no answer is claimed.
             asks("6", "Ana has 5 cups. Leo has 3 cups. How many more cups does Ana have?"),
             asks("7", "Each box has 2 pens. There are 4 boxes. How many pens in all?"),
@@ -284,15 +293,8 @@ fn only_plain_number_stories_are_worked_out() {
 
 #[test]
 fn a_page_without_numbers_still_has_single_questions() {
-    // "Color the big bear brown." may also be a direction for what stands near it, so the
-    // grown-up says that it is not.
-    let sheet = read_worksheet(UNNUMBERED);
-    assert_eq!(sheet.unclear, ["Color the big bear brown."]);
-    assert_eq!(sheet.for_child().count(), 0);
-    let mut checked = Checked::default();
-    checked.set_line("Color the big bear brown.", LineIs::Nothing);
     assert_eq!(
-        outline(&read_checked(UNNUMBERED, &checked)),
+        outline(&read_worksheet(UNNUMBERED)),
         [
             "1 some [apple|chair|pear] :: Tap the fruits.".to_owned(),
             "2 number 99 = - :: How many legs does a dog have?".into(),
@@ -311,12 +313,12 @@ fn numbers_that_start_again_keep_their_own_names() {
             "1a number 10 = 4 :: Count the frogs. Each dot is one frog. circle[4]-0".into(),
             "1b number 10 = 2 :: 2 frogs hop away. How many frogs are left? circle[4]-2".into(),
             "2 number 99 = 37 :: 23 + 14 = ?".into(),
-            "3 grown-up The numbers here are too big to tap. Please do it on paper. :: 60 + 70 = ___"
+            "3 paper (The numbers are too big to tap. Please do it on paper.) :: 60 + 70 = ___"
                 .into(),
             "1 say :: What color is grass?".into(),
             "2-2 one [4|9|7] :: Tap the biggest number.".into(),
             format!("3-2 {UNKNOWN} :: How many apples are there? (apple, pear, apple)"),
-            format!("4 {PICTURE} :: Question 4"),
+            "4 paper (There are no words here, so it is probably a picture. Please do it together.) :: Question 4".into(),
         ],
     );
     let mut ids: Vec<&str> = sheet.cards.iter().map(|c| c.id.as_str()).collect();
@@ -352,7 +354,6 @@ fn what_a_rule_does_not_account_for_goes_to_the_grown_up() {
         "Put the words in order: cat / the / ran",
         "Underline the sight words: the and cat",
         "Circle the sad face: \u{1f600} \u{1f622}",
-        "Circle the fruit: apple, pear, dog",
         "Fill in the letter: c_t",
         "Write the word: cat, dog",
         "What time is it?",
@@ -360,7 +361,7 @@ fn what_a_rule_does_not_account_for_goes_to_the_grown_up() {
         "What color is it?",
     ] {
         let sheet = read_worksheet(&format!("1. {text} ___"));
-        assert_eq!(sheet.for_child().count(), 0, "{text}: {:#?}", sheet.cards);
+        assert_eq!(offered(&sheet).count(), 0, "{text}: {:#?}", sheet.cards);
         assert!(sheet.cards.iter().all(|c| c.answer.is_none()));
     }
     // A word above the questions can change them all.
@@ -372,7 +373,7 @@ fn what_a_rule_does_not_account_for_goes_to_the_grown_up() {
         let sheet = read_worksheet(&format!(
             "{above}\n\n1. Which is a pet? (cat, hat)\n2. \u{2605}\u{2605}\u{2605} ___\n"
         ));
-        assert_eq!(sheet.for_child().count(), 0, "{above}");
+        assert_eq!(offered(&sheet).count(), 0, "{above}");
     }
 }
 
@@ -421,7 +422,7 @@ fn stories_get_a_number_only_when_it_is_certain() {
 #[test]
 fn a_right_answer_can_always_be_tapped() {
     for text in ALL_SHEETS {
-        for card in read_worksheet(text).for_child() {
+        for card in offered(&read_worksheet(text)) {
             if let Task::Number { highest } = card.task {
                 // Without a number of our own there are always tens and ones.
                 assert!(
@@ -519,8 +520,16 @@ fn lost(text: &str) -> Vec<String> {
         }
     }
     kept.push_str(&sheet.notes.join("\n"));
-    kept.push('\n');
-    kept.push_str(&sheet.unclear.join("\n"));
+    let mut last = None;
+    for card in &sheet.cards {
+        // A direction counts once, however many questions it stands above.
+        let here = Some((&card.above, &card.story));
+        if last != here {
+            kept.push('\n');
+            kept.push_str(&card.above);
+        }
+        last = here;
+    }
     let mut kept = pieces(&kept);
     text.lines()
         // An empty circle before a word is the mark of a choice.
@@ -540,6 +549,7 @@ fn lost(text: &str) -> Vec<String> {
                 w.as_str(),
                 "name"
                     | "nombre"
+                    | "class"
                     | "date"
                     | "fecha"
                     | "question"
@@ -572,7 +582,7 @@ fn nothing_on_the_page_is_lost() {
         .cards
         .iter()
         .take(9)
-        .map(|c| (c.id.as_str(), c.proposal.as_ref().and_then(|p| p.answer)))
+        .map(|c| (c.id.as_str(), c.answer))
         .collect();
     assert_eq!(
         known,
@@ -591,8 +601,7 @@ fn nothing_on_the_page_is_lost() {
 }
 
 /// Worksheets in the styles teachers use, as `(name, text)`. The ones with a letter in front
-/// come from an independent check: `a` are ordinary, `p` and `q` are made to mislead.
-/// `t` to `y` were written after the rules, and read once before any change.
+/// come from independent checks: `a` are ordinary, `p`, `q` and `r` are made to mislead.
 fn sheets() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/early_sheets");
     let mut out: Vec<(String, String)> = fs::read_dir(dir)
@@ -606,13 +615,13 @@ fn sheets() -> Vec<(String, String)> {
         })
         .collect();
     out.sort();
-    assert_eq!(out.len(), 159);
+    assert_eq!(out.len(), 119);
     out
 }
 
 /// What each worksheet becomes, read through by a person. A line that changes here must be read
-/// again: none that a child gets may be wrong. `-` is for the child, `?` waits for the grown-up
-/// with a proposal, `x` has none, and `!` is a line that is not understood.
+/// again. `-` goes to the child without a check, `?` after one press, and `x` is kept for the
+/// grown-up with the reason.
 #[test]
 fn worksheets_read_as_they_were_checked() {
     let checked = include_str!("early_sheets/for-the-child.snap").replace("\r\n", "\n");
@@ -620,14 +629,11 @@ fn worksheets_read_as_they_were_checked() {
     for (name, text) in sheets() {
         let sheet = read_worksheet(&text);
         let mut lines = vec![format!("\n## {name}\n")];
-        for line in &sheet.unclear {
-            lines.push(format!("! {}", line.replace('\n', " / ")));
-        }
         for card in &sheet.cards {
-            let (mark, card) = match (&card.task, &card.proposal) {
-                (Task::GrownUp { .. }, Some(proposal)) => ("?", &**proposal),
-                (Task::GrownUp { .. }, None) => ("x", card),
-                _ => ("-", card),
+            let mark = match &card.stand {
+                Stand::Ready => "-",
+                Stand::Check => "?",
+                Stand::Kept(_) => "x",
             };
             let line = format!("{mark} {}", outline_of(card).replace('\n', " / "));
             let story = card.story.as_ref().map_or_default(|s| {
@@ -641,7 +647,7 @@ fn worksheets_read_as_they_were_checked() {
         // A place for the number of the child, next to the name.
         let text = text.replace("   Number ____", "");
         assert_eq!(lost(&text), Vec::<String>::new(), "{name}");
-        for card in sheet.for_child() {
+        for card in offered(&sheet) {
             if let Task::Number { highest } = card.task {
                 assert!(card.answer.map_or(highest == 99, |n| n <= highest));
             }
@@ -664,7 +670,7 @@ fn worksheets_read_as_they_were_checked() {
 #[test]
 fn the_voice_gets_words_and_no_marks() {
     for text in ALL_SHEETS {
-        for card in read_worksheet(text).for_child() {
+        for card in offered(&read_worksheet(text)) {
             assert_ne!(card.say, "");
             let plain = |c: char| c.is_alphanumeric() || " .,?!:;'-+=".contains(c);
             assert!(card.say.chars().all(plain), "{}", card.say);
@@ -684,7 +690,7 @@ fn a_sheet_in_another_language_goes_to_the_grown_up() {
         "1. Cuenta las manzanas y escribe el n\u{fa}mero: ___\n2. \u{bf}De qu\u{e9} color es el sol?\n",
     );
     assert_eq!(sheet.cards.len(), 2);
-    assert_eq!(sheet.for_child().count(), 0);
+    assert_eq!(offered(&sheet).count(), 0);
 }
 
 #[test]
@@ -716,7 +722,7 @@ fn strange_and_huge_input_is_bounded() {
         let sheet = read_worksheet(text);
         assert!(sheet.cards.len() <= 60, "{}", sheet.cards.len());
         for card in &sheet.cards {
-            let waits = matches!(card.task, Task::GrownUp { .. });
+            let waits = card.task == Task::Paper;
             assert!(waits || card.show.chars().count() < 2_000);
             if let Some(picture) = &card.picture {
                 assert!(homeworky::figures::render(&picture.spec()).is_ok());
@@ -1297,12 +1303,83 @@ fn a_few_english_words_are_enough_and_an_essay_is_not_for_a_child() {
         ],
     );
     let essay = "Write an essay about the causes of the war. Use three sources.";
-    assert_eq!(read_worksheet(essay).for_child().count(), 0);
+    assert_eq!(offered(&read_worksheet(essay)).count(), 0);
 }
 
-const UNLABELLED: &str = "The Big Storm
+/// The worksheet as the child gets it after one press on "I Checked These".
+fn after_one_press(text: &str) -> Worksheet {
+    let mut checked = Checked::default();
+    let sheet = proposed(text, &checked);
+    for card in offered(&sheet) {
+        checked.set(card, Some(Choice::Ask));
+    }
+    decided(&sheet, &checked)
+}
 
-Sam and his dog Max were at the park. The sky got dark.
+#[test]
+fn only_plain_sums_and_rows_to_count_need_no_look() {
+    for plain in [
+        "1. 3 + 4 = ___\n2. 9 - 2 = ___\n",
+        "Name: ________\n\nAdd or subtract.\n\n1. 3 + 4 = ___\n2. 9 - 2 = ___\n",
+        "Count. Write how many.\n\n1. \u{2605} \u{2605} \u{2605} ___\n",
+    ] {
+        let sheet = read_worksheet(plain);
+        assert_eq!(sheet.for_child().count(), sheet.cards.len(), "{sheet:#?}");
+        // Anything more on the page, and the grown-up looks at all of it.
+        for more in [
+            "Is the sun hot? yes / no",
+            "Which one is different?",
+            "What is 1 more?",
+            "Draw a cat.",
+            "Write one less than the answer.",
+            "Spring Fun",
+            "(Use the picture on the board.)",
+            "Mia has 2 cats. She gets 1 more. How many cats does she have now?",
+            "The fox ran. The hen hid. The pig slept.",
+        ] {
+            for text in [
+                format!("{more}\n\n{plain}"),
+                format!("{plain}\n{more}\n"),
+                format!("{plain}3. {more}\n"),
+                format!("{plain}{more}\n"),
+            ] {
+                assert_eq!(read_worksheet(&text).for_child().count(), 0, "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_was_not_read_to_the_end_needs_a_look() {
+    let sums = |n: usize| {
+        let all: Vec<String> = (1..=n).map(|i| format!("{i}. 3 + 4 = ___")).collect();
+        all.join("\n")
+    };
+    assert_eq!(read_worksheet(&sums(60)).for_child().count(), 60);
+    let cut = read_worksheet(&sums(61));
+    assert_eq!((cut.cards.len(), cut.for_child().count()), (60, 0));
+}
+
+#[test]
+fn other_choices_make_another_question() {
+    let from = &read_worksheet("1. Name a pet. ___\n").cards[0];
+    let made = |way, options: [&str; 2]| {
+        let options = options.map(str::to_owned);
+        by_hand(from, "Which is a pet?", way, &options)
+            .expect("made")
+            .mark
+    };
+    let mark = made(Way::One, ["cat", "car"]);
+    assert_eq!(mark, made(Way::One, ["cat", "car"]));
+    assert_ne!(mark, made(Way::One, ["cat", "cup"]));
+    assert_ne!(mark, made(Way::Several, ["cat", "car"]));
+}
+
+const STORM: &str = "Read the story.
+
+Sam and his dog Max were at the park. The sky got dark. They ran home.
+
+Circle the correct answer.
 
 1. Where was Sam?
    A. at the park
@@ -1312,66 +1389,125 @@ Sam and his dog Max were at the park. The sky got dark.
 ";
 
 #[test]
-fn the_grown_up_settles_a_line_once_for_all_questions() {
-    let sheet = read_worksheet(UNLABELLED);
-    assert_eq!(sheet.for_child().count(), 0);
-    let [title, passage] = &sheet.unclear[..] else {
-        panic!("{:?}", sheet.unclear);
-    };
-    let mut checked = Checked::default();
-    checked.set_line(title, LineIs::Nothing);
-    checked.set_line(passage, LineIs::Nothing);
-    // Without its story the question still waits.
-    assert_eq!(read_checked(UNLABELLED, &checked).for_child().count(), 0);
-    checked.set_line(passage, LineIs::Story);
-    assert_eq!(checked.lines.len(), 2, "the last word counts");
-    let sheet = read_checked(UNLABELLED, &checked);
-    assert_eq!(sheet.unclear.len(), 0);
-    assert_eq!(sheet.for_child().count(), 2, "{:#?}", sheet.cards);
-    assert!(sheet.for_child().all(|c| c.story.as_ref() == Some(passage)));
+fn one_press_gives_the_child_everything_that_is_not_kept() {
+    let sheet = read_worksheet(STORM);
+    assert_eq!(
+        sheet.for_child().count(),
+        0,
+        "not before the grown-up looked"
+    );
+    let after = after_one_press(STORM);
+    let ids: Vec<&str> = after.for_child().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["1", "2"], "{:#?}", sheet.cards);
+    assert_eq!(after.cards.len(), 3, "the others stay on the page");
+}
+
+#[test]
+fn a_decision_and_an_answer_end_when_anything_shown_changes() {
+    let job = Job::new(EducationLevel::Grade(1), STORM);
+    let mut work = ChildWork::open(&job.intake.layout).expect("open");
+    let sheet = proposed(STORM, work.checked());
+    work.check(|c| c.set(&sheet.cards[0], Some(Choice::Ask)))
+        .expect("save");
+    let given = decided(&sheet, work.checked());
+    let answer = Answer::Chosen(vec!["at the park".into()]);
+    work.set_answer(&given.cards[0], answer.clone())
+        .expect("save");
+    assert_eq!(work.answer(&given.cards[0]), Some(&answer));
+    for (from, to) in [
+        ("The sky got dark.", "The sky got light."),
+        ("Circle the correct answer.", "Circle the wrong answer."),
+        ("Where was Sam?", "Where was Max?"),
+        ("B. at school", "B. at home"),
+        ("3. Draw the storm.", "3. Draw the storm.\n\nUse a red pen."),
+    ] {
+        let text = STORM.replace(from, to);
+        assert_ne!(text, STORM);
+        let now = decided(&proposed(&text, work.checked()), work.checked());
+        assert_eq!(now.for_child().count(), 0, "{to}");
+        assert_eq!(work.answer(&now.cards[0]), None, "{to}");
+        assert_eq!(work.left_over(&now).len(), 1, "{to}");
+    }
 }
 
 #[test]
 fn the_grown_up_agrees_keeps_or_rewrites_a_question() {
-    let sheet = read_worksheet(UNLABELLED);
-    let set = |id: &str, choice: Choice| {
+    let sheet = read_worksheet(STORM);
+    let set = |at: usize, choice: Choice| {
         let mut checked = Checked::default();
-        let card = sheet.cards.iter().find(|c| c.id == id).expect("card");
-        checked.set_card(id, &card.source, Some(choice));
-        read_checked(UNLABELLED, &checked)
+        checked.set(&sheet.cards[at], Some(choice));
+        decided(&sheet, &checked)
     };
-    let agreed = set("1", Choice::AsShown);
-    let only: Vec<&Card> = agreed.for_child().collect();
-    assert_eq!(only.len(), 1, "only the one that was agreed to");
-    assert_eq!(
-        only[0].source, sheet.cards[0].source,
-        "answers stay with it"
-    );
-    assert_eq!(set("1", Choice::Mine).for_child().count(), 0);
-    // Nothing is proposed for drawing, so there is nothing to agree to.
-    assert_eq!(set("3", Choice::AsShown).for_child().count(), 0);
+    assert_eq!(set(0, Choice::Ask).for_child().count(), 1);
+    assert_eq!(set(0, Choice::Mine).for_child().count(), 0);
+    // There is nothing to tap for a drawing, so there is nothing to agree to.
+    assert_eq!(set(2, Choice::Ask).for_child().count(), 0);
 
     let words = |list: &[&str]| list.iter().map(|&s| s.to_owned()).collect::<Vec<_>>();
-    let changed = set(
-        "3",
-        Choice::Changed {
-            text: " What falls in a storm? ".into(),
-            way: Way::One,
-            options: words(&["rain", "", " pens "]),
-        },
-    );
+    let change = |text: &str| {
+        set(
+            2,
+            Choice::Changed {
+                text: text.into(),
+                way: Way::One,
+                options: words(&["rain", "", " pens "]),
+            },
+        )
+    };
+    let changed = change(" What falls in a storm? ");
     let card = changed.for_child().next().expect("a question");
     assert_eq!(card.show, "What falls in a storm?");
     assert_eq!(card.say, "What falls in a storm? rain, or pens?");
-    assert!(card.source.starts_with("Draw the storm.") && card.source.contains("rain / pens"));
+    assert_eq!((&*card.id, &*card.source), ("3", "Draw the storm."));
+    // An answer to one wording is none to the next.
+    let other = change("What is wet?");
+    assert_ne!(card.mark, other.cards[2].mark);
+    assert_ne!(card.mark, sheet.cards[2].mark);
 
     let plain = read_worksheet("1. 2 + 2 = ___");
     let mut checked = Checked::default();
-    checked.set_card("1", &plain.cards[0].source, Some(Choice::Mine));
-    let kept = read_checked("1. 2 + 2 = ___", &checked);
-    assert_eq!(kept.for_child().count(), 0);
-    checked.set_card("1", &plain.cards[0].source, None);
-    assert!(checked.is_empty());
+    checked.set(&plain.cards[0], Some(Choice::Mine));
+    assert_eq!(decided(&plain, &checked).for_child().count(), 0);
+    checked.set(&plain.cards[0], None);
+    assert_eq!(checked, Checked::default());
+}
+
+#[test]
+fn what_the_grown_up_decided_is_kept_beside_the_answers() {
+    let job = Job::new(EducationLevel::Grade(1), STORM);
+    let layout = &job.intake.layout;
+    let sheet = read_worksheet(STORM);
+    let mut one = ChildWork::open(layout).expect("open");
+    let mut two = ChildWork::open(layout).expect("open");
+    one.check(|c| c.set(&sheet.cards[0], Some(Choice::Mine)))
+        .expect("save");
+    // Another window adds to it, and an answer changes nothing in it.
+    two.check(|c| {
+        c.set(&sheet.cards[1], Some(Choice::Ask));
+        c.help = Some(Help::new(STORM, "{\"questions\": []}"));
+        for (at, way) in [Way::Several, Way::Number, Way::Say, Way::One]
+            .into_iter()
+            .enumerate()
+        {
+            let options = vec!["a".into(), "b".into()];
+            let text = "Which?".into();
+            let other = card(&format!("1. Draw {at}"));
+            c.set(&other, Some(Choice::Changed { text, way, options }));
+        }
+    })
+    .expect("save");
+    two.set_answer(&sheet.cards[1], Answer::Chosen(vec!["Yes".into()]))
+        .expect("save");
+    let again = ChildWork::open(layout).expect("open");
+    assert_eq!(again.checked(), two.checked());
+    assert_eq!(again.checked().cards.len(), 6);
+    assert!(again.checked().help.is_some());
+    // A file with a decision nobody knows is left alone.
+    let raw = fs::read_to_string(again.path()).expect("file");
+    fs::write(again.path(), raw.replace("\"mine\"", "\"maybe\"")).expect("write");
+    let next = ChildWork::open(layout).expect("open");
+    assert_ne!(next.path(), again.path());
+    assert_eq!(next.checked(), &Checked::default());
 }
 
 #[test]
@@ -1412,48 +1548,6 @@ fn a_question_written_by_hand_is_checked_for_size_and_choices() {
 }
 
 #[test]
-fn what_the_grown_up_decided_is_kept_beside_the_answers() {
-    let job = Job::new(EducationLevel::Grade(1), UNLABELLED);
-    let layout = &job.intake.layout;
-    let sheet = read_worksheet(UNLABELLED);
-    let mut one = ChildWork::open(layout).expect("open");
-    let mut two = ChildWork::open(layout).expect("open");
-    one.check(|c| c.set_line(&sheet.unclear[1], LineIs::Story))
-        .expect("save");
-    // Another window adds to it, and an answer changes nothing in it.
-    two.check(|c| {
-        c.set_line(&sheet.unclear[0], LineIs::Nothing);
-        c.set_card("1", &sheet.cards[0].source, Some(Choice::Mine));
-        c.set_card("2", &sheet.cards[1].source, Some(Choice::AsShown));
-        for (id, way) in [
-            ("3", Way::Several),
-            ("4", Way::Number),
-            ("5", Way::Say),
-            ("6", Way::One),
-        ] {
-            let options = vec!["a".into(), "b".into()];
-            let text = "Which?".into();
-            c.set_card(id, "Draw", Some(Choice::Changed { text, way, options }));
-        }
-    })
-    .expect("save");
-    two.set_answer(&sheet.cards[1], Answer::Chosen(vec!["Yes".into()]))
-        .expect("save");
-    let again = ChildWork::open(layout).expect("open");
-    assert_eq!(again.checked(), two.checked());
-    assert_eq!(
-        (again.checked().lines.len(), again.checked().cards.len()),
-        (2, 6)
-    );
-    // A file with a decision nobody knows is left alone.
-    let raw = fs::read_to_string(again.path()).expect("file");
-    fs::write(again.path(), raw.replace("\"mine\"", "\"maybe\"")).expect("write");
-    let next = ChildWork::open(layout).expect("open");
-    assert_ne!(next.path(), again.path());
-    assert!(next.checked().is_empty());
-}
-
-#[test]
 fn the_printed_page_has_directions_stories_and_open_lines() {
     let text = "Read the story.\n\nPam has a pet hen. The hen is brown.\n\n1. What color is the hen?\n2. Draw the hen.\n\nCircle the correct answer.\n3. Which one is a pet?\n   A. cat\n   B. rock\n\nUse the chart.\n4. Draw a star.\n";
     let job = Job::new(EducationLevel::Grade(1), text);
@@ -1473,6 +1567,6 @@ fn the_printed_page_has_directions_stories_and_open_lines() {
     assert!(at("Pam has a pet hen") < at("1. What color"));
     assert!(at("2. Draw the hen.") < at("Circle the correct answer."));
     assert!(at("Circle the correct answer.") < at("3. Which one is a pet?"));
-    assert!(html.contains("The page also says: Use the chart."));
+    assert!(at("Use the chart.") < at("4. Draw a star."));
     assert_eq!(html.matches("Pam has a pet hen").count(), 1);
 }

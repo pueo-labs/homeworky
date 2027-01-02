@@ -1,8 +1,0 @@
-Shapes
-
-1. How many corners does a square have?
-   A. 3
-   B. 4
-2. Which shape has no corners?   circle   square   triangle
-3. Which shape comes next? circle, square, circle, ____
-4. Which one is bigger?   A   B
