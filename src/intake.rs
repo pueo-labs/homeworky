@@ -1814,7 +1814,13 @@ fn extract_explicit_ask(text: &str, tasks: &[RequirementTask]) -> Option<String>
         let list = tasks
             .iter()
             .take(3)
-            .map(|t| format!("{}. {}", t.number, t.description))
+            .map(|t| {
+                let label = t
+                    .label
+                    .as_ref()
+                    .map_or_else(|| t.number.to_string(), ToString::to_string);
+                format!("{label}. {}", t.description)
+            })
             .collect::<Vec<_>>()
             .join(" ");
         return Some(list);
