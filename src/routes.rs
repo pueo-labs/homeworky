@@ -12,12 +12,14 @@
 //! - Refusals and policy blocks return [`RouteError::Refusal`] as a terminal end state
 //!   with host and model recorded; homeworky never auto-reroutes or disguises prompts.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::http::{self, HttpError, LoopbackEndpoint};
@@ -1122,6 +1124,19 @@ pub struct LocalOpenAiAdapter {
     endpoint: LoopbackEndpoint,
     timeout: Duration,
     options: LocalAdapterOptions,
+    /// Models that think before they answer, as far as this run knows.
+    thinkers: Arc<Mutex<BTreeMap<String, bool>>>,
+}
+
+/// Room for the answer when a reply ended before it said anything.
+const MAX_RETRY_TOKENS: u64 = 16_384;
+
+/// How one request is sent, apart from its content.
+#[derive(Clone, Copy)]
+struct Sending {
+    think: Option<bool>,
+    /// The last request came back empty, so also ask in the way other servers understand.
+    retry: bool,
 }
 
 impl LocalOpenAiAdapter {
@@ -1136,6 +1151,7 @@ impl LocalOpenAiAdapter {
             endpoint,
             timeout,
             options: LocalAdapterOptions::default(),
+            thinkers: Arc::default(),
         })
     }
 
@@ -1208,9 +1224,42 @@ impl LocalOpenAiAdapter {
         None
     }
 
+    /// Whether to let `model` think. Hidden thinking counts toward the output limit, so a model
+    /// that thinks by default can use all of it and write nothing. It stays off unless the user
+    /// asks for it.
+    fn thinking(&self, model: &str) -> Option<bool> {
+        if self.options.think.is_some() {
+            return self.options.think;
+        }
+        if let Some(known) = self.known_thinker(model) {
+            return known.then_some(false);
+        }
+        let body = JsonValue::Object(vec![("model".into(), JsonValue::string(model))]);
+        let thinks = http::post_json(
+            &self.endpoint,
+            "/api/show",
+            &body.to_compact_string(),
+            self.timeout.min(Duration::from_secs(5)),
+        )
+        .is_ok_and(|resp| (200..300).contains(&resp.status) && ollama_model_thinks(&resp.body));
+        self.remember_thinker(model, thinks);
+        thinks.then_some(false)
+    }
+
+    fn known_thinker(&self, model: &str) -> Option<bool> {
+        let known = self.thinkers.lock().unwrap_or_else(PoisonError::into_inner);
+        known.get(model).copied()
+    }
+
+    fn remember_thinker(&self, model: &str, thinks: bool) {
+        let mut known = self.thinkers.lock().unwrap_or_else(PoisonError::into_inner);
+        known.insert(model.to_owned(), thinks);
+    }
+
     fn call_ollama_native_chat_multi(
         &self,
         req: &ChatRequest,
+        think: Option<bool>,
     ) -> Result<Option<ChatReply>, RouteError> {
         let mut options_fields = vec![("temperature".into(), JsonValue::f64(req.temperature))];
         if let Some(max_tok) = req.max_tokens {
@@ -1231,7 +1280,7 @@ impl LocalOpenAiAdapter {
             ("stream".into(), JsonValue::Bool(false)),
             ("options".into(), JsonValue::Object(options_fields)),
         ];
-        if let Some(think) = self.options.think {
+        if let Some(think) = think {
             fields.push(("think".into(), JsonValue::Bool(think)));
         }
         if !req.tools.is_empty() {
@@ -1274,6 +1323,7 @@ impl LocalOpenAiAdapter {
     fn call_ollama_native_chat(
         &self,
         req: &ModelRequest,
+        think: Option<bool>,
     ) -> Result<Option<ModelReply>, RouteError> {
         let mut options_fields = vec![("temperature".into(), JsonValue::f64(req.temperature))];
         if let Some(max_tok) = req.max_tokens {
@@ -1301,7 +1351,7 @@ impl LocalOpenAiAdapter {
             ("stream".into(), JsonValue::Bool(false)),
             ("options".into(), JsonValue::Object(options_fields)),
         ];
-        if let Some(think) = self.options.think {
+        if let Some(think) = think {
             fields.push(("think".into(), JsonValue::Bool(think)));
         }
         if let Some(schema) = &req.json_schema {
@@ -1563,6 +1613,62 @@ pub fn parse_ollama_native_chat(
     })
 }
 
+impl Sending {
+    fn add_to(self, fields: &mut Vec<(String, JsonValue)>) {
+        if self.think != Some(false) {
+            return;
+        }
+        fields.push(("reasoning_effort".into(), JsonValue::string("none")));
+        if self.retry {
+            // llama.cpp, vLLM and MLX servers turn thinking off this way.
+            fields.push((
+                "chat_template_kwargs".into(),
+                JsonValue::Object(vec![("enable_thinking".into(), JsonValue::Bool(false))]),
+            ));
+        }
+    }
+}
+
+fn check_local_model(model: &str) -> Result<(), RouteError> {
+    if model.trim().is_empty() || model.chars().any(char::is_control) {
+        return Err(RouteError::Protocol(
+            "invalid local model identifier".into(),
+        ));
+    }
+    if is_cloud_proxied_local_model(model) {
+        return Err(RouteError::Protocol(format!(
+            "refusing cloud-proxied model '{model}' on local-only route (loopback alone is not billing proof; choose an on-device local model or enable an explicit cloud route)"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a reply reached its output limit without a word of the answer.
+fn said_nothing(text: &str, finish_reason: Option<&str>) -> bool {
+    let text = text.trim_start().to_ascii_lowercase();
+    finish_reason == Some("length")
+        && (text.is_empty() || text.starts_with("<think>") || text.starts_with("<thought>"))
+}
+
+fn more_room(limit: Option<u64>) -> Option<u64> {
+    limit.map(|n| n.saturating_mul(4).min(MAX_RETRY_TOKENS).max(n))
+}
+
+fn add_tokens(first: Option<u64>, second: Option<u64>) -> Option<u64> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Reads Ollama's `/api/show` and reports whether the model thinks before it answers.
+fn ollama_model_thinks(raw: &str) -> bool {
+    json::parse(raw).is_ok_and(|val| {
+        val.get_array("capabilities")
+            .is_some_and(|all| all.iter().any(|c| c.as_str() == Some("thinking")))
+    })
+}
+
 impl RouteAdapter for LocalOpenAiAdapter {
     fn id(&self) -> &'static str {
         "local-openai"
@@ -1585,21 +1691,80 @@ impl RouteAdapter for LocalOpenAiAdapter {
             .map(|c| c.context_length)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
-        if req.model.trim().is_empty() || req.model.chars().any(char::is_control) {
-            return Err(RouteError::Protocol(
-                "invalid local model identifier".into(),
-            ));
+        check_local_model(&req.model)?;
+        let think = self.thinking(&req.model);
+        let first = self.send(
+            req,
+            Sending {
+                think,
+                retry: false,
+            },
+        )?;
+        if !said_nothing(&first.text, first.finish_reason.as_deref()) {
+            return Ok(first);
         }
-        if is_cloud_proxied_local_model(&req.model) {
-            return Err(RouteError::Protocol(format!(
-                "refusing cloud-proxied model '{}' on local-only route (loopback alone is not billing proof; choose an on-device local model or enable an explicit cloud route)",
-                req.model
-            )));
+        // The output limit was reached before the answer began. Ask again without thinking and
+        // with more room. If the server refuses that, the first reply stands.
+        let mut roomier = req.clone();
+        roomier.max_tokens = more_room(req.max_tokens);
+        let Ok(mut second) = self.send(
+            &roomier,
+            Sending {
+                think: Some(false),
+                retry: true,
+            },
+        ) else {
+            return Ok(first);
+        };
+        if self.options.think.is_none() {
+            self.remember_thinker(&req.model, true);
         }
+        second.prompt_tokens = add_tokens(first.prompt_tokens, second.prompt_tokens);
+        second.completion_tokens = add_tokens(first.completion_tokens, second.completion_tokens);
+        Ok(second)
+    }
+
+    fn call_chat(&self, req: &ChatRequest) -> Result<ChatReply, RouteError> {
+        check_local_model(&req.model)?;
+        let think = self.thinking(&req.model);
+        let first = self.send_chat(
+            req,
+            Sending {
+                think,
+                retry: false,
+            },
+        )?;
+        if !first.tool_calls.is_empty()
+            || !said_nothing(&first.content, first.finish_reason.as_deref())
+        {
+            return Ok(first);
+        }
+        let mut roomier = req.clone();
+        roomier.max_tokens = more_room(req.max_tokens);
+        let Ok(mut second) = self.send_chat(
+            &roomier,
+            Sending {
+                think: Some(false),
+                retry: true,
+            },
+        ) else {
+            return Ok(first);
+        };
+        if self.options.think.is_none() {
+            self.remember_thinker(&req.model, true);
+        }
+        second.prompt_tokens = add_tokens(first.prompt_tokens, second.prompt_tokens);
+        second.completion_tokens = add_tokens(first.completion_tokens, second.completion_tokens);
+        Ok(second)
+    }
+}
+
+impl LocalOpenAiAdapter {
+    #[allow(clippy::too_many_lines)]
+    fn send(&self, req: &ModelRequest, sending: Sending) -> Result<ModelReply, RouteError> {
         if (self.options.num_ctx.is_some() || self.options.think.is_some())
-            && let Some(native_reply) = self.call_ollama_native_chat(req)?
+            && let Some(native_reply) = self.call_ollama_native_chat(req, sending.think)?
         {
             return Ok(native_reply);
         }
@@ -1624,9 +1789,7 @@ impl RouteAdapter for LocalOpenAiAdapter {
         if let Some(max_tok) = req.max_tokens {
             fields.push(("max_tokens".into(), JsonValue::u64(max_tok)));
         }
-        if self.options.think == Some(false) {
-            fields.push(("reasoning_effort".into(), JsonValue::string("none")));
-        }
+        sending.add_to(&mut fields);
         if let Some(schema) = &req.json_schema {
             fields.push((
                 "response_format".into(),
@@ -1674,7 +1837,7 @@ impl RouteAdapter for LocalOpenAiAdapter {
 
         if resp.status == 429 || resp.status == 402 {
             return Err(RouteError::QuotaExhausted {
-                route: self.id().into(),
+                route: RouteAdapter::id(self).into(),
                 resets_at: None,
                 detail: format!(
                     "HTTP {}: {}",
@@ -1703,20 +1866,9 @@ impl RouteAdapter for LocalOpenAiAdapter {
         parse_openai_chat_completion(&resp.body, &host, &req.model)
     }
 
-    fn call_chat(&self, req: &ChatRequest) -> Result<ChatReply, RouteError> {
-        if req.model.trim().is_empty() || req.model.chars().any(char::is_control) {
-            return Err(RouteError::Protocol(
-                "invalid local model identifier".into(),
-            ));
-        }
-        if is_cloud_proxied_local_model(&req.model) {
-            return Err(RouteError::Protocol(format!(
-                "refusing cloud-proxied model '{}' on local-only route (loopback alone is not billing proof; choose an on-device local model or enable an explicit cloud route)",
-                req.model
-            )));
-        }
+    fn send_chat(&self, req: &ChatRequest, sending: Sending) -> Result<ChatReply, RouteError> {
         if (self.options.num_ctx.is_some() || self.options.think.is_some())
-            && let Some(native_reply) = self.call_ollama_native_chat_multi(req)?
+            && let Some(native_reply) = self.call_ollama_native_chat_multi(req, sending.think)?
         {
             return Ok(native_reply);
         }
@@ -1737,9 +1889,7 @@ impl RouteAdapter for LocalOpenAiAdapter {
         if let Some(max_tok) = req.max_tokens {
             fields.push(("max_tokens".into(), JsonValue::u64(max_tok)));
         }
-        if self.options.think == Some(false) {
-            fields.push(("reasoning_effort".into(), JsonValue::string("none")));
-        }
+        sending.add_to(&mut fields);
         if !req.tools.is_empty() {
             fields.push((
                 "tools".into(),
@@ -1757,7 +1907,7 @@ impl RouteAdapter for LocalOpenAiAdapter {
         let host = self.endpoint.host_label();
         if resp.status == 429 || resp.status == 402 {
             return Err(RouteError::QuotaExhausted {
-                route: self.id().into(),
+                route: RouteAdapter::id(self).into(),
                 resets_at: None,
                 detail: format!(
                     "HTTP {}: {}",
