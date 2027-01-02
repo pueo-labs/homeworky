@@ -241,7 +241,9 @@ fn tidy(text: &[char]) -> Vec<char> {
             {
                 out.push('\u{00d7}');
             }
-            '$' | '`' | '\r' | '\u{200b}' | '*' => {}
+            // Every currency sign is left out like the dollar, so that `\u{a3}2 + \u{a3}7` is a sum.
+            '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}' | '\u{20a9}' | '`' | '\r' | '\u{200b}' | '*' => {
+            }
             '_' if !(prev.is_alphanumeric() && next.is_alphanumeric()) => {}
             _ if superscript(c).is_some() => {
                 out.push('^');

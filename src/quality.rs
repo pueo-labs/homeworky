@@ -12,6 +12,7 @@
 //! essay is good. They say whether it used what it was given and got its numbers right.
 
 mod text;
+mod trace;
 mod words;
 
 use std::collections::HashSet;
@@ -22,6 +23,7 @@ use crate::json::{self, JsonValue};
 use crate::math::{MathDocument, recompute::recompute_formulas};
 pub(crate) use text::is_cjk;
 use text::{Equation, Norm, Number, close, equations, numbers, results, unit_after, written};
+pub(crate) use trace::{Trace, trace_draft};
 
 /// Schema label of [`QualityReport::to_json`].
 pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
@@ -846,31 +848,24 @@ fn first_support(
     (support, how)
 }
 
-fn check_numbers(
-    assignment: &str,
-    sources: &[String],
-    body: &str,
-    draft: &Draft,
-    report: &mut QualityReport,
-) {
+/// What supports each number of a draft, and the equations the draft writes out.
+struct Supports {
+    support: Vec<Support>,
+    how: Vec<Option<String>>,
+    equations: Vec<Equation>,
+    /// Formulas that only the formula check found wrong.
+    flagged: Vec<String>,
+}
+
+fn find_support(assignment: &str, sources: &[String], body: &str, draft: &Draft) -> Supports {
     let mut pool = number_pool(&without_rubric(assignment));
     for s in sources {
         pool.extend(number_pool(s));
     }
     pool.truncate(MAX_KNOWN);
     let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
-    report.numbers_skipped = draft.numbers.len() - nums.len();
     let (mut support, mut how) = first_support(assignment, nums, &pool);
     let (eqs, flagged) = settled_equations(body, &draft.norm, &written(nums));
-    report.equations = eqs.len() + flagged.len();
-    for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
-        let line = draft.norm.slice(e.left.0, e.right.1);
-        report.equations_wrong.push(line.trim().to_owned());
-    }
-    let room = MAX_LISTED.saturating_sub(report.equations_wrong.len());
-    report
-        .equations_wrong
-        .extend(flagged.into_iter().take(room));
     let within = |range: (usize, usize)| {
         let first = nums.partition_point(|n| n.start < range.0);
         first..nums.partition_point(|n| n.start < range.1)
@@ -918,6 +913,38 @@ fn check_numbers(
             break;
         }
     }
+    Supports {
+        support,
+        how,
+        equations: eqs,
+        flagged,
+    }
+}
+
+fn check_numbers(
+    assignment: &str,
+    sources: &[String],
+    body: &str,
+    draft: &Draft,
+    report: &mut QualityReport,
+) {
+    let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
+    report.numbers_skipped = draft.numbers.len() - nums.len();
+    let Supports {
+        support,
+        how,
+        equations: eqs,
+        flagged,
+    } = find_support(assignment, sources, body, draft);
+    report.equations = eqs.len() + flagged.len();
+    for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
+        let line = draft.norm.slice(e.left.0, e.right.1);
+        report.equations_wrong.push(line.trim().to_owned());
+    }
+    let room = MAX_LISTED.saturating_sub(report.equations_wrong.len());
+    report
+        .equations_wrong
+        .extend(flagged.into_iter().take(room));
 
     let mut seen: Vec<&Number> = Vec::new();
     for (k, n) in nums.iter().enumerate() {

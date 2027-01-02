@@ -53,6 +53,7 @@ pub mod studio;
 pub mod study_guide;
 pub mod synthesis;
 mod tool_group;
+pub mod trust;
 pub mod tutor;
 pub mod vision;
 pub mod worksheet;
