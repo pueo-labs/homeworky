@@ -333,7 +333,7 @@ pub(crate) fn note(layout: &JobLayout) -> Option<String> {
     let parts = unfinished_parts(layout);
     (!parts.is_empty()).then(|| {
         format!(
-            "{NOTE_START} The model reached its output limit, so text is missing. Cut short: {}. Write the rest yourself, or run the assignment again with a larger context window (`--num-ctx`).",
+            "{NOTE_START} The model reached its output limit, so text is missing. Cut short: {}. Write the rest yourself, or run the assignment again with a larger context window (`--num-ctx`) or without hidden thinking (`--think off`).",
             parts.join("; ")
         )
     })
