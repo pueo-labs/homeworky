@@ -1413,6 +1413,9 @@ fn evaluate_draft_checks(
     }
 
     let formulas = recompute_markdown(&draft);
+    for note in formulas.rounding.iter().take(4) {
+        let _ = writeln!(out, "  - ROUNDING: {note}");
+    }
     if !formulas.partly_checked.is_empty() {
         let _ = writeln!(
             out,

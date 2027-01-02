@@ -367,7 +367,6 @@ fn unclear_equations_are_not_flagged() {
         ("$f(2) = 7$", NotChecked::Variable),
         ("$E = mc^2$", NotChecked::Variable),
         (r"$\frac{10}{3} = 3$", NotChecked::Rounding),
-        (r"$\frac{2}{3} = 0.66$", NotChecked::Rounding),
         (r"$\frac{13.6}{5.0} = 2.71$", NotChecked::Rounding),
         (r"$\sin(30) = 0.5$", NotChecked::Notation),
         (r"$17 \div 5 = 3 \text{ R } 2$", NotChecked::Notation),

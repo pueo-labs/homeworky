@@ -70,6 +70,16 @@ fn check_formulas_command_reports_both_lists() {
     );
     let (_, out) = check(chain, true);
     assert!(out.contains("\"partly_checked\": ["), "{out}");
+    // A cut-off decimal is a note, so the command still succeeds.
+    let cut = r"$\frac{2}{3} = 0.66$";
+    let (code, out) = check(cut, false);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("- Rounding: `2/3 = 0.66`: rounds to 0.67"),
+        "{out}"
+    );
+    let (_, out) = check(cut, true);
+    assert!(out.contains("\"rounding\": ["), "{out}");
     let (code, out) = check("It costs $5 and $10.", false);
     assert_eq!(code, 0);
     assert!(out.contains("No equations"), "{out}");

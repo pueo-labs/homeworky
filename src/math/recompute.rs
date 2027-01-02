@@ -59,6 +59,9 @@ pub struct RecomputeReport {
     pub partly_checked: Vec<(String, NotChecked)>,
     /// Recomputed equalities that look wrong, in words a person can act on.
     pub mismatches: Vec<String>,
+    /// Right calculations whose answer was cut off or rounded the wrong way, as in `2/3 = 0.66`.
+    /// They count as checked and are not errors.
+    pub rounding: Vec<String>,
     /// Equations that were not checked, as readable text with the reason.
     pub not_checked: Vec<(String, NotChecked)>,
 }
@@ -104,6 +107,16 @@ impl RecomputeReport {
         if self.mismatches.len() > 20 {
             let _ = writeln!(out, "- And {} more.", self.mismatches.len() - 20);
         }
+        for note in self.rounding.iter().take(20) {
+            let _ = writeln!(out, "- Rounding: {note}");
+        }
+        if self.rounding.len() > 20 {
+            let _ = writeln!(
+                out,
+                "- And {} more about rounding.",
+                self.rounding.len() - 20
+            );
+        }
         if !self.partly_checked.is_empty() {
             let _ = writeln!(
                 out,
@@ -144,6 +157,7 @@ pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
         total.checked += report.checked;
         total.partly_checked.extend(report.partly_checked);
         total.mismatches.extend(report.mismatches);
+        total.rounding.extend(report.rounding);
         total.not_checked.extend(report.not_checked);
     }
     total
@@ -377,46 +391,38 @@ fn check_statement(
         .iter()
         .map(|s| evaluate_side(s, Format::Point))
         .collect();
+    let outcomes = check_links(&sides, &values, &links, fragment);
     let mut recomputed = false;
     let mut name_reason: Option<NotChecked> = None;
     let mut reason: Option<NotChecked> = None;
-    for (i, link) in links.iter().enumerate() {
-        let Some(approximate) = equality(link) else {
+    for (i, (link, outcome)) in links.iter().zip(outcomes).enumerate() {
+        let Some(outcome) = outcome else {
             if is_comparison(link) {
                 reason = reason.or(Some(NotChecked::Notation));
             }
             continue;
         };
-        let outcome = match (&values[i], &values[i + 1]) {
-            (Ok(left), Ok(right)) => compare(left, right, approximate),
-            (Err(why), _) | (_, Err(why)) => Err(*why),
-        };
-        let outcome = match outcome {
-            Ok(Verdict::Different { .. }) if fragment => Err(NotChecked::Notation),
-            Ok(Verdict::Different { .. })
-                if other_format_agrees(sides[i], sides[i + 1], approximate) =>
-            {
-                Err(NotChecked::NumberFormat)
-            }
-            other => other,
+        let equation = || {
+            let text = |s: &[MathNode]| MathNode::Row(s.to_vec()).to_unicode();
+            let sign = if equality(link) == Some(true) {
+                "≈"
+            } else {
+                "="
+            };
+            format!("`{} {sign} {}`", text(sides[i]), text(sides[i + 1]))
         };
         match outcome {
             Ok(Verdict::Same) => recomputed = true,
             Ok(Verdict::Different { left, right }) => {
                 recomputed = true;
-                let text = |s: &[MathNode]| MathNode::Row(s.to_vec()).to_unicode();
-                let sign = if approximate { "≈" } else { "=" };
-                let (shown_left, shown_right) = (text(sides[i]), text(sides[i + 1]));
-                let detail = if is_literal(&values[i + 1]) {
-                    format!("the left side works out to {left}")
-                } else if is_literal(&values[i]) {
-                    format!("the right side works out to {right}")
-                } else {
-                    format!("the sides work out to {left} and {right}")
-                };
+                let detail = difference(&values[i], &values[i + 1], &left, &right);
+                report.mismatches.push(format!("{}: {detail}", equation()));
+            }
+            Ok(Verdict::Misrounded { nearest }) => {
+                recomputed = true;
                 report
-                    .mismatches
-                    .push(format!("`{shown_left} {sign} {shown_right}`: {detail}"));
+                    .rounding
+                    .push(format!("{}: rounds to {nearest}", equation()));
             }
             // In `m = 8 / 4 = 2` the first link only gives the result a name.
             Err(why) if i == 0 && links.len() > 1 && is_name(sides[0]) => {
@@ -436,6 +442,120 @@ fn check_statement(
         (false, Some(why)) => report.not_checked.push((readable(), why)),
         (false, None) => {}
     }
+}
+
+/// Compares every two neighbors in a chain. `None` stands for a link that is no equality.
+fn check_links(
+    sides: &[&[MathNode]],
+    values: &[Result<Side, NotChecked>],
+    links: &[&MathNode],
+    fragment: bool,
+) -> Vec<Option<Result<Verdict, NotChecked>>> {
+    let mut outcomes: Vec<Option<Result<Verdict, NotChecked>>> = links
+        .iter()
+        .enumerate()
+        .map(|(i, link)| {
+            let pair = (&values[i], &values[i + 1]);
+            Some(check_link(&sides[i..], pair, equality(link)?, fragment))
+        })
+        .collect();
+    // Next to a calculated step, two plain numbers are an answer written twice.
+    if outcomes.iter().flatten().any(Result::is_ok) {
+        for (i, outcome) in outcomes.iter_mut().enumerate() {
+            if let (Some(Err(NotChecked::NoCalculation)), Ok(left), Ok(right)) =
+                (&outcome, &values[i], &values[i + 1])
+            {
+                let verdict = compare_answers(left, right);
+                *outcome = Some(match verdict {
+                    Ok(Verdict::Different { .. })
+                        if other_format_agrees(sides[i], sides[i + 1], compare_answers) =>
+                    {
+                        Err(NotChecked::NumberFormat)
+                    }
+                    other => other,
+                });
+            }
+        }
+    }
+    outcomes
+}
+
+/// Says what is wrong with an equality, for a person.
+fn difference(
+    a: &Result<Side, NotChecked>,
+    b: &Result<Side, NotChecked>,
+    left: &str,
+    right: &str,
+) -> String {
+    let converted = [a, b].iter().all(|s| {
+        s.as_ref()
+            .is_ok_and(|s| !s.value.units.is_empty() || s.traits.percent)
+    });
+    match (is_literal(a), is_literal(b)) {
+        (true, true) if !converted => "these are two different numbers".to_owned(),
+        (_, true) => format!("the left side works out to {left}"),
+        (true, false) => format!("the right side works out to {right}"),
+        (false, false) => format!("the sides work out to {left} and {right}"),
+    }
+}
+
+/// Compares the first two of `sides`, whose values are `pair`.
+fn check_link(
+    sides: &[&[MathNode]],
+    pair: (&Result<Side, NotChecked>, &Result<Side, NotChecked>),
+    approximate: bool,
+    fragment: bool,
+) -> Result<Verdict, NotChecked> {
+    let (left, right) = match pair {
+        (Ok(left), Ok(right)) => (left, right),
+        (Err(why), _) | (_, Err(why)) => return Err(*why),
+    };
+    let verdict = compare(left, right, approximate)?;
+    if matches!(verdict, Verdict::Same) {
+        return Ok(verdict);
+    }
+    if fragment {
+        return Err(NotChecked::Notation);
+    }
+    if other_format_agrees(sides[0], sides[1], |a, b| compare(a, b, approximate)) {
+        return Err(NotChecked::NumberFormat);
+    }
+    Ok(verdict)
+}
+
+/// Compares two plain numbers in a chain, as in `2 + 2 = 4 = 5`.
+fn compare_answers(left: &Side, right: &Side) -> Result<Verdict, NotChecked> {
+    if left.value.plain.same_as(right.value.plain) {
+        return Ok(Verdict::Same);
+    }
+    let (Some(a), Some(b)) = comparable(left, right)? else {
+        return Ok(Verdict::Same);
+    };
+    if let Some(doubt) = left.traits.doubt.or(right.traits.doubt) {
+        return Err(doubt);
+    }
+    // One of them may be the other with fewer places.
+    let place = |s: &Side| s.last_place.unwrap_or(0.0);
+    let (coarse, other) = if place(left) > place(right) {
+        (left, b)
+    } else {
+        (right, a)
+    };
+    let (x, y) = (a.to_f64(), b.to_f64());
+    if (place(left) - place(right)).abs() > f64::EPSILON * place(coarse)
+        && other.to_f64().abs() >= place(coarse)
+        && (x - y).abs() < place(coarse) * (1.0 - 1e-9)
+    {
+        return if (x - y).abs() <= place(coarse) * 0.5 * (1.0 + 1e-9) {
+            Ok(Verdict::Same)
+        } else {
+            Err(NotChecked::Rounding)
+        };
+    }
+    Ok(Verdict::Different {
+        left: a.shown(),
+        right: b.shown(),
+    })
 }
 
 /// Inequality or other claim between two values, which is not recomputed.
@@ -470,7 +590,11 @@ fn is_name(items: &[MathNode]) -> bool {
 
 /// Whether the equality holds when points and commas are read another way, as in
 /// `1.000 + 500 = 1.500`, where the point separates thousands.
-fn other_format_agrees(left: &[MathNode], right: &[MathNode], approximate: bool) -> bool {
+fn other_format_agrees(
+    left: &[MathNode],
+    right: &[MathNode],
+    judge: impl Fn(&Side, &Side) -> Result<Verdict, NotChecked>,
+) -> bool {
     [Format::Comma, Format::AllThousands, Format::AllDecimal]
         .into_iter()
         .any(|format| {
@@ -479,8 +603,9 @@ fn other_format_agrees(left: &[MathNode], right: &[MathNode], approximate: bool)
                 return false;
             };
             !matches!(
-                compare(&left, &right, approximate),
-                Ok(Verdict::Different { .. }) | Err(NotChecked::Notation | NotChecked::Units)
+                judge(&left, &right),
+                Ok(Verdict::Different { .. } | Verdict::Misrounded { .. })
+                    | Err(NotChecked::Notation | NotChecked::Units)
             )
         })
 }
@@ -747,7 +872,24 @@ struct Traits {
 
 enum Verdict {
     Same,
-    Different { left: String, right: String },
+    Different {
+        left: String,
+        right: String,
+    },
+    /// The calculation is right, but its answer was not rounded to the nearest value.
+    Misrounded {
+        nearest: String,
+    },
+}
+
+/// How well a written answer fits the calculated value.
+enum Fit {
+    Rounded,
+    /// Cut off, or rounded up when down is nearer. Holds the nearest value.
+    Misrounded(f64),
+    /// Rounding may explain the gap.
+    Unclear,
+    Off,
 }
 
 /// How points and commas in numbers are read.
@@ -1339,9 +1481,29 @@ fn decide(
         return Ok(Verdict::Same);
     }
     match rounding(left, right, a, b, approximate) {
-        Some(true) => Ok(Verdict::Same),
-        Some(false) => Err(NotChecked::Rounding),
-        None => {
+        Fit::Rounded => Ok(Verdict::Same),
+        Fit::Unclear => Err(NotChecked::Rounding),
+        Fit::Misrounded(nearest) => {
+            let answer = if right.last_place.is_some() {
+                right
+            } else {
+                left
+            };
+            let (size, sign) = if answer.traits.percent {
+                (100.0, "%")
+            } else {
+                (1.0, "")
+            };
+            let place = answer.last_place.unwrap_or(1.0) * size;
+            // A longer decimal than this is hard to read, and no help.
+            let Some(places) = (0..=9).find(|p| 10_f64.powi(-p) <= place * 1.5) else {
+                return Err(NotChecked::Rounding);
+            };
+            let places = usize::try_from(places).unwrap_or(0);
+            let nearest = format!("{:.places$}{sign}", nearest * size).replace('-', "−");
+            Ok(Verdict::Misrounded { nearest })
+        }
+        Fit::Off => {
             let percent = [left, right]
                 .iter()
                 .any(|s| s.last_place.is_some() && s.traits.percent);
@@ -1427,9 +1589,8 @@ fn may_convert(a: f64, b: f64) -> bool {
     ratio >= 10.0 || (ratio > 1.5 && (ratio - ratio.round()).abs() <= 0.01 * ratio)
 }
 
-/// `Some(true)` when the numbers agree to the written places, `Some(false)` when rounding may
-/// explain the gap, `None` when it cannot.
-fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) -> Option<bool> {
+/// Judges whether rounding explains the gap between two sides.
+fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) -> Fit {
     let (x, y) = (a.to_f64(), b.to_f64());
     let gap = (x - y).abs();
     let relative = relative_gap(x, y);
@@ -1443,16 +1604,9 @@ fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) 
     let work_value = if right.last_place.is_some() { a } else { b };
     let may_round = approximate || decimals || inexact(a) || inexact(b) || !work_value.is_whole();
     if !may_round {
-        return None;
+        return Fit::Off;
     }
     if let Some(place) = answer.last_place {
-        if gap <= place * 0.5 * (1.0 + 1e-9) {
-            // `10/3 = 3` may be rounding or a slip, so leave whole numbers to the reader.
-            return Some(place < 1.0 || approximate);
-        }
-        if gap < place * (1.0 - 1e-9) {
-            return Some(false);
-        }
         // More figures or places than the inputs carry means the writer kept unrounded values.
         let size = work.value.plain.to_f64().abs();
         let scale = if size > 0.0 {
@@ -1464,20 +1618,69 @@ fn rounding(left: &Side, right: &Side, a: Number, b: Number, approximate: bool) 
             .traits
             .finest
             .is_some_and(|finest| place < finest * scale * (1.0 - 1e-9));
-        if (finer || answer.figures > work.traits.figures)
-            && gap <= work.value.slack * scale * (1.0 + 1e-9)
-        {
-            return Some(false);
+        let carried = |gap: f64| {
+            (finer || answer.figures > work.traits.figures)
+                && gap <= work.value.slack * scale * (1.0 + 1e-9)
+        };
+        if gap < place * (1.0 - 1e-9) {
+            let written = if right.last_place.is_some() { y } else { x };
+            let fit = nearest_fit(work_value.to_f64(), written, place, approximate);
+            let explained = carried((gap - place * 0.5).max(0.0))
+                || ((inexact(a) || inexact(b)) && relative <= 0.001);
+            return match fit {
+                Fit::Rounded => fit,
+                _ if explained => Fit::Unclear,
+                _ => fit,
+            };
+        }
+        if carried(gap) {
+            return Fit::Unclear;
         }
     } else if relative < 0.01 && !(a.is_whole() && b.is_whole()) {
-        return Some(false);
+        return Fit::Unclear;
     }
     // A hand value of pi such as 3.14 is off by about a twentieth of a percent.
     if (inexact(a) || inexact(b)) && relative <= 0.001 {
-        return Some(false);
+        return Fit::Unclear;
     }
     if approximate && relative < 0.1 {
-        return Some(false);
+        return Fit::Unclear;
     }
-    None
+    Fit::Off
+}
+
+/// Fit of an answer that is less than one unit of its last place away from the exact value.
+fn nearest_fit(exact: f64, written: f64, place: f64, approximate: bool) -> Fit {
+    let gap = (exact - written).abs();
+    let half = place * 0.5;
+    if gap < half * (1.0 - 1e-7) {
+        // `10/3 = 3` may be rounding or a slip, so leave whole numbers to the reader.
+        return if place < 1.0 || approximate {
+            Fit::Rounded
+        } else {
+            Fit::Unclear
+        };
+    }
+    if place >= 1.0 {
+        return if approximate && gap <= half * (1.0 + 1e-7) {
+            Fit::Rounded
+        } else {
+            Fit::Unclear
+        };
+    }
+    let away = if exact < 0.0 { -place } else { place };
+    if gap > half * (1.0 + 1e-7) {
+        // The neighbor on the other side of the exact value is nearer.
+        let step = if exact > written { place } else { -place };
+        return Fit::Misrounded(written + step);
+    }
+    // Exactly halfway, 0.75 may go up to 0.8 and 0.125 may also go to the even 0.12.
+    let even = ((written / place).round() % 2.0).abs() < 0.5;
+    if written.abs() > exact.abs() || even {
+        Fit::Rounded
+    } else if approximate {
+        Fit::Misrounded(written + away)
+    } else {
+        Fit::Off
+    }
 }

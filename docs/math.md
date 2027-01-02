@@ -51,6 +51,10 @@ An equation is listed as not checked, with the reason, when:
 - the text around it says that it is wrong, or uses binary, another base or clock arithmetic
 - it only states a value
 
+An answer must round to the nearest value. Exactly halfway may go up or to the even digit, so `3/4 = 0.8` and `1/8 = 0.12` pass and `3/4 = 0.7` is wrong. A longer decimal that was cut off or rounded up, such as `2/3 = 0.66`, gets a rounding note ("rounds to 0.67") and is not called wrong.
+
+In a chain with at least one calculated step, two different plain numbers are wrong, as in `2 + 2 = 4 = 5`.
+
 A chain such as `E = mc^2 = 2(3)^2 = 18` is listed as partly checked when only some of its steps could be recomputed.
 
 The draft score from `eval --score` uses this same verdict for LaTeX formulas, so the two never disagree about one. It also recomputes arithmetic written as plain text, which the Math check does not read.

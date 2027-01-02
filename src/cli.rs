@@ -3565,6 +3565,10 @@ fn run_check_formulas<W: Write, E: Write>(
                 "to_check".into(),
                 JsonValue::Array(report.mismatches.iter().map(JsonValue::string).collect()),
             ),
+            (
+                "rounding".into(),
+                JsonValue::Array(report.rounding.iter().map(JsonValue::string).collect()),
+            ),
             ("partly_checked".into(), listed(&report.partly_checked)),
             ("not_checked".into(), listed(&report.not_checked)),
         ]);

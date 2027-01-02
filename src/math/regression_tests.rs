@@ -541,3 +541,118 @@ fn item_15_a_script_attached_to_a_word_is_read() {
         ],
     );
 }
+
+#[test]
+fn two_different_numbers_in_a_worked_chain_are_wrong() {
+    verdicts(
+        "wrong",
+        &[
+            "$2 + 2 = 4 = 5$",
+            "$5 = 4 = 2 + 2$",
+            "$15 + 15 = 30 = 20$",
+            "$3 + 5 = 8 = 10$",
+            "$0.5 + 0.25 = 0.75 = 0.57$",
+            r"$2 + 2 = 4 \text{ cm} = 5 \text{ cm}$",
+            "$x = 2 + 2 = 4 = 5$",
+        ],
+    );
+    let report = recompute_markdown("$2 + 2 = 4 = 5$");
+    assert_eq!(
+        report.mismatches,
+        ["`4 = 5`: these are two different numbers"]
+    );
+    verdicts(
+        "checked",
+        &[
+            r"$\frac{1}{3} = 0.333 = 33.3\%$",
+            r"$\frac{1}{3} = 0.333 = 0.33$",
+            r"$\frac{10}{4} = 2.5 = 2.50$",
+            "$2 + 2 = 4 = 4$",
+            r"$2 + 2 = 4 = 4 \text{ cm}$",
+            r"$\frac{3}{4} = 0.75 = 75\%$",
+            r"$2000 + 500 = 2500 \text{ m} = 2.5 \text{ km}$",
+        ],
+    );
+    // No step was calculated, or units or the decimal mark may explain the difference.
+    verdicts("not checked", &["$4 = 5$", "$x = 4 = 5$"]);
+    for quiet in [
+        r"$\frac{1}{4} = 0.25 = 25 \text{ cents}$",
+        "$1.000 + 500 = 1500 = 1.500$",
+        "On a 12-hour clock, $9 + 5 = 14 = 2$.",
+    ] {
+        let report = recompute_markdown(quiet);
+        assert_eq!(report.mismatches, Vec::<String>::new(), "{quiet}");
+    }
+}
+
+#[test]
+fn a_rounded_answer_must_round_the_right_way() {
+    // Exactly halfway goes up or to the even digit, never down to an odd one.
+    verdicts(
+        "wrong",
+        &[
+            r"$\frac{3}{4} = 0.7$",
+            r"$\frac{7}{8} = 0.87$",
+            r"$\frac{3}{8} = 37\%$",
+            r"$-\frac{3}{4} = -0.7$",
+            "$0.5 + 0.25 = 0.7$",
+        ],
+    );
+    let report = recompute_markdown(r"$\frac{3}{4} = 0.7$");
+    assert!(
+        report.mismatches[0].ends_with("the left side works out to 0.75"),
+        "{report:?}"
+    );
+    for right in [
+        r"$\frac{3}{4} = 0.8$",
+        r"$\frac{1}{8} = 0.12$",
+        r"$\frac{1}{8} = 0.13$",
+        r"$\frac{5}{8} = 62\%$",
+        r"$\frac{2}{3} = 0.67$",
+        r"$-\frac{2}{3} = -0.67$",
+        r"$\sqrt{2} = 1.414$",
+    ] {
+        let report = recompute_markdown(right);
+        assert_eq!(report.checked, 1, "{right}");
+        assert_eq!(report.mismatches, Vec::<String>::new(), "{right}");
+        assert!(
+            !format!("{:?}", report.to_markdown()).contains("Rounding"),
+            "{right}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_off_answer_gets_a_rounding_note_and_not_an_error() {
+    for (md, note) in [
+        (r"$\frac{2}{3} = 0.66$", "`2/3 = 0.66`: rounds to 0.67"),
+        (
+            r"$\frac{2}{3} \approx 0.666$",
+            "`2/3 ≈ 0.666`: rounds to 0.667",
+        ),
+        (r"$\frac{2}{3} = 66\%$", "`2/3 = 66%`: rounds to 67%"),
+        (r"$\frac{2}{3} = 66.6\%$", "`2/3 = 66.6%`: rounds to 66.7%"),
+        (r"$-\frac{2}{3} = -0.66$", "`−2/3 = −0.66`: rounds to −0.67"),
+        (r"$\sqrt{7} = 2.64$", "`√(7) = 2.64`: rounds to 2.65"),
+        // Each of three people pays 3.34, so a number rounded up is not called wrong either.
+        (r"$\frac{10}{3} = 3.34$", "`10/3 = 3.34`: rounds to 3.33"),
+    ] {
+        let report = recompute_markdown(md);
+        let text = report.to_markdown().expect("equations");
+        assert_eq!(report.mismatches, Vec::<String>::new(), "{md}");
+        assert!(
+            text.contains(&format!("- Rounding: {note}")),
+            "{md}: {text}"
+        );
+        assert!(text.contains("Recomputed 1 of 1"), "{md}: {text}");
+    }
+    // Values carried without rounding, or a hand value of pi, explain these.
+    verdicts(
+        "not checked",
+        &[
+            r"$\frac{13.6}{5.0} = 2.71$",
+            r"$\pi \times 1.5^2 = 7.06$",
+            r"$\frac{20}{3} = 6$",
+        ],
+    );
+}
