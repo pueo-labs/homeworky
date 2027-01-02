@@ -166,7 +166,11 @@ impl Concern {
     }
 
     fn render(&self, quote: impl Fn(&str) -> String) -> String {
-        let mut out = format!("{}: ", self.kind.label());
+        // An earlier step words its problems as full sentences.
+        let mut out = match self.kind {
+            ConcernKind::Problem => String::new(),
+            kind => format!("{}: ", kind.label()),
+        };
         for (n, words) in self.excerpts.iter().take(MAX_QUOTED).enumerate() {
             let _ = write!(out, "{}{}", if n > 0 { ", " } else { "" }, quote(words));
         }

@@ -713,7 +713,7 @@ fn the_list_is_ordered_short_and_plain() {
 fn problems_from_another_step_open_the_list() {
     let mut report = check_draft(&with("Solve 2x = 8.", &[]), "x = 4", None);
     report.add_problems(["Task 2 has no answer.", "Task 2 has no answer.", " "]);
-    assert_eq!(report.items(), ["Open problem: Task 2 has no answer."]);
+    assert_eq!(report.items(), ["Task 2 has no answer."]);
     report.add_problems(["See [this](https://example.org)."]);
     assert!(
         report

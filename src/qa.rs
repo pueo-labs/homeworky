@@ -699,21 +699,16 @@ pub fn detect_draft_gaps<S: std::hash::BuildHasher>(
             format!("Draft has {words} words, above required maximum of {max} words."),
         );
     }
-    let pages = estimate_pages_ceil(count_words(draft), 250) as u64;
-    if let Some(min_p) = reqs.format_rules.page_count_min
-        && pages < min_p
-    {
+    // The assignment's line spacing is not known here.
+    if let Some(gap) = crate::helpers::page_gap(count_words(draft), &reqs.format_rules, "") {
+        let (pages, bound) = (gap.pages, gap.bound);
         push(
             "length",
-            format!("Draft is ~{pages} pages, below required minimum of {min_p} pages."),
-        );
-    }
-    if let Some(max_p) = reqs.format_rules.page_count_max
-        && pages > max_p
-    {
-        push(
-            "length",
-            format!("Draft is ~{pages} pages, above required maximum of {max_p} pages."),
+            if gap.over {
+                format!("Draft is ~{pages} pages, above required maximum of {bound} pages.")
+            } else {
+                format!("Draft is ~{pages} pages, below required minimum of {bound} pages.")
+            },
         );
     }
 
@@ -1276,8 +1271,15 @@ fn record_qa_checks(
             audit
         });
 
-    let mut report =
-        build_deterministic_qa_report(layout.job_id(), draft, reqs, profile, &sources, critique);
+    let mut report = build_deterministic_qa_report(
+        layout.job_id(),
+        draft,
+        reqs,
+        profile,
+        &sources,
+        critique,
+        &crate::intake::read_assignment_text(layout),
+    );
     if !support_audit.unsupported_claims.is_empty() {
         report.deterministic_ok = false;
         for bad in &support_audit.unsupported_claims {
@@ -1489,6 +1491,7 @@ fn build_deterministic_qa_report(
     profile: &ProfileBind,
     sources: &[crate::sources::SourceRecord],
     critique_text: &str,
+    assignment: &str,
 ) -> QaReport {
     let valid_ids: HashSet<String> = sources.iter().map(|s| s.id.clone()).collect();
     let word_count = count_words(draft);
@@ -1496,14 +1499,7 @@ fn build_deterministic_qa_report(
     let wc = word_count as u64;
     let length_ok = reqs.format_rules.word_count_min.is_none_or(|m| wc >= m)
         && reqs.format_rules.word_count_max.is_none_or(|m| wc <= m)
-        && reqs
-            .format_rules
-            .page_count_min
-            .is_none_or(|m| (estimated_pages as u64) >= m)
-        && reqs
-            .format_rules
-            .page_count_max
-            .is_none_or(|m| (estimated_pages as u64) <= m);
+        && crate::helpers::page_gap(word_count, &reqs.format_rules, assignment).is_none();
 
     let cited = extract_cited_source_ids(draft);
     let cited_set: HashSet<String> = cited.iter().cloned().collect();
