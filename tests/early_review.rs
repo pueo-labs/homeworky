@@ -468,6 +468,10 @@ fn a_model_cannot_answer_for_a_line_by_saying_it_again() {
         let sheet = written(text, source, ask, "number", &[]);
         assert!(KEEP(&sheet.cards[0]), "{:#?}", sheet.cards[0]);
     }
+    let text = "Color by number.\n1 = red    2 = blue\n\n1. 1 + 1 = ___\n";
+    let ask = "Color by number. 1 = red, 2 = blue. 1 + 1 = ___";
+    let sheet = written(text, "1 + 1 = ___", ask, "number", &[]);
+    assert!(KEEP(&sheet.cards[0]), "the color is the answer");
     let text = "Say it with a friend please.\n\n1. 3 + 4 = ___\n";
     let ask = "Say it with a friend please. 3 + 4 = ___";
     let sheet = written(text, "3 + 4 = ___", ask, "number", &[]);

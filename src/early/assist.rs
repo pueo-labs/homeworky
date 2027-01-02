@@ -8,7 +8,8 @@
 use std::fmt::Write as _;
 
 use super::forms::{
-    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, gaps, is_task, sign_row,
+    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, gaps, is_for_hands,
+    is_task, sign_row,
 };
 use super::hear::words;
 use super::lines::{Kind, kind};
@@ -382,10 +383,12 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
         _ => choice(quote, ask.clone(), choices, way == "several").ok()?,
     };
     // A direction that the rules do not understand must be in the question itself.
-    // Saying it again is not enough for more things to count, or for which questions to do.
+    // Saying it again is not enough for more things to count, for which questions to do, or for
+    // a color that is the answer.
     let heard = |line: &str| {
         let all = words(line);
         sign_row(line).is_none()
+            && (picks || !is_for_hands(line))
             && !all.iter().any(|w| w == "only" || w == "skip")
             && all.iter().all(|w| said(w) > 0 || glue(w) || is_task(w))
     };

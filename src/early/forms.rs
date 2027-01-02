@@ -589,6 +589,11 @@ pub(super) fn is_task(text: &str) -> bool {
     PICKING.contains(&first) || MORE.contains(&first) || HANDS.contains(&first)
 }
 
+/// Whether a direction asks for a pencil, crayons or scissors.
+pub(super) fn is_for_hands(text: &str) -> bool {
+    HANDS.contains(&first_word(&tokens(text)))
+}
+
 /// Whether a direction asks to choose.
 pub(super) fn is_picking(text: &str) -> bool {
     PICKING.contains(&first_word(&tokens(text)))
