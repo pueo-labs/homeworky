@@ -470,7 +470,7 @@ fn a_request_that_was_not_carried_out_is_reported() {
     assert!(
         res.open_problems
             .iter()
-            .any(|p| p.contains("requested change to 'Background'")),
+            .any(|p| p.starts_with("a change to 'Background' was tried but not made")),
         "{:?}",
         res.open_problems
     );

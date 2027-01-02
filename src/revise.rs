@@ -934,7 +934,7 @@ impl Guard {
     pub(crate) fn not_applied(&self) -> Option<String> {
         self.awaiting_confirmation.as_ref().map(|p| {
             format!(
-                "a requested change to '{}' was not made, because {}",
+                "a change to '{}' was tried but not made, because {}",
                 p.section, p.reason
             )
         })
