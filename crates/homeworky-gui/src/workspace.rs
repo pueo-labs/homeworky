@@ -1095,10 +1095,9 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     if answers.is_empty() {
         return Ok(None);
     }
-    // A form with silent gaps looks finished. The whole draft shows what is missing.
-    if has_missing_answer(&raw_answers) {
-        return Ok(None);
-    }
+    // A Word form with silent gaps looks finished. The whole draft shows what is missing. A
+    // filled PDF says so in its name and its notes.
+    let has_gap = has_missing_answer(&raw_answers);
 
     let brief_dir = job.work_dir.join("brief");
     let Ok(entries) = fs::read_dir(&brief_dir) else {
@@ -1113,7 +1112,7 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             .map(str::to_ascii_lowercase);
         match ext.as_deref() {
             Some("pdf") => pdfs.push(path),
-            Some("docx" | "odt") if !takes_every_answer(&path, &raw_answers) => {}
+            Some("docx" | "odt") if has_gap || !takes_every_answer(&path, &raw_answers) => {}
             Some("docx") => {
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;

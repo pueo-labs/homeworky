@@ -75,6 +75,15 @@ fn run(root: &Path, pdf: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
 }
 
 fn run_file(root: &Path, name: &str, file: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
+    run_draft(root, name, file, "1. x = 4\n2. y = 9\n")
+}
+
+fn run_draft(
+    root: &Path,
+    name: &str,
+    file: &[u8],
+    draft: &str,
+) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
     let data = DataDir::new(root.join("data"));
     let profile = Profile {
         id: "alex".into(),
@@ -111,11 +120,7 @@ fn run_file(root: &Path, name: &str, file: &[u8]) -> (Result<PathBuf, String>, P
             .all(|g| !format!("{g:?}").contains("attachment")),
         "a readable file must not be reported as unread"
     );
-    fs::write(
-        intake.layout.draft_dir().join("full-draft.md"),
-        "1. x = 4\n2. y = 9\n",
-    )
-    .expect("draft");
+    fs::write(intake.layout.draft_dir().join("full-draft.md"), draft).expect("draft");
     run_voice_and_deliver(
         &intake.layout,
         &intake.requirements,
@@ -168,6 +173,39 @@ fn attached_pdf_form_is_exported_as_a_filled_copy() {
 }
 
 #[test]
+fn a_question_without_an_answer_is_named_and_its_box_stays_empty() {
+    let root = temp_root("missing");
+    let (exported, output, _) = run_draft(&root, "math.pdf", &worksheet(true), "2. y = 9\n");
+    let exported = exported.expect("export");
+    assert_eq!(exported, output.join("math-partly-filled.pdf"));
+    let fields = extract_pdf(&exported).expect("extract").form_fields;
+    let values: Vec<&str> = fields.iter().map(|f| f.current_value.as_str()).collect();
+    assert_eq!(values, ["", "y = 9"]);
+    let notes = fs::read_to_string(output.join("math-filled-notes.txt")).expect("notes");
+    assert!(
+        notes.contains("Question 1: The draft has no answer for it."),
+        "{notes}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn several_lines_of_an_answer_stay_several_lines() {
+    let root = temp_root("lines");
+    let draft = "1. First add.\n   Then halve.\n2. y = 9\n";
+    let (exported, _, _) = run_draft(&root, "math.pdf", &worksheet(false), draft);
+    let text = extract_pdf(&exported.expect("export"))
+        .expect("extract")
+        .text;
+    assert!(
+        text.contains("First add.") && text.contains("Then halve."),
+        "{text}"
+    );
+    assert!(!text.contains('|'), "{text}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn attached_flat_pdf_is_filled_on_the_page() {
     let root = temp_root("flat");
     let (exported, output, _) = run(&root, &worksheet(false));
@@ -205,10 +243,10 @@ fn name_only_worksheet(word: bool) -> Vec<u8> {
         "2. Solve y - 4 = 5. ____",
     ];
     let files = if word {
-        let text: String = questions
-            .iter()
-            .map(|q| format!("<w:p><w:r><w:t>{q}</w:t></w:r></w:p>"))
-            .collect();
+        let text = questions.iter().fold(String::new(), |mut out, q| {
+            let _ = write!(out, "<w:p><w:r><w:t>{q}</w:t></w:r></w:p>");
+            out
+        });
         vec![(
             "word/document.xml",
             format!(
@@ -219,10 +257,10 @@ fn name_only_worksheet(word: bool) -> Vec<u8> {
             ),
         )]
     } else {
-        let text: String = questions
-            .iter()
-            .map(|q| format!("<text:p>{q}</text:p>"))
-            .collect();
+        let text = questions.iter().fold(String::new(), |mut out, q| {
+            let _ = write!(out, "<text:p>{q}</text:p>");
+            out
+        });
         vec![
             (
                 "mimetype",

@@ -1105,7 +1105,7 @@ fn paper_cases() -> Vec<Case> {
     cases
 }
 
-/// The samples from the other test file, with the right place for each answer.
+/// The sample forms from the other test file, with the right place for each answer.
 fn sample_cases() -> Vec<Case> {
     let quiz = |i: i32| -> Area { [90, 618 - i * 70, 320, 640 - i * 70] };
     vec![
@@ -1178,6 +1178,12 @@ fn sample_cases() -> Vec<Case> {
             ],
             4,
         ),
+    ]
+}
+
+/// The printed samples from the other test file.
+fn printed_sample_cases() -> Vec<Case> {
+    vec![
         case(
             "counting",
             kindergarten(),
@@ -1236,6 +1242,7 @@ fn no_answer_ever_lands_in_a_wrong_box() {
     cases.extend(column_cases());
     cases.extend(paper_cases());
     cases.extend(sample_cases());
+    cases.extend(printed_sample_cases());
     assert!(cases.len() >= 20, "{}", cases.len());
     let (mut placed, mut pages, mut missing) = (0, 0, 0);
     let (mut wrong, mut unplaced) = (Vec::new(), Vec::new());
