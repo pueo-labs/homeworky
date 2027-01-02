@@ -7,7 +7,10 @@ use std::fs;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use homeworky::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress,
+};
 use homeworky::fun::FunTone;
 use homeworky::helpers::{extract_course_and_unit, extract_due_date, extract_expected_level};
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
@@ -350,7 +353,12 @@ fn pipeline_auto_distills_concept_notes_and_tiers_primary_vs_model_sources() {
         voice: VoiceOptions::default(),
         resume: false,
     };
-    let res = run_full_pipeline(&data, &intake.layout, &opts).expect("pipeline succeeds");
+    let staged = PipelinePolicyConfig {
+        mode: ExecutionMode::Classic,
+        ..PipelinePolicyConfig::default()
+    };
+    let res = run_pipeline_with_policy_and_progress(&data, &intake.layout, &opts, &staged, |_| {})
+        .expect("pipeline succeeds");
     assert!(res.delivery.deliverable_path.is_file());
     assert!(
         intake

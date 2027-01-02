@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::text::joined_cells;
-use super::{GridKind, MathDocument, MathNode, Piece, SymbolClass};
+use super::{GridKind, MathDocument, MathNode, MathSpan, Piece, SymbolClass};
 use crate::checks::{ExactRat, SiDimension, parse_si_unit};
 
 /// Why an equation was not checked.
@@ -139,9 +139,21 @@ pub fn recompute_markdown(markdown: &str) -> RecomputeReport {
 /// Recomputes the equalities in an already parsed document.
 #[must_use]
 pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
-    let mut report = RecomputeReport::default();
+    let mut total = RecomputeReport::default();
+    for (_, report) in recompute_formulas(doc) {
+        total.checked += report.checked;
+        total.partly_checked.extend(report.partly_checked);
+        total.mismatches.extend(report.mismatches);
+        total.not_checked.extend(report.not_checked);
+    }
+    total
+}
+
+/// One report for each formula, in reading order.
+pub(crate) fn recompute_formulas(doc: &MathDocument) -> Vec<(&MathSpan, RecomputeReport)> {
+    let mut found = Vec::new();
     if doc.spans.is_empty() {
-        return report;
+        return found;
     }
     let all: Vec<&str> = doc.text.lines().map(str::trim).collect();
     let lines: Vec<(usize, &str)> = all
@@ -171,6 +183,7 @@ pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
         };
         for piece in doc.pieces(line) {
             let Piece::Math(span) = piece else { continue };
+            let mut report = RecomputeReport::default();
             match &span.math {
                 Some(node) => check_formula(node, context, &mut report),
                 None if span.raw.contains('=') => report.not_checked.push((
@@ -179,9 +192,10 @@ pub fn recompute_document(doc: &MathDocument) -> RecomputeReport {
                 )),
                 None => {}
             }
+            found.push((span, report));
         }
     }
-    report
+    found
 }
 
 fn is_list_item(line: &str) -> bool {

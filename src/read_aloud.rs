@@ -336,9 +336,8 @@ fn strip_markdown(line: &str) -> String {
 
 /// Speaks a list of segments using the detected local OS TTS engine (never calls cloud TTS).
 ///
-/// Honors each segment's `pause_after_ms` between spoken segments, passes `--` before text
-/// arguments on Unix tools, and pipes text over stdin on Windows PowerShell SAPI to prevent
-/// argument or command injection.
+/// Honors each segment's `pause_after_ms` between spoken segments and passes all text on
+/// standard input, so it is never in the process list and cannot be taken for an option.
 ///
 /// # Errors
 ///
@@ -370,24 +369,17 @@ pub fn speak_local(
 
 fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAloudError> {
     match backend {
-        LocalTtsBackend::MacOsSay => {
-            let mut cmd = Command::new("say");
-            strip_api_key_env(&mut cmd);
-            let status = cmd.arg("--").arg(text).stdin(Stdio::null()).status()?;
-            if !status.success() {
-                return Err(ReadAloudError::CommandFailed("say"));
-            }
-        }
-        LocalTtsBackend::LinuxSpdSay => {
-            let mut cmd = Command::new("spd-say");
-            strip_api_key_env(&mut cmd);
-            let status = cmd
-                .args(["--wait", "--"])
-                .arg(text)
-                .stdin(Stdio::null())
-                .status()?;
-            if !status.success() {
-                return Err(ReadAloudError::CommandFailed("spd-say"));
+        // Text goes in on standard input. Arguments are visible to every user of the computer.
+        LocalTtsBackend::MacOsSay | LocalTtsBackend::LinuxSpdSay => {
+            let (program, args): (_, &[&str]) = if backend == LocalTtsBackend::MacOsSay {
+                ("say", &["-f", "-"])
+            } else {
+                ("spd-say", &["--pipe-mode", "--wait"])
+            };
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            if !speak_on_stdin(cmd, text)? {
+                return Err(ReadAloudError::CommandFailed(program));
             }
         }
         LocalTtsBackend::WindowsSapi => {
@@ -401,24 +393,8 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
             // Pass text over stdin so untrusted text can never inject PowerShell code or hit env limits.
             let script = "Add-Type -AssemblyName System.Speech; $t = [Console]::In.ReadToEnd(); $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($t)";
             let mut cmd = Command::new(shell);
-            strip_api_key_env(&mut cmd);
-            let mut child = cmd
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            let writer_handle = child.stdin.take().map(|mut stdin| {
-                let owned = text.to_owned();
-                thread::spawn(move || {
-                    let _ = stdin.write_all(owned.as_bytes());
-                })
-            });
-            let status = child.wait()?;
-            if let Some(handle) = writer_handle {
-                let _ = handle.join();
-            }
-            if !status.success() {
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            if !speak_on_stdin(cmd, text)? {
                 return Err(ReadAloudError::CommandFailed("powershell SAPI"));
             }
         }
@@ -430,6 +406,54 @@ fn speak_one_segment(text: &str, backend: LocalTtsBackend) -> Result<(), ReadAlo
         LocalTtsBackend::Unavailable => return Err(ReadAloudError::NoLocalEngine),
     }
     Ok(())
+}
+
+/// Runs a speech program that reads its text from standard input, and returns whether it
+/// succeeded. The text is never an argument.
+///
+/// `spd-say --pipe-mode` takes a line that starts with `!-!` as a command and splits lines at
+/// 16 KB, so those marks are removed and the text is sent in shorter lines.
+///
+/// # Errors
+///
+/// Returns [`ReadAloudError`] when the program cannot be started.
+pub fn speak_on_stdin(mut cmd: Command, text: &str) -> Result<bool, ReadAloudError> {
+    strip_api_key_env(&mut cmd);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let writer = child.stdin.take().map(|mut stdin| {
+        let lines = speech_lines(text);
+        thread::spawn(move || {
+            let _ = stdin.write_all(lines.as_bytes());
+        })
+    });
+    let status = child.wait()?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    Ok(status.success())
+}
+
+fn speech_lines(text: &str) -> String {
+    const LONGEST: usize = 4_000;
+    let mut out = String::with_capacity(text.len() + 2);
+    let mut line = 0;
+    for word in text.replace("!-!", " ").split_whitespace() {
+        if line > 0 && line + word.len() > LONGEST {
+            out.push('\n');
+            line = 0;
+        } else if line > 0 {
+            out.push(' ');
+            line += 1;
+        }
+        out.push_str(word);
+        line += word.len();
+    }
+    out.push('\n');
+    out
 }
 
 /// Errors produced by local read-aloud.

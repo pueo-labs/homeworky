@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod buddies;
 pub mod markdown;
+pub mod voice;
 pub mod workspace;
 
 use std::collections::HashSet;
@@ -157,6 +158,8 @@ pub struct GuiState {
     pub tutor_transcript: Vec<String>,
     /// Unsaved preview shown when the learner clicks Preview & save note.
     pub tutor_pending_preview: Option<TutorNotePreview>,
+    /// Push to talk: microphone, speech tool and the transcript being checked.
+    pub voice: voice::VoiceDesk,
 }
 
 impl GuiState {
@@ -214,6 +217,7 @@ impl GuiState {
             tutor_session: None,
             tutor_transcript: Vec::new(),
             tutor_pending_preview: None,
+            voice: voice::VoiceDesk::default(),
         }
     }
 
@@ -933,6 +937,7 @@ pub fn wire_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
     wire_study_buddy_callbacks(win, state);
     wire_tutor_callbacks(win, state);
     wire_course_studio_callbacks(win, state);
+    voice::wire_voice_callbacks(win, state);
 }
 
 fn wire_navigation_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
@@ -1239,7 +1244,7 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
                             .and_then(|n| n.to_str())
                             .unwrap_or("deliverable.docx")
                     ),
-                    Err(err) => format!("DOCX export failed: {err}"),
+                    Err(err) => format!("Export failed: {err}"),
                 }
             } else {
                 "No assignment selected to export.".into()
@@ -1844,6 +1849,7 @@ fn wire_run_and_resume_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>>)
                     {
                         let mut guard = lock_state(&st);
                         guard.staged_files.clear();
+                        guard.voice.draft_started();
                         guard.reload_workspace(Some(&job_id));
                         guard.sync_to_window(&w);
                     }
@@ -3082,6 +3088,11 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
                     stage_paths_into_window(&st_dnd, &w, std::slice::from_ref(path));
                 }
             }
+            WindowEvent::Focused(false) => {
+                if let Some(w) = weak_dnd.upgrade() {
+                    w.invoke_voice_window_left();
+                }
+            }
             _ => {}
         }
         EventResult::Propagate
@@ -3092,7 +3103,10 @@ pub fn run_native_gui(data_dir: DataDir, files: &[PathBuf]) -> Result<(), slint:
         stage_paths_into_window(&state, &win, files);
     }
 
-    win.run()
+    let result = win.run();
+    let voice = lock_state(&state).voice.clone();
+    voice.shut_down();
+    result
 }
 
 fn load_embedded_window_icon() -> Option<slint::winit_030::winit::window::Icon> {

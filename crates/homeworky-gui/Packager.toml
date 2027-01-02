@@ -42,3 +42,5 @@ desktop-template = "assets/homeworky.desktop"
 
 [macos]
 minimum-system-version = "12.0"
+# Added to the generated Info.plist. macOS refuses the microphone without this text.
+info-plist-path = "assets/Info.plist"

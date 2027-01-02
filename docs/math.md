@@ -53,4 +53,6 @@ An equation is listed as not checked, with the reason, when:
 
 A chain such as `E = mc^2 = 2(3)^2 = 18` is listed as partly checked when only some of its steps could be recomputed.
 
+The draft score from `eval --score` uses this same verdict for LaTeX formulas, so the two never disagree about one. It also recomputes arithmetic written as plain text, which the Math check does not read.
+
 A passing check means that the arithmetic agrees. It does not mean that the right formula was used.

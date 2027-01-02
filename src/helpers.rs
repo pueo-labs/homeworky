@@ -788,6 +788,16 @@ pub fn extract_length_bounds(text: &str) -> LengthBounds {
         if i == 0 {
             continue;
         }
+        // "Chapter 12, pages 40 to 55" names a place. "3 pages, 600 words" gives two lengths.
+        let after = &tokens[i + 1..tokens.len().min(i + 5)];
+        if is_page_unit
+            && after
+                .first()
+                .is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+            && !after.iter().any(|t| is_word_length_unit(t))
+        {
+            continue;
+        }
         let prev = &tokens[i - 1];
 
         // Case 1: hyphenated range `500-750 words` or `3-5 pages`
