@@ -181,14 +181,16 @@ enum Started {
 
 fn begin(job: GuiJob, slot: &Open) -> Started {
     let saved = match start_export(&job) {
-        Ok(Export::Review(draft)) if draft.report().placements.is_empty() => {
-            // Nothing is on the sheet itself, so nothing can be in a wrong place.
-            save_worksheet(&job, &draft)
-        }
         Ok(Export::Review(draft)) => {
             let report = draft.report().clone();
             *held(slot) = Some((job, *draft));
             return Started::Check(report);
+        }
+        Ok(Export::Draft(path)) => {
+            return Started::Over(format!(
+                "{} No answer had a clear place on the PDF, so this is the whole draft.",
+                exported(&job, Ok(path))
+            ));
         }
         Ok(Export::Done(path)) => Ok(path),
         Err(err) => Err(err),
@@ -215,11 +217,22 @@ fn show(win: &MainWindow, report: &PdfFillReport) {
         .iter()
         .map(|p| SheetPlacementRow {
             label: SharedString::from(&p.label),
+            question: SharedString::from(&p.question),
             detail: SharedString::from(format!("page {}, '{}'", p.page, p.text)),
         })
         .collect();
     win.set_sheet_placements(ModelRc::new(VecModel::from(rows)));
     let mut notes = Vec::new();
+    let headers: Vec<&str> = report
+        .unfilled_fields
+        .iter()
+        .map(|n| n.label.as_str())
+        .filter(|l| matches!(*l, "Name" | "Date"))
+        .collect();
+    if !headers.is_empty() {
+        let names = headers.join(", ");
+        notes.push(format!("Not on the sheet: {names}. Write them yourself."));
+    }
     for (labels, what) in [
         (&report.on_answer_pages, "On the answer page"),
         (&report.not_placed, "Not in the PDF"),

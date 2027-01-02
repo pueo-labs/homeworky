@@ -617,7 +617,12 @@ fn doubt(
     printed: Option<matching::Number>,
 ) -> Option<String> {
     let (number, _) = printed?;
-    if let Some(own) = matching::other_number(text, printed) {
+    // "(2) velocity" can name one of the printed choices (1) to (4).
+    let choice = |own: u32| {
+        let mark = format!("({own})");
+        text.trim_start().starts_with(&mark) && answer.prompt.contains(&mark)
+    };
+    if let Some(own) = matching::other_number(text, printed).filter(|n| !choice(*n)) {
         return Some(format!(
             "The draft gives it number {own}, but the question is printed with number {number}."
         ));

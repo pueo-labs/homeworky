@@ -193,6 +193,23 @@ fn a_question_without_an_answer_is_named_and_its_box_stays_empty() {
 }
 
 #[test]
+fn a_worksheet_that_takes_no_answer_exports_the_whole_draft() {
+    // The boxes are told apart by nothing, so no answer can be placed.
+    let pdf = String::from_utf8(worksheet(true)).expect("ascii");
+    let pdf = pdf.replace("/Rect [90 565 300 585]", "/Rect [90 665 300 685]");
+    let named = pdf.replace("(Math Worksheet)", "(Name: ________)");
+    for (tag, pdf, draft) in [
+        ("none", named.as_str(), "1. x = 4\n2. y = 9\n"),
+        ("no-questions", pdf.as_str(), "x is 4 and y is 9\n"),
+    ] {
+        let root = temp_root(tag);
+        let (exported, output, _) = run_draft(&root, "math.pdf", pdf.as_bytes(), draft);
+        assert_eq!(exported.expect("export"), output.join("math.docx"), "{tag}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn several_lines_of_an_answer_stay_several_lines() {
     let root = temp_root("lines");
     let draft = "1. First add.\n   Then halve.\n2. y = 9\n";

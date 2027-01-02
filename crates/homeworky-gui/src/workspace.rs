@@ -1075,7 +1075,7 @@ pub fn toggle_job_pin(data_dir: &DataDir, job_id: &str, pinned: bool) -> Result<
 /// Returns an error string if exporting fails.
 pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
     match start_export(job)? {
-        Export::Done(path) => Ok(path),
+        Export::Done(path) | Export::Draft(path) => Ok(path),
         Export::Review(draft) => save_worksheet(job, &draft),
     }
 }
@@ -1085,6 +1085,8 @@ pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
 pub enum Export {
     /// The file is saved.
     Done(PathBuf),
+    /// The draft is saved as a Word file, as no answer has a clear place on the PDF.
+    Draft(PathBuf),
     /// A filled PDF that the student should look over first. Nothing is saved yet.
     Review(Box<WorksheetDraft>),
 }
@@ -1095,12 +1097,27 @@ pub enum Export {
 ///
 /// Returns an error string if exporting fails.
 pub fn start_export(job: &GuiJob) -> Result<Export, String> {
-    if let Some(filled) = try_fill_original_worksheet(job)? {
-        return Ok(filled);
-    }
+    let pdf_takes_none = match try_fill_original_worksheet(job)? {
+        Original::Filled(filled) => return Ok(filled),
+        Original::NoPlace => true,
+        Original::None => false,
+    };
     let dst = job.output_dir.join(format!("{}.docx", job.job_id));
     export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
-    Ok(Export::Done(dst))
+    Ok(if pdf_takes_none {
+        Export::Draft(dst)
+    } else {
+        Export::Done(dst)
+    })
+}
+
+/// What became of the worksheet that came with the assignment.
+enum Original {
+    Filled(Export),
+    /// There is a PDF, but no answer can be written on it.
+    NoPlace,
+    /// There is nothing to fill in.
+    None,
 }
 
 /// Saves a worksheet that was looked over.
@@ -1138,21 +1155,21 @@ fn save_as_word_instead(job: &GuiJob, problem: &DocError) -> String {
     }
 }
 
-fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<Export>, String> {
+fn try_fill_original_worksheet(job: &GuiJob) -> Result<Original, String> {
     let reqs_path = job.work_dir.join("requirements.json");
     let Ok(reqs) = Requirements::read_from_file(&reqs_path) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
     if !matches!(reqs.output_mode, Some(OutputMode::Fill | OutputMode::Both)) {
-        return Ok(None);
+        return Ok(Original::None);
     }
     let answers_path = job.output_dir.join("answers.json");
     let Ok(raw_answers) = fs::read_to_string(&answers_path) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
     let answers = parse_answers_map(&raw_answers);
     if answers.is_empty() {
-        return Ok(None);
+        return Ok(Original::None);
     }
     // A Word form with silent gaps looks finished. The whole draft shows what is missing. A
     // filled PDF says so in its name and its notes.
@@ -1160,7 +1177,7 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<Export>, String> {
 
     let brief_dir = job.work_dir.join("brief");
     let Ok(entries) = fs::read_dir(&brief_dir) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
     let mut pdfs = Vec::new();
     for entry in entries.flatten() {
@@ -1176,31 +1193,30 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<Export>, String> {
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(Export::Done(dst)));
+                    return Ok(Original::Filled(Export::Done(dst)));
                 }
             }
             Some("odt") => {
                 let dst = job.output_dir.join(format!("{}-filled.odt", job.job_id));
                 let report = fill_odt_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(Export::Done(dst)));
+                    return Ok(Original::Filled(Export::Done(dst)));
                 }
             }
             _ => {}
         }
     }
     if pdfs.is_empty() {
-        return Ok(None);
+        return Ok(Original::None);
     }
     pdfs.sort();
-    // A PDF that came with an essay is often just the prompt, so it has to take an answer.
-    let only_if_in_place = reqs.output_mode == Some(OutputMode::Both);
+    // A PDF with nothing but the name and the date on it is of no use. The draft is.
     let filled = PdfAnswers::from_answers_json(&raw_answers)
-        .and_then(|a| {
-            WorksheetDraft::prepare(&pdfs, &job.output_dir, &job.job_id, &a, only_if_in_place)
-        })
+        .and_then(|a| WorksheetDraft::prepare(&pdfs, &job.output_dir, &job.job_id, &a, true))
         .map_err(|problem| save_as_word_instead(job, &problem))?;
-    Ok(filled.map(|draft| Export::Review(Box::new(draft))))
+    Ok(filled.map_or(Original::NoPlace, |draft| {
+        Original::Filled(Export::Review(Box::new(draft)))
+    }))
 }
 
 /// Whether a Word or `OpenDocument` worksheet has a field for every answer. If it does not, a

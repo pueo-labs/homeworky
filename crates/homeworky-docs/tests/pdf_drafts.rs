@@ -133,6 +133,20 @@ fn a_lone_answer_keeps_a_number_that_is_not_printed_there() {
 }
 
 #[test]
+fn a_numbered_choice_is_not_a_question_number() {
+    let sheet = lines(&[
+        (700, "1. Which one is a vector? ____"),
+        (680, "      (1) mass"),
+        (664, "      (2) velocity"),
+    ]);
+    let asked = "Which one is a vector? ______\n(1) mass\n(2) velocity";
+    assert_eq!(
+        fill(sheet, &[(asked, "(2) velocity")]).answers(),
+        ["(2) velocity"]
+    );
+}
+
+#[test]
 fn two_questions_that_the_draft_ran_together_are_both_reported() {
     let sheet = lines(&[
         (

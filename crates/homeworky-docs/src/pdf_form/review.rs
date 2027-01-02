@@ -26,7 +26,7 @@ impl WorksheetDraft {
     /// Fills the PDF among `sources` that takes the most answers.
     ///
     /// With `only_if_in_place`, `None` is returned unless at least one answer has a place on a
-    /// worksheet. Use it when the PDF may be a prompt and not a worksheet.
+    /// worksheet. A copy with nothing but the name and the date on it helps nobody.
     ///
     /// # Errors
     ///
@@ -41,6 +41,7 @@ impl WorksheetDraft {
         let (answers, listed) = as_in_the_draft(answers, output_dir);
         let mut best: Option<Self> = None;
         let mut problem = refuse("There is no PDF to fill in.");
+        let mut no_place = false;
         for source in sources {
             match build(source, (&answers, listed), &BTreeSet::new(), false) {
                 Ok((bytes, report)) if report.written => {
@@ -61,6 +62,7 @@ impl WorksheetDraft {
                         });
                     }
                 }
+                Ok(_) if only_if_in_place => no_place = true,
                 Ok((_, report)) => {
                     let reason = report.not_placed.first().map_or("", |n| n.reason.as_str());
                     problem = DocError::Format(format!(
@@ -71,7 +73,7 @@ impl WorksheetDraft {
             }
         }
         let Some(draft) = best else {
-            return Err(problem);
+            return if no_place { Ok(None) } else { Err(problem) };
         };
         Ok((!only_if_in_place || draft.report.answers_in_place() > 0).then_some(draft))
     }

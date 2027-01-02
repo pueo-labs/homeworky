@@ -203,7 +203,7 @@ fn a_filled_worksheet_is_checked_before_it_is_saved() {
     let listed = || -> Vec<String> {
         let rows = win.get_sheet_placements();
         rows.iter()
-            .map(|r| format!("{}: {}", r.label, r.detail))
+            .map(|r| format!("{} [{}]: {}", r.label, r.question, r.detail))
             .collect()
     };
 
@@ -214,7 +214,15 @@ fn a_filled_worksheet_is_checked_before_it_is_saved() {
     assert!(win.get_show_sheet_review());
     assert_eq!(
         listed(),
-        ["Question 1: page 1, 'x = 4'", "Question 2: page 1, 'y = 9'"]
+        [
+            "Question 1 [Solve 2x + 3 = 11.]: page 1, 'x = 4'",
+            "Question 2 [Solve y - 4 = 5.]: page 1, 'y = 9'"
+        ]
+    );
+    // This sheet has no lines for them.
+    assert_eq!(
+        win.get_sheet_review_note().as_str(),
+        "Not on the sheet: Name, Date. Write them yourself."
     );
     assert!(capture(&window, "review") != before, "the check is visible");
     assert!(pdfs_in(&job.output_dir).is_empty(), "nothing is saved yet");
@@ -227,10 +235,10 @@ fn a_filled_worksheet_is_checked_before_it_is_saved() {
     settle();
     win.invoke_sheet_move_off(0);
     settle();
-    assert_eq!(listed(), ["Question 2: page 1, 'y = 9'"]);
+    assert_eq!(listed(), ["Question 2 [Solve y - 4 = 5.]: page 1, 'y = 9'"]);
     assert_eq!(
         win.get_sheet_review_note().as_str(),
-        "On the answer page: Question 1."
+        "Not on the sheet: Name, Date. Write them yourself.\nOn the answer page: Question 1."
     );
     win.invoke_sheet_move_off(7);
     settle();
