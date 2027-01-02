@@ -28,16 +28,40 @@ System follows live appearance changes reported by the desktop. [Appearance and 
 
 See [docs/screenshots.md](docs/screenshots.md) for the full desktop gallery (Handoff & QA, Profile Studio, Quick Lessons, Local Routes, and native pixel-art Study Buddies).
 
-## A second opinion on the draft
+## What you can do with it
 
-Add `--review` to an agent run, or review any finished draft:
+| You have | You get |
+| --- | --- |
+| An essay, report or problem set | One checked draft at your level, usually in a few minutes on a local model |
+| A long paper, or readings of your own | The full path: sources, outline, sections, checks and polish |
+| Trouble typing, or you would rather talk | Press **Talk**. Speech becomes text on your computer, and you see the words before they are used. [Voice input](docs/voice-input.md) |
+| Math, physics or chemistry | Readable formulas, real Word equations, and calculations worked out again to catch mistakes. [Math](docs/math.md) |
+| A graph, number line, shape or diagram to draw | An exact picture from checked data, in 17 kinds, that also goes into Word. [Figures](docs/figures.md) |
+| A Word or OpenDocument worksheet | A filled copy that keeps its layout, when the draft answers every question |
+| A draft you want changed | Say what to change. Only the named part is replaced, and the note lists any figure that disappeared |
+
+Not there yet: filling in PDF forms, slides, video, and holding a page up to the camera. See the [roadmap](ROADMAP.md).
+
+## Know what to check
+
+Every job comes with `handoff.md`. It opens with a short list, **Check these first**: sources that are not in your materials, numbers that do not match the assignment, sums that do not work out, and gaps left for you to fill in. homeworky does not look sources up, so it says "check that it exists", never that a source is fake. [How it works, and what it misses](docs/trust-check.md).
+
+For a second opinion, add `--review` to a run, or review any finished draft:
 
 ```console
-homeworky run lab-1 --mode agent --model <model> --judge-model <other-model> --review
+homeworky run lab-1 --model <model> --judge-model <other-model> --review
 homeworky review lab-1 --model <other-model>
 ```
 
-The reviewer starts fresh, with only the assignment and the draft. Each finding has to quote the draft, and made-up quotations are thrown out. With `--review`, the writer gets one chance to fix what was found, and the fix is kept only when a second review finds less. In a small local test it caught all five planted errors, but all four of its findings on two real drafts were false alarms, so it stays off unless you ask for it. Read its notes as suggestions. A model from a different family gives a more independent view. [See what we measured](docs/eval/wave112-assignment-text-and-review.md).
+The reviewer starts fresh, with only the assignment and the draft, and every finding has to quote the draft. It misses some mistakes and is sometimes wrong, so it is off by default. A model from a different family gives a more independent view.
+
+## Which mode to use
+
+Leave it on `auto`. It writes ordinary homework as one draft and then checks it, and runs every stage for long work and for work with supplied readings.
+
+We changed this default after measuring it. In a blind reading of 18 drafts of three assignments, one checked draft averaged 7.6 out of 10, one plain call to the same model 7.0, and the old section-by-section default 4.8, at three to four times the time. That is three assignments, one local model and one AI reader, so treat it as a hint. [Full results and limits](docs/eval/wave113-quality-measurement.md).
+
+`--mode agent` lets the model plan, write and revise with tools. `--mode classic` always runs every stage. `homeworky eval --compare one,fast,agent` runs the same comparison with your own model.
 
 ## Checking inventory tables
 
@@ -91,7 +115,7 @@ Full stage contracts, quota planning, adaptive subject checks, and authority bou
 
 ## Highlights
 
-- **Native Pi-style Rust A+ Student agent harness & adaptive fast path**: Choose `--mode auto` (fast 2-3 call path for short or zero-source tasks, full verification for complex work), `--mode agent` (minimalist zero-dependency 6-tool workspace harness with KV-cache-stable static XML prompts, 3-tier disk offloading & rolling observation masking, doom-loop circuit breaker, programmatic tool-arg self-healing, live `0-100` requirement keyword coverage (a steering signal, not a quality score) with `NEXT:` directives, Best-of-Last-K rollback, instant citation / math / SI-unit / code-fence checks, mid-flight `homeworky steer`, and branched `retune --mode agent`), or `--mode classic` across CLI, Desktop GUI, and MCP ([A+ Student Workflow](docs/design/a-plus-student-workflow.md)).
+- **Agent mode when you want it**: `--mode agent` gives the model six tools that only reach the job's own folder. An edit changes only the text it names, you can steer a run while it works (`homeworky steer`), and `retune --mode agent` revises a finished draft. Requests it could not carry out are listed in the handoff ([A+ Student Workflow](docs/design/a-plus-student-workflow.md)).
 - **Local-first and private (`$0` by default)**: Runs 100% offline with Ollama, LM Studio, Apple Silicon MLX (`mlx-lm`), `llama.cpp`, vLLM, or `mistral.rs`, including automatic served context-window probing and `--think off` controls ([docs/local-models.md](docs/local-models.md)). Zero telemetry, zero phone-home, and hosted/metered routes stay off until opted in with strict per-run and per-week USD caps ([docs/security.md](docs/security.md)).
 - **Human profiles, class libraries, & multi-year continuity**: Set a free-text Level (`"Kindergarten"`, `"10th grade honors"`, `"Gymnasium Q2"`, `"PhD"`), plain location (`"Houston, TX, USA"`), and permanent per-class libraries (`<data-dir>/courses/`) for syllabi, readings, and formula sheets ([docs/profiles.md](docs/profiles.md), [docs/output-and-retention.md](docs/output-and-retention.md)).
 - **Worksheets, readings, scans, & long-form papers**: Auto-ingests `--reading` and plain-text `--attach` sources into `[S2..Sn]`, supports Fill-in-place `.docx`/`.odt` worksheets and `.docx` export, strictly local vision transcription for handwritten scans (`--vision-model`), and opt-in local `Docling`/`Marker` PDF layout extraction. Long-form drafts (`> 1,200` words) use exact-ID paragraph edits so papers scale cleanly without truncation.
@@ -107,7 +131,7 @@ homeworky course create chem-201 --title "Chemistry 201" --instructor "Dr. Patel
 homeworky course add-doc chem-201 --file lab-guide.md --role textbook --title "Lab Guide"
 homeworky intake --job lab-1 --profile me --course chem-201 --file examples/05-grade10-density-lab-and-mcq-en.md --reading lab-notes.txt
 homeworky plan --job lab-1 --write
-homeworky run lab-1 --mode agent --model qwen2.5:14b --judge-model ministral-3:8b --local-url http://127.0.0.1:11434
+homeworky run lab-1 --model qwen2.5:14b --judge-model ministral-3:8b --local-url http://127.0.0.1:11434
 homeworky check lab-1
 homeworky course remember chem-201 --job lab-1
 homeworky eval --suite full-30 --list
@@ -126,6 +150,10 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | A+ Student 7-step agentic workflow | [docs/design/a-plus-student-workflow.md](docs/design/a-plus-student-workflow.md) |
 | 30-assignment K-to-PhD multilingual examples & local benchmarks | [examples/README.md](examples/README.md) |
 | Live `$0` CPU-only (0 VRAM) multilingual validation report (`es`/`ja`/`fr`/`en`) | [docs/eval/wave105-multilingual-local-eval.md](docs/eval/wave105-multilingual-local-eval.md) |
+| Voice input, and how to set it up | [docs/voice-input.md](docs/voice-input.md) |
+| Figures, graphs and diagrams | [docs/figures.md](docs/figures.md) |
+| Math, Word equations and the Math check | [docs/math.md](docs/math.md) |
+| What the "Check these first" list finds and misses | [docs/trust-check.md](docs/trust-check.md) |
 | Security, privacy, spend caps, and isolation | [docs/security.md](docs/security.md) |
 | Profiles, free-text levels, and locale rules | [docs/profiles.md](docs/profiles.md) |
 | Output modes, `courses/`, and 180-day `work/` retention | [docs/output-and-retention.md](docs/output-and-retention.md) |
@@ -136,7 +164,7 @@ Full CLI, Desktop GUI, Native TUI, MCP `2026-07-28`, Agent Skill, and Agent Plug
 | Support matrix & cross-surface qualification pilot | [docs/support-matrix.md](docs/support-matrix.md) |
 | What comes next, and what each wave shipped | [ROADMAP.md](ROADMAP.md), [docs/wave-history.md](docs/wave-history.md) |
 | Retrieval, factuality, psychometrics, and tutoring methodology | [docs/research/methodology-and-benchmarks.md](docs/research/methodology-and-benchmarks.md) |
-| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](docs/eval/wave100-nemalo-and-harness2-eval.md), [Wave 112](docs/eval/wave112-assignment-text-and-review.md) |
+| Local `$0` evaluation reports | [Wave 8](docs/eval/wave8-local-eval.md), [Wave 17](docs/eval/wave17-local-eval.md), [Wave 25](docs/eval/wave25-k-to-phd-local-eval.md), [Wave 78](docs/eval/wave78-agent-harness-local-eval.md), [Wave 85](docs/eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](docs/eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](docs/eval/wave100-nemalo-and-harness2-eval.md), [Wave 112](docs/eval/wave112-assignment-text-and-review.md), [Wave 113](docs/eval/wave113-quality-measurement.md) |
 | Open questions & research index | [docs/open-questions.md](docs/open-questions.md), [docs/research/README.md](docs/research/README.md) |
 | Release changelog & contributor rules | [CHANGELOG.md](CHANGELOG.md), [AGENTS.md](AGENTS.md) |
 
