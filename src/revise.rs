@@ -324,6 +324,41 @@ fn repeats(doc: &IndexedDocument, supplied: &Supplied) -> Vec<(String, String, S
     out
 }
 
+/// `draft` without paragraphs that repeat an earlier one of the same section word for word.
+/// `None` when there are none. Nothing is lost by it. A repeat in another section stays, because
+/// nobody can tell which of the two belongs there.
+pub(crate) fn without_repeats(draft: &str, supplied: &Supplied) -> Option<String> {
+    let mut doc = IndexedDocument::parse(draft);
+    let gone: HashSet<String> = repeats(&doc, supplied)
+        .into_iter()
+        .filter(|(later, earlier, section)| {
+            paragraph(&doc, later).is_some_and(|(s, _)| s == section)
+                && paragraph(&doc, earlier).is_some()
+        })
+        .map(|(later, _, _)| later)
+        .collect();
+    if gone.is_empty() {
+        return None;
+    }
+    doc.blocks
+        .retain(|b| !matches!(b, DocBlock::Paragraph { id, .. } if gone.contains(id)));
+    Some(doc.render_markdown())
+}
+
+/// Paragraphs of `from` that `draft` does not have.
+pub(crate) fn missing_paragraphs(from: &str, draft: &str) -> Vec<String> {
+    let doc = IndexedDocument::parse(draft);
+    let kept: HashSet<Vec<String>> = paragraphs(&doc)
+        .into_iter()
+        .map(|(_, _, text)| words_of(text))
+        .collect();
+    paragraphs(&IndexedDocument::parse(from))
+        .into_iter()
+        .filter(|(_, _, text)| !kept.contains(&words_of(text)))
+        .map(|(_, _, text)| text.to_owned())
+        .collect()
+}
+
 /// Wording that the assignment does not have.
 fn own_wording(text: &str, supplied: &Supplied) -> Shingles {
     shingles(text)
@@ -395,10 +430,8 @@ pub(crate) fn alike_in_draft(draft: &str, supplied: &Supplied) -> Vec<String> {
     out
 }
 
-/// Figures that the newest archived draft states and the present draft does not, in words for the
-/// handoff. `None` when the job was never retuned or nothing is gone.
-pub(crate) fn figures_gone(layout: &JobLayout) -> Option<String> {
-    const SHOWN: usize = 12;
+/// The draft that the last retune started from.
+fn archived_draft(layout: &JobLayout) -> Option<String> {
     let newest = fs::read_dir(layout.versions_dir())
         .ok()?
         .flatten()
@@ -413,7 +446,26 @@ pub(crate) fn figures_gone(layout: &JobLayout) -> Option<String> {
         })
         .max_by_key(|(number, _)| *number)?
         .1;
-    let before = fs::read_to_string(newest.join("full-draft.md")).ok()?;
+    fs::read_to_string(newest.join("full-draft.md")).ok()
+}
+
+/// Most bytes of earlier text kept to compare figures with.
+const MAX_EARLIER_BYTES: usize = 256 * 1024;
+
+fn earlier_text_path(layout: &JobLayout) -> std::path::PathBuf {
+    layout.notes_dir().join("earlier-text.md")
+}
+
+/// Figures that an earlier draft states and the present draft does not, in words for the handoff:
+/// the newest archived draft after a retune, and otherwise everything the agent run wrote.
+pub(crate) fn figures_gone(layout: &JobLayout) -> Option<String> {
+    const SHOWN: usize = 12;
+    let (before, name) = archived_draft(layout)
+        .map(|text| (text, "the previous version"))
+        .or_else(|| {
+            let text = fs::read_to_string(earlier_text_path(layout)).ok()?;
+            Some((text, "an earlier draft"))
+        })?;
     let after = fs::read_to_string(layout.draft_dir().join("full-draft.md")).ok()?;
     let gone = dropped_figures(&before, &after);
     if gone.is_empty() {
@@ -421,7 +473,7 @@ pub(crate) fn figures_gone(layout: &JobLayout) -> Option<String> {
     }
     let more = gone.len().saturating_sub(SHOWN);
     let mut line = format!(
-        "These figures were in the previous version and are not in this one: {}",
+        "These figures were in {name} and are not in this one: {}",
         gone[..gone.len() - more].join("; ")
     );
     if more > 0 {
@@ -762,8 +814,21 @@ pub(crate) enum LedBy {
 pub(crate) enum Target<'a> {
     /// The section with this title.
     Section(&'a str),
+    /// The section with the first title, which gets the second one.
+    Rename(&'a str, &'a str),
     /// The paragraph with this text.
     Paragraph(EditOp, &'a str),
+}
+
+impl<'a> Target<'a> {
+    /// The section `old`, which has the title `new` afterwards.
+    pub(crate) fn section(old: &'a str, new: &'a str) -> Self {
+        if old.eq_ignore_ascii_case(new) {
+            Self::Section(old)
+        } else {
+            Self::Rename(old, new)
+        }
+    }
 }
 
 /// A call that was refused and not made in another way since.
@@ -781,12 +846,16 @@ enum Wanted {
     Paragraph(EditOp, String),
     /// The call named a paragraph that does not exist.
     Unknown(EditOp),
+    /// The present and the new name of a section, which could not be renamed.
+    Rename(String, String),
 }
 
 impl Wanted {
     fn of(target: Target<'_>) -> Self {
         match target {
-            Target::Section(title) => Self::Section(title.to_lowercase()),
+            Target::Section(title) | Target::Rename(title, _) => {
+                Self::Section(title.to_lowercase())
+            }
             Target::Paragraph(op, text) => Self::Paragraph(op, text.to_owned()),
         }
     }
@@ -828,6 +897,8 @@ pub(crate) struct Guard {
     confirmed: bool,
     /// Checks that the current draft fails.
     open_failures: String,
+    /// Every paragraph that an accepted draft had.
+    earlier: String,
 }
 
 impl Guard {
@@ -877,6 +948,7 @@ impl Guard {
             pending: Vec::new(),
             confirmed: false,
             open_failures: String::new(),
+            earlier: String::new(),
         }
     }
 
@@ -921,6 +993,34 @@ impl Guard {
         }
     }
 
+    /// Keeps the text of this run for [`figures_gone`].
+    pub(crate) fn save_earlier_text(&self, layout: &JobLayout) {
+        let _ = crate::paths::write_atomic(&earlier_text_path(layout), self.earlier.as_bytes());
+    }
+
+    /// Remembers that the student's wish to rename a section was refused.
+    pub(crate) fn refused_rename(
+        &mut self,
+        signature: &str,
+        args: &crate::json::JsonValue,
+        reason: &str,
+    ) {
+        let name = |key| args.get_str(key).unwrap_or_default().trim();
+        let (old, new) = (name("rename_from"), name("heading"));
+        if self.is_student_led() && !self.is_confirmation(signature) {
+            let short = |name| crate::passages::bounded_unicode_excerpt(name, 80);
+            self.pending.push(Pending {
+                signature: signature.to_owned(),
+                wanted: Wanted::Rename(old.to_lowercase(), new.to_lowercase()),
+                report: format!(
+                    "renaming '{}' to '{}' was tried but not made, because {reason}",
+                    short(old),
+                    short(new)
+                ),
+            });
+        }
+    }
+
     /// Settles refused calls that the accepted `change` makes in another way.
     fn settle(&mut self, change: &Revision<'_>) {
         let after = IndexedDocument::parse(change.after);
@@ -931,7 +1031,13 @@ impl Guard {
             let pending = &mut self.pending[at];
             let done = match (&mut pending.wanted, change.target) {
                 _ if pending.signature == change.signature => true,
-                (Wanted::Section(old), Target::Section(new)) => *old == new.to_lowercase(),
+                (Wanted::Section(old), Target::Section(now) | Target::Rename(now, _)) => {
+                    *old == now.to_lowercase()
+                }
+                // A second try corrects one of the two names.
+                (Wanted::Rename(old, new), Target::Rename(from, to)) => {
+                    *old == from.to_lowercase() || *new == to.to_lowercase()
+                }
                 (Wanted::Unknown(op), Target::Paragraph(now, _)) if *op == now => {
                     !std::mem::replace(&mut unknown_settled, true)
                 }
@@ -946,7 +1052,9 @@ impl Guard {
                         false
                     }
                 }
-                (Wanted::Paragraph(_, text), Target::Section(_)) => !still_there(text),
+                (Wanted::Paragraph(_, text), Target::Section(_) | Target::Rename(..)) => {
+                    !still_there(text)
+                }
                 _ => false,
             };
             if done {
@@ -1024,6 +1132,12 @@ impl Guard {
     /// Records an accepted draft. What it covers must stay covered from now on.
     pub(crate) fn accept(&mut self, draft: &str, open_failures: &str) {
         open_failures.clone_into(&mut self.open_failures);
+        for (_, _, text) in paragraphs(&IndexedDocument::parse(draft)) {
+            if self.earlier.len() + text.len() < MAX_EARLIER_BYTES && !self.earlier.contains(text) {
+                self.earlier.push_str(text);
+                self.earlier.push_str("\n\n");
+            }
+        }
         let now = self.covered(draft);
         self.high.figures.extend(now.figures);
         self.high.labels.extend(now.labels);

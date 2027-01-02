@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::adaptive::{
     AdaptiveAction, AdaptiveDecision, DraftSection, StopStatus, append_adaptive_decision,
@@ -1135,22 +1135,34 @@ pub(crate) fn notes_for_handoff(layout: &JobLayout, sources: &[SourceRecord]) ->
         return Vec::new();
     }
     let draft = fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
-    revise::alike_in_draft(&draft, &Supplied::load(layout, sources))
+    let undone = fs::read_to_string(undone_path(layout)).unwrap_or_default();
+    undone
+        .lines()
+        .take(1)
+        .map(|line| bounded_unicode_excerpt(line, 600))
+        .chain(revise::alike_in_draft(
+            &draft,
+            &Supplied::load(layout, sources),
+        ))
+        .collect()
 }
 
 fn not_applied_path(layout: &JobLayout) -> PathBuf {
     layout.notes_dir().join("not-applied.txt")
 }
 
-/// Keeps what the last run could not do for the student, one line each, for the handoff.
-fn save_not_applied(layout: &JobLayout, reasons: &[String]) {
-    let path = not_applied_path(layout);
-    if (reasons.is_empty() && !path.exists()) || reject_if_symlink(&path).is_err() {
+fn undone_path(layout: &JobLayout) -> PathBuf {
+    layout.notes_dir().join("undone.txt")
+}
+
+/// Keeps what the last run could not do or took back, one line each, for the handoff.
+fn save_lines(layout: &JobLayout, path: &Path, reasons: &[String]) {
+    if (reasons.is_empty() && !path.exists()) || reject_if_symlink(path).is_err() {
         return;
     }
     let lines: Vec<String> = reasons.iter().map(|r| r.replace('\n', " ")).collect();
     let _ = fs::create_dir_all(layout.notes_dir());
-    let _ = write_atomic(&path, lines.join("\n").as_bytes());
+    let _ = write_atomic(path, lines.join("\n").as_bytes());
 }
 
 /// Former name of [`evaluate_requirement_coverage`], kept so existing callers still compile.
@@ -2537,7 +2549,8 @@ impl DraftTools<'_> {
         else {
             return ToolOutcome::unchanged("error: write_section requires non-empty 'heading'");
         };
-        let renames = match self.renamed(workspace, guard, heading, args) {
+        let renames = self.renamed(workspace, guard, heading, args);
+        let renames = match renames.inspect_err(|e| guard.refused_rename(signature, args, e)) {
             Ok(renames) => renames,
             Err(reason) => return ToolOutcome::refused(&reason, &workspace.assemble()),
         };
@@ -2577,7 +2590,10 @@ impl DraftTools<'_> {
                     after: &candidate.assemble(),
                     signature,
                     section: &workspace.sections[sec_num - 1].title,
-                    target: Target::Section(&workspace.sections[sec_num - 1].title),
+                    target: Target::section(
+                        &workspace.sections[sec_num - 1].title,
+                        &candidate.sections[sec_num - 1].title,
+                    ),
                     text: &cleaned,
                     completes: open.names(&workspace.sections[sec_num - 1].title),
                     objection: None,
@@ -2722,6 +2738,16 @@ struct BestDraftSnapshot {
     rank: DraftRank,
     open: OpenParts,
     score_pct: u8,
+}
+
+impl BestDraftSnapshot {
+    fn assemble(&self, title: &str) -> String {
+        DraftWorkspace {
+            title: title.to_owned(),
+            sections: self.sections.clone(),
+        }
+        .assemble()
+    }
 }
 
 /// Runs the native Rust Pi-style A+ Student agent harness loop with a composable [`HarnessHook`],
@@ -3455,30 +3481,63 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
     // failures or dropped the SRaR rubric score noticeably below an earlier verified snapshot,
     // automatically restore the highest-scoring verified draft. Never trade a finished draft for a
     // snapshot with fewer sections: the missing part may be a whole required task.
+    //
+    // A word for word repeat is no reason to go back. It is taken out, unless the student may have
+    // asked for it.
+    if !guard.is_student_led()
+        && let Some(once) = revise::without_repeats(&workspace.assemble(), guard.supplied())
+    {
+        workspace.sync_from_markdown(&once);
+        let _ = workspace.write_to_disk(layout);
+    }
     let mut final_check =
         evaluate_draft_checks(layout, reqs, &sources, &JsonValue::Object(Vec::new()));
     let mut rolled_back_to_best = false;
     let mut not_applied: Vec<String> = guard.not_applied();
+    let mut undone_note: Vec<String> = Vec::new();
     if let Some(best) = best_snapshot
         && !best.sections.is_empty()
-        && {
-            let rank = final_check.rank_for(&guard, workspace.sections.len(), open.cut_short());
-            // Keywords never decide against a change that the student asked for.
-            best.rank < rank
-                || (best.rank == rank
-                    && !guard.is_student_led()
-                    && final_check.scoreboard.score_pct.saturating_add(5) < best.score_pct)
-        }
+        && let rank = final_check.rank_for(&guard, workspace.sections.len(), open.cut_short())
+        && let latest = workspace.assemble()
+        && let undone = revise::missing_paragraphs(&latest, &best.assemble(&workspace.title))
+        // Keywords never decide against a change that the student asked for, or against new text.
+        && (best.rank < rank
+            || (best.rank == rank
+                && !guard.is_student_led()
+                && undone.is_empty()
+                && final_check.scoreboard.score_pct.saturating_add(5) < best.score_pct))
     {
-        if guard.is_student_led() {
-            not_applied.push(format!(
-                "the last change was undone, because the draft then had a problem: {}",
-                if final_check.failure_summary.is_empty() {
-                    "a section was cut short"
-                } else {
-                    &final_check.failure_summary
+        if guard.is_student_led() || !undone.is_empty() {
+            let problem = if !final_check.failure_summary.is_empty() {
+                final_check.failure_summary.clone()
+            } else if open.any() {
+                "a section was cut short".into()
+            } else {
+                final_check.open_problems().join("; ")
+            };
+            let mut line = format!(
+                "the last change was undone, because the draft then had a problem: {problem}"
+            );
+            if let Some(first) = undone.first() {
+                let _ = write!(
+                    line,
+                    ". {} paragraph(s) of it are not in this draft, starting with \"{}\". The undone draft is in notes/undone-draft.md",
+                    undone.len(),
+                    bounded_unicode_excerpt(first, 80)
+                );
+                let path = layout.notes_dir().join("undone-draft.md");
+                if reject_if_symlink(&path).is_ok() {
+                    let _ = write_atomic(&path, latest.as_bytes());
                 }
-            ));
+            }
+            if guard.is_student_led() {
+                not_applied.push(line);
+            } else {
+                // The draft that is delivered has no problem, so the checks can still pass.
+                line.replace_range(..1, "T");
+                line.push('.');
+                undone_note.push(line);
+            }
         }
         let from_score = final_check.scoreboard.score_pct;
         let to_score = best.score_pct;
@@ -3527,7 +3586,9 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         );
     }
 
-    save_not_applied(layout, &not_applied);
+    save_lines(layout, &not_applied_path(layout), &not_applied);
+    save_lines(layout, &undone_path(layout), &undone_note);
+    guard.save_earlier_text(layout);
     let checks_passed = final_check.is_clean() && complete && not_applied.is_empty();
     let mut open_problems = final_check.open_problems();
     if !complete {

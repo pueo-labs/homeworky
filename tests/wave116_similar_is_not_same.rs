@@ -335,6 +335,59 @@ fn a_paragraph_that_looks_alike_is_never_rolled_back() {
 }
 
 #[test]
+fn a_repeat_is_taken_out_without_losing_what_came_after_it() {
+    let brief = "Write a report about seedlings.\n\n1. Describe how the seedlings were watered and measured.\n2. Explain what the heights in the table show about light.";
+    let good = "Light explains the heights in the table, because the pots nearest to the glass grew twice as fast as the others.";
+    let j = job("exact-repeat", brief);
+    let route = Scripted::new(vec![
+        write("Seedlings", SEEDLINGS),
+        edit("P1", "insert_after", SEEDLINGS),
+        edit("P2", "insert_after", good),
+    ]);
+    let res = run(&j, &route, None);
+    let text = draft(&res);
+    assert!(text.contains(good), "{text}");
+    assert_eq!(text.matches("window shelf").count(), 1, "{text}");
+    assert!(!res.rolled_back_to_best);
+    assert!(res.checks_passed, "{:?}", res.open_problems);
+
+    // Nobody can tell which copy in two sections is the right one.
+    let j = job("repeat-elsewhere", brief);
+    let route = Scripted::new(vec![
+        write("Seedlings", SEEDLINGS),
+        write("Results", &format!("{SEEDLINGS}\n\n{good}")),
+    ]);
+    let res = run(&j, &route, None);
+    let text = draft(&res);
+    assert!(text.contains(good) && !res.rolled_back_to_best, "{text}");
+    assert!(
+        res.open_problems
+            .iter()
+            .any(|p| p.contains("duplicate text")),
+        "{:?}",
+        res.open_problems
+    );
+}
+
+#[test]
+fn text_that_a_rollback_discards_is_named() {
+    let j = job("undone", "Write a report about our observations.");
+    let bad = "The two flasks held 12 + 30 = 45 drops, which surprised all of us that afternoon.";
+    let route = Scripted::new(vec![
+        write("Seedlings", SEEDLINGS),
+        edit("P1", "insert_after", bad),
+    ]);
+    let (text, handoff) = deliver(&j, &route);
+    assert!(!text.contains("two flasks"), "{text}");
+    assert!(
+        handoff.contains("starting with \"The two flasks held"),
+        "{handoff}"
+    );
+    let undone = fs::read_to_string(j.intake.layout.notes_dir().join("undone-draft.md")).unwrap();
+    assert!(undone.contains(bad));
+}
+
+#[test]
 fn one_of_two_sections_that_look_alike_can_be_deleted_by_name() {
     let j = job("delete-twin", "Write a report about our observations.");
     let route = Scripted::new(vec![
@@ -751,6 +804,61 @@ fn a_section_can_be_renamed_by_its_present_name() {
     calls.push(rename());
     let res = run(&j, &Scripted::new(calls), None);
     assert!(draft(&res).contains("## Background"), "{}", draft(&res));
+}
+
+fn rename(old: &str, new: &str) -> Call {
+    (
+        "write_section",
+        vec![("heading", new.into()), ("rename_from", old.into())],
+    )
+}
+
+#[test]
+fn a_rename_that_was_refused_is_reported() {
+    let brief = "Write about places that change in winter.";
+    for (tag, old, new) in [
+        ("rename-wrong", "Backgrounds", "Early Days"),
+        ("rename-taken", "Background", "Opening"),
+    ] {
+        let j = job(tag, brief);
+        run(&j, &Scripted::new(two_sections()), None);
+        let res = run(
+            &j,
+            &Scripted::new(vec![rename(old, new)]),
+            Some("Give the second section a better title."),
+        );
+        assert!(!res.checks_passed);
+        assert_eq!(not_made(&res), 1, "{:?}", res.open_problems);
+
+        let res = run(
+            &j,
+            &Scripted::new(vec![rename(old, new), rename("Background", "Early Days")]),
+            Some("Give the second section a better title."),
+        );
+        assert!(draft(&res).contains("## Early Days"), "{}", draft(&res));
+        assert!(res.checks_passed, "{:?}", res.open_problems);
+    }
+}
+
+#[test]
+fn the_handoff_names_figures_that_a_first_run_dropped() {
+    let j = job("figures-run", "Write about the bus fares of the city.");
+    let route = Scripted::new(vec![
+        write(
+            "Plan",
+            "The plan cuts the fare by 60% for two years and costs $3.5 million a year to run.",
+        ),
+        write(
+            "Plan",
+            "The plan cuts the fare for two years and costs $3,500,000 a year to run.",
+        ),
+    ]);
+    let (_, handoff) = deliver(&j, &route);
+    assert!(
+        handoff
+            .contains("- These figures were in an earlier draft and are not in this one: 60%.\n"),
+        "{handoff}"
+    );
 }
 
 #[test]
