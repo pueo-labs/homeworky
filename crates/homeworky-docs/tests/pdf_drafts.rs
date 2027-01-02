@@ -653,3 +653,33 @@ fn a_number_with_its_letter_is_not_written_into_the_blank() {
         ["Mars", "Titan", "Vega"]
     );
 }
+
+#[test]
+fn a_number_that_comes_back_in_another_part_is_not_guessed() {
+    let sheet = || {
+        lines(&[
+            (740, "Part A. Write the past tense."),
+            (700, "1. run ____"),
+            (676, "2. go ____"),
+            (600, "Part B. Write the future tense."),
+            (560, "1. run ____"),
+            (536, "2. go ____"),
+        ])
+    };
+    let past = [
+        ("1", "", "run ____", "1. ran"),
+        ("2", "", "go ____", "2. went"),
+    ];
+    // The list has only one of the parts, and nothing says which one.
+    assert_eq!(fill_labeled(sheet(), &past).answers(), [""; 0]);
+    let all = [
+        past[0],
+        past[1],
+        ("1", "", "run ____", "1. will run"),
+        ("2", "", "go ____", "2. will go"),
+    ];
+    let filled = fill_labeled(sheet(), &all);
+    assert_eq!(filled.answers(), ["ran", "went", "will run", "will go"]);
+    // One of the four is missing from the list.
+    assert_eq!(fill_labeled(sheet(), &all[1..]).at("Question 1"), None);
+}
