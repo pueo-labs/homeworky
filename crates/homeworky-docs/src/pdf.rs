@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use lopdf::{Document, LoadOptions, Object, ObjectId};
 
+use crate::pdf_form::list_fields;
 use crate::security::{MAX_ARCHIVE_BYTES, read_bounded_bytes};
 use crate::{DocError, FormField};
 
@@ -28,7 +29,7 @@ pub struct PdfExtract {
     pub unreadable_pages: Vec<u32>,
     /// Extracted UTF-8 text (empty when [`PdfExtractKind::ScannedOrImageOnly`]).
     pub text: String,
-    /// Interactive `AcroForm` field names discovered in `/AcroForm/Fields`, if any.
+    /// Interactive `AcroForm` fields, with full names for nested ones, if any.
     pub form_fields: Vec<FormField>,
 }
 
@@ -125,7 +126,7 @@ fn extract_within(path: &Path, limits: ReadLimits) -> Result<PdfExtract, DocErro
     if skipped && non_ws_chars < MIN_READABLE_CHARS {
         return Err(too_big());
     }
-    let form_fields = discover_acroform_fields(&doc);
+    let form_fields = list_fields(&doc);
 
     let (kind, text) = if non_ws_chars >= MIN_READABLE_CHARS {
         (PdfExtractKind::ReadableText, combined)
@@ -179,74 +180,6 @@ fn normalize_pdf_text(raw: &str) -> String {
         }
     }
     lines.join("\n")
-}
-
-fn discover_acroform_fields(doc: &Document) -> Vec<FormField> {
-    let mut fields = Vec::new();
-    let Ok(catalog) = doc.catalog() else {
-        return fields;
-    };
-    let Ok(acro_obj) = catalog.get(b"AcroForm") else {
-        return fields;
-    };
-    let Some(acro_dict) = resolve_dict(doc, acro_obj) else {
-        return fields;
-    };
-    let Ok(fields_obj) = acro_dict.get(b"Fields") else {
-        return fields;
-    };
-    let Some(field_refs) = resolve_array(doc, fields_obj) else {
-        return fields;
-    };
-    for (idx, item) in field_refs.iter().enumerate() {
-        if let Some(dict) = resolve_dict(doc, item) {
-            let name = dict
-                .get(b"T")
-                .ok()
-                .and_then(|o| pdf_string_to_rust(doc, o))
-                .unwrap_or_else(|| format!("field_{}", idx + 1));
-            let current = dict
-                .get(b"V")
-                .ok()
-                .and_then(|o| pdf_string_to_rust(doc, o))
-                .unwrap_or_default();
-            fields.push(FormField {
-                name,
-                label: None,
-                current_value: current,
-            });
-        }
-    }
-    fields
-}
-
-fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
-    match obj {
-        Object::Reference(id) => doc.get_dictionary(*id).ok(),
-        Object::Dictionary(d) => Some(d),
-        _ => None,
-    }
-}
-
-fn resolve_array<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a [Object]> {
-    match obj {
-        Object::Reference(id) => doc.get_object(*id).ok()?.as_array().ok().map(Vec::as_slice),
-        Object::Array(a) => Some(a.as_slice()),
-        _ => None,
-    }
-}
-
-fn pdf_string_to_rust(doc: &Document, obj: &Object) -> Option<String> {
-    let resolved = match obj {
-        Object::Reference(id) => doc.get_object(*id).ok()?,
-        other => other,
-    };
-    match resolved {
-        Object::String(bytes, _) | Object::Name(bytes) => {
-            Some(String::from_utf8_lossy(bytes).trim().to_owned())
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

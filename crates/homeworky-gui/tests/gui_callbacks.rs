@@ -32,8 +32,28 @@ thread_local! {
     static PLATFORM_INIT: Cell<bool> = const { Cell::new(false) };
 }
 
+type Event = Box<dyn FnOnce() + Send>;
+
+/// What worker threads want done on the window's thread.
+static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+struct Events;
+
+impl slint::platform::EventLoopProxy for Events {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+        EVENTS.lock().expect("events").push(event);
+        Ok(())
+    }
+}
+
 struct HeadlessPlatform {
     window: Rc<MinimalSoftwareWindow>,
+    /// Only one thread of a process can have an event loop.
+    has_events: bool,
 }
 
 impl slint::platform::Platform for HeadlessPlatform {
@@ -42,16 +62,42 @@ impl slint::platform::Platform for HeadlessPlatform {
     ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
         Ok(self.window.clone())
     }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        self.has_events
+            .then(|| Box::new(Events) as Box<dyn slint::platform::EventLoopProxy>)
+    }
+}
+
+/// Starts an export and returns what the window says once it is done.
+fn export_and_wait(win: &MainWindow) -> SharedString {
+    win.invoke_export_deliverable_docx();
+    assert_eq!(win.get_status_message().as_str(), "Exporting...");
+    for _ in 0..600 {
+        let events = std::mem::take(&mut *EVENTS.lock().expect("events"));
+        if !events.is_empty() {
+            for event in events {
+                event();
+            }
+            return win.get_status_message();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the export never finished");
 }
 
 fn init_headless_platform() {
+    init_platform(false);
+}
+
+fn init_platform(has_events: bool) {
     PLATFORM_INIT.with(|ready| {
         if ready.get() {
             return;
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         window.set_size(PhysicalSize::new(1280, 800));
-        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform { window }));
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform { window, has_events }));
         ready.set(true);
     });
 }
@@ -127,7 +173,7 @@ fn seed_profile_and_delivered_job(data: &DataDir, job_id: &str, title: &str) {
 
 #[test]
 fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
-    init_headless_platform();
+    init_platform(true);
     let root = temp_root("nav");
     let data = DataDir::new(&root);
     seed_profile_and_delivered_job(&data, "alpha-roofs", "Urban Green Roofs");
@@ -170,8 +216,8 @@ fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
     assert_eq!(cfg_sys.ui_theme.as_deref(), Some("system"));
 
     // Export deliverable .docx + Guide slice + Disclosure toggle.
-    win.invoke_export_deliverable_docx();
-    assert!(win.get_status_message().contains("Exported"));
+    let exported = export_and_wait(&win);
+    assert!(exported.contains("Exported"), "{exported}");
     // A failed export names no file type, because the button covers several.
     let output = {
         let guard = state.lock().expect("lock");
@@ -180,8 +226,7 @@ fn callbacks_drive_navigation_pin_filter_theme_guide_and_quiz() {
     let aside = root.join("output-aside");
     fs::rename(&output, &aside).expect("move output away");
     fs::write(&output, "not a folder").expect("block output");
-    win.invoke_export_deliverable_docx();
-    let failed = win.get_status_message();
+    let failed = export_and_wait(&win);
     assert!(failed.starts_with("Export failed: "), "{failed}");
     fs::remove_file(&output).expect("unblock output");
     fs::rename(&aside, &output).expect("put output back");

@@ -54,6 +54,14 @@ export struct OpenQuestionRow {
     answer: string,
 }
 
+// One name, date or answer on a filled worksheet.
+export struct SheetPlacementRow {
+    label: string,
+    // Empty for the name and the date.
+    question: string,
+    detail: string,
+}
+
 // Drawn just outside a control that has the keyboard, so it shows on any fill.
 component FocusRing inherits Rectangle {
     width: 100%;
@@ -115,6 +123,125 @@ component StudioButton inherits Rectangle {
             font-size: 12.5px;
             font-weight: root.primary ? 700 : 600;
             vertical-alignment: center;
+        }
+    }
+}
+
+// A filled worksheet before it is saved: what is written where, and one click to take it off.
+component SheetReviewModal inherits Rectangle {
+    in property <[SheetPlacementRow]> placements;
+    in property <string> note;
+    in property <bool> busy;
+    callback move-off(int);
+    callback open-pages();
+    callback save();
+    callback cancel();
+
+    width: 100%;
+    height: 100%;
+    background: StudioTheme.scrim;
+
+    TouchArea {} // keeps clicks away from the window behind
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(560px, root.width - 24px);
+                border-radius: 12px;
+                background: StudioTheme.bg-surface;
+                border-width: 1px;
+                border-color: StudioTheme.border-strong;
+
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+                    Text {
+                        text: "Check your worksheet";
+                        color: StudioTheme.fg-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "These are written on the sheet. Open the pages to see each one in an orange frame. If one is in the wrong place, take it off. Answers then go on an answer page at the end.";
+                        color: StudioTheme.fg-secondary;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        height: min(max(1, placements.length) * 48px, max(96px, root.height - 300px));
+                        content-width: self.visible-width;
+                        content-height: max(1, placements.length) * 48px;
+                        VerticalLayout {
+                            alignment: start;
+                            for row[index] in placements : HorizontalLayout {
+                                height: 48px;
+                                padding-right: 14px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    if row.question != "" : Text {
+                                        text: row.question;
+                                        color: StudioTheme.fg-secondary;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: row.label + ": " + row.detail;
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 12.5px;
+                                        overflow: elide;
+                                    }
+                                }
+                                StudioButton {
+                                    label: row.label == "Name" || row.label == "Date" ? "Take Off" : "Move to Answer Page";
+                                    btn-height: 28px;
+                                    disabled: busy;
+                                    clicked => { root.move-off(index); }
+                                }
+                            }
+                            if placements.length == 0 : Text {
+                                height: 38px;
+                                text: "Nothing is written on the sheet itself.";
+                                color: StudioTheme.fg-muted;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if note != "" : Text {
+                        text: note;
+                        color: StudioTheme.fg-secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    FlexboxLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        StudioButton {
+                            label: "Cancel";
+                            disabled: busy;
+                            clicked => { root.cancel(); }
+                        }
+                        StudioButton {
+                            label: "Open the Pages";
+                            disabled: busy;
+                            clicked => { root.open-pages(); }
+                        }
+                        StudioButton {
+                            label: "Save Worksheet";
+                            primary: true;
+                            disabled: busy;
+                            clicked => { root.save(); }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -329,6 +456,10 @@ export component MainWindow inherits Window {
     // Window-wide overlays
     in-out property <bool> drag-active: false;
     in-out property <bool> show-about-modal: false;
+    in-out property <bool> show-sheet-review: false;
+    in property <[SheetPlacementRow]> sheet-placements;
+    in property <string> sheet-review-note;
+    in property <bool> sheet-review-busy: false;
     in-out property <bool> show-buddy-picker-modal: false;
     in-out property <string> app-version: "0.21.0";
 
@@ -517,6 +648,10 @@ export component MainWindow inherits Window {
     callback set-job-tab(int);
     callback copy-deliverable();
     callback export-deliverable-docx();
+    callback sheet-move-off(int);
+    callback sheet-open-pages();
+    callback sheet-save();
+    callback sheet-cancel();
     callback open-output-folder();
     callback resume-selected-job();
     callback set-guide-slice(int);
@@ -610,6 +745,10 @@ export component MainWindow inherits Window {
                 }
                 if show-buddy-picker-modal {
                     show-buddy-picker-modal = false;
+                    return accept;
+                }
+                if show-sheet-review {
+                    root.sheet-cancel();
                     return accept;
                 }
                 if show-about-modal {
@@ -3870,6 +4009,16 @@ export component MainWindow inherits Window {
             root.set-buddy-reduced-motion(study-buddy-reduced-motion);
         }
         closed => { show-buddy-picker-modal = false; }
+    }
+
+    if show-sheet-review : SheetReviewModal {
+        placements: sheet-placements;
+        note: sheet-review-note;
+        busy: sheet-review-busy;
+        move-off(index) => { root.sheet-move-off(index); }
+        open-pages => { root.sheet-open-pages(); }
+        save => { root.sheet-save(); }
+        cancel => { root.sheet-cancel(); }
     }
 
     // On-Demand About Modal (includes AboutSlint for Royalty-Free 2.0)

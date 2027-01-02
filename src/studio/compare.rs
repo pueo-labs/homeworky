@@ -443,6 +443,7 @@ fn evaluate_quick_lessons_baseline(plan: &StudioPlan) -> PathComparisonMetrics {
         tasks: vec![RequirementTask {
             id: "T1".into(),
             number: 1,
+            label: None,
             description: format!("Explain key tradeoffs in {}", plan.focus_label),
             required: true,
             status: SlotStatus::Quoted,

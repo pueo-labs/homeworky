@@ -19,7 +19,7 @@ use crate::json::JsonValue;
 use crate::paths::{DataDir, JobLayout, PathError, write_atomic};
 
 /// Maximum single intake file size accepted into `brief/` (16 MiB).
-const MAX_INTAKE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_INTAKE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 use crate::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileError};
 use crate::retention::{JobMeta, RetentionError, now_epoch_secs};
 use crate::schema::{
@@ -120,6 +120,9 @@ pub enum IntakeSource {
         /// Classification of the unread attachment.
         kind: UnreadSourceKind,
     },
+    /// The original file of an assignment whose text is supplied by another source. It is kept
+    /// unchanged in `brief/` so a worksheet or form can be filled in later. It is not a gap.
+    OriginalDocument(PathBuf),
     /// A URL recorded as a source reference without fetching in Wave 1.
     UnfetchedLink(String),
 }
@@ -608,6 +611,9 @@ fn preflight_sources(sources: &[IntakeSource]) -> Result<(), IntakeError> {
                     reason: concise_io_reason(&err),
                 })?;
             }
+            IntakeSource::OriginalDocument(path) => {
+                verify_regular_bounded_file(path, "--file")?;
+            }
             IntakeSource::PastedText { .. }
             | IntakeSource::PriorExampleText { .. }
             | IntakeSource::UnfetchedLink(_) => {}
@@ -767,6 +773,25 @@ impl IngestAccumulator<'_> {
                     ("original".into(), JsonValue::string(orig_display)),
                     ("stored_as".into(), JsonValue::string(safe_name)),
                     ("readable".into(), JsonValue::Bool(false)),
+                ]));
+                Ok(())
+            }
+            IntakeSource::OriginalDocument(path) => {
+                verify_regular_bounded_file(path, "--file")?;
+                let orig_name = file_label(path, "assignment");
+                let safe_name = sanitize_attachment_name(idx + 1, &orig_name);
+                fs::copy(path, self.layout.brief_dir().join(&safe_name)).map_err(|err| {
+                    IntakeError::SourceFile {
+                        flag: "--file",
+                        path: path.clone(),
+                        reason: concise_io_reason(&err),
+                    }
+                })?;
+                self.manifest_items.push(JsonValue::Object(vec![
+                    ("kind".into(), JsonValue::string("original_document")),
+                    ("original".into(), JsonValue::string(orig_name)),
+                    ("stored_as".into(), JsonValue::string(safe_name)),
+                    ("readable".into(), JsonValue::Bool(true)),
                 ]));
                 Ok(())
             }
@@ -1814,7 +1839,13 @@ fn extract_explicit_ask(text: &str, tasks: &[RequirementTask]) -> Option<String>
         let list = tasks
             .iter()
             .take(3)
-            .map(|t| format!("{}. {}", t.number, t.description))
+            .map(|t| {
+                let label = t
+                    .label
+                    .as_ref()
+                    .map_or_else(|| t.number.to_string(), ToString::to_string);
+                format!("{label}. {}", t.description)
+            })
             .collect::<Vec<_>>()
             .join(" ");
         return Some(list);

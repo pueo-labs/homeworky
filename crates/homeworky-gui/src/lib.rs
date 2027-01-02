@@ -6,6 +6,7 @@
 pub mod appearance;
 pub mod buddies;
 pub mod markdown;
+mod sheet_review;
 pub mod voice;
 pub mod workspace;
 
@@ -41,14 +42,13 @@ use crate::buddies::{BuddyController, BuddyPose, BuddySpriteCache};
 use crate::markdown::parse_markdown_blocks;
 use crate::workspace::{
     GuiJob, RouteSnapshot, StagedFile, add_document_to_course, build_intake_sources_with_vision,
-    classify_dropped_path, copy_text_to_clipboard, export_job_docx, format_cents_usd,
-    ingest_staged_readings, load_buddy_reduced_motion_from_config, load_courses, load_jobs,
-    load_profiles, load_study_buddy_from_config, load_ui_palette_from_config,
-    load_ui_prefs_from_config, open_folder_in_os, pick_homework_files_native,
-    probe_routes_snapshot, route_policy_notice, save_buddy_reduced_motion_to_config,
-    save_question_answer, save_route_settings_to_config, save_study_buddy_to_config,
-    save_ui_palette_to_config, save_ui_prefs_to_config, set_route_opt_in, slice_study_guide,
-    suggest_job_id, toggle_job_pin,
+    classify_dropped_path, copy_text_to_clipboard, format_cents_usd, ingest_staged_readings,
+    load_buddy_reduced_motion_from_config, load_courses, load_jobs, load_profiles,
+    load_study_buddy_from_config, load_ui_palette_from_config, load_ui_prefs_from_config,
+    open_folder_in_os, pick_homework_files_native, probe_routes_snapshot, route_policy_notice,
+    save_buddy_reduced_motion_to_config, save_question_answer, save_route_settings_to_config,
+    save_study_buddy_to_config, save_ui_palette_to_config, save_ui_prefs_to_config,
+    set_route_opt_in, slice_study_guide, suggest_job_id, toggle_job_pin,
 };
 
 thread_local! {
@@ -1232,30 +1232,7 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
         });
     }
 
-    {
-        let st = Arc::clone(state);
-        let weak = win.as_weak();
-        win.on_export_deliverable_docx(move || {
-            let guard = lock_state(&st);
-            let msg = if let Some(job) = guard.jobs.get(guard.selected_job) {
-                match export_job_docx(job) {
-                    Ok(dst) => format!(
-                        "Exported output/{}/{}.",
-                        job.job_id,
-                        dst.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("deliverable.docx")
-                    ),
-                    Err(err) => format!("Export failed: {err}"),
-                }
-            } else {
-                "No assignment selected to export.".into()
-            };
-            if let Some(w) = weak.upgrade() {
-                w.set_status_message(SharedString::from(msg));
-            }
-        });
-    }
+    sheet_review::wire_export_callbacks(win, state);
 
     {
         let st = Arc::clone(state);

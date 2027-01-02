@@ -1,7 +1,7 @@
 //! Local workspace data loading, drag-and-drop file staging, clipboard/folder actions,
 //! and profile/question updates for `homeworky-gui`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +34,8 @@ use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
 use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
 use homeworky_docs::odt::fill_odt_form;
-use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
+use homeworky_docs::pdf_form::{PdfAnswers, WorksheetDraft};
+use homeworky_docs::{DocError, ExtractOptions, extract_document, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
 #[derive(Clone, Debug)]
@@ -1065,45 +1066,120 @@ pub fn toggle_job_pin(data_dir: &DataDir, job_id: &str, pinned: bool) -> Result<
 /// Exports the selected job to a native Office document inside `output/<job-id>/` in pure Rust:
 /// - For Fill-mode jobs with an original `.docx` or `.odt` form template in `brief/` and matching
 ///   `answers.json` entries, produces a filled copy preserving the original template layout.
+/// - For Fill-mode jobs with an original `.pdf`, produces a filled copy of that PDF and a notes
+///   file that lists anything not written at its place.
 /// - Otherwise composes a clean Word-compatible `.docx` from `deliverable.md` (zero `pandoc`).
 ///
 /// # Errors
 ///
 /// Returns an error string if exporting fails.
 pub fn export_job_docx(job: &GuiJob) -> Result<PathBuf, String> {
-    if let Some(filled_path) = try_fill_original_worksheet(job)? {
-        return Ok(filled_path);
+    match start_export(job)? {
+        Export::Done(path) | Export::Draft(path) => Ok(path),
+        Export::Review(draft) => save_worksheet(job, &draft),
     }
-    let dst = job.output_dir.join(format!("{}.docx", job.job_id));
-    export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
-    Ok(dst)
 }
 
-fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> {
+/// What came of an export.
+#[derive(Debug)]
+pub enum Export {
+    /// The file is saved.
+    Done(PathBuf),
+    /// The draft is saved as a Word file, as no answer has a clear place on the PDF.
+    Draft(PathBuf),
+    /// A filled PDF that the student should look over first. Nothing is saved yet.
+    Review(Box<WorksheetDraft>),
+}
+
+/// Like [`export_job_docx`], but a filled PDF worksheet is handed back before it is saved.
+///
+/// # Errors
+///
+/// Returns an error string if exporting fails.
+pub fn start_export(job: &GuiJob) -> Result<Export, String> {
+    let pdf_takes_none = match try_fill_original_worksheet(job)? {
+        Original::Filled(filled) => return Ok(filled),
+        Original::NoPlace => true,
+        Original::None => false,
+    };
+    let dst = job.output_dir.join(format!("{}.docx", job.job_id));
+    export_markdown_to_docx(&job.deliverable, &job.title, &dst).map_err(|e| e.to_string())?;
+    Ok(if pdf_takes_none {
+        Export::Draft(dst)
+    } else {
+        Export::Done(dst)
+    })
+}
+
+/// What became of the worksheet that came with the assignment.
+enum Original {
+    Filled(Export),
+    /// There is a PDF, but no answer can be written on it.
+    NoPlace,
+    /// There is nothing to fill in.
+    None,
+}
+
+/// Saves a worksheet that was looked over.
+///
+/// # Errors
+///
+/// Returns an error string that says why the PDF was not saved. The draft is then saved as a
+/// Word file instead.
+pub fn save_worksheet(job: &GuiJob, draft: &WorksheetDraft) -> Result<PathBuf, String> {
+    draft
+        .save()
+        .map(|saved| saved.path)
+        .map_err(|problem| save_as_word_instead(job, &problem))
+}
+
+/// Writes the worksheet with a frame around each answer to the job's work folder, and returns
+/// where it is. The next preview replaces it.
+///
+/// # Errors
+///
+/// Returns an error string if the file cannot be written.
+pub fn write_worksheet_preview(job: &GuiJob, draft: &WorksheetDraft) -> Result<PathBuf, String> {
+    let bytes = draft.preview().map_err(|e| e.to_string())?;
+    let path = job.work_dir.join("worksheet-preview.pdf");
+    write_atomic(&path, &bytes).map_err(|e| format!("The pages could not be shown: {e}"))?;
+    Ok(path)
+}
+
+/// Says why there is no PDF, and still leaves the draft in a form that can be printed.
+fn save_as_word_instead(job: &GuiJob, problem: &DocError) -> String {
+    let name = format!("{}.docx", job.job_id);
+    match export_markdown_to_docx(&job.deliverable, &job.title, &job.output_dir.join(&name)) {
+        Ok(()) => format!("{problem} The draft was saved as {name} instead."),
+        Err(err) => format!("{problem} ({err})"),
+    }
+}
+
+fn try_fill_original_worksheet(job: &GuiJob) -> Result<Original, String> {
     let reqs_path = job.work_dir.join("requirements.json");
     let Ok(reqs) = Requirements::read_from_file(&reqs_path) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
     if !matches!(reqs.output_mode, Some(OutputMode::Fill | OutputMode::Both)) {
-        return Ok(None);
+        return Ok(Original::None);
     }
     let answers_path = job.output_dir.join("answers.json");
     let Ok(raw_answers) = fs::read_to_string(&answers_path) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
     let answers = parse_answers_map(&raw_answers);
     if answers.is_empty() {
-        return Ok(None);
+        return Ok(Original::None);
     }
-    // A form with silent gaps looks finished. The whole draft shows what is missing.
-    if has_missing_answer(&raw_answers) {
-        return Ok(None);
-    }
+    // A Word form with silent gaps looks finished. The whole draft shows what is missing. A
+    // filled PDF says so in its name and its notes.
+    let has_gap = has_missing_answer(&raw_answers);
 
     let brief_dir = job.work_dir.join("brief");
     let Ok(entries) = fs::read_dir(&brief_dir) else {
-        return Ok(None);
+        return Ok(Original::None);
     };
+    let mut pdfs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let ext = path
@@ -1111,36 +1187,95 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         match ext.as_deref() {
+            Some("pdf") => pdfs.push(path),
+            Some("docx" | "odt") if has_gap || !takes_every_answer(&path, &raw_answers) => {}
             Some("docx") => {
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(dst));
+                    return Ok(Original::Filled(Export::Done(dst)));
                 }
             }
             Some("odt") => {
                 let dst = job.output_dir.join(format!("{}-filled.odt", job.job_id));
                 let report = fill_odt_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
-                    return Ok(Some(dst));
+                    return Ok(Original::Filled(Export::Done(dst)));
                 }
             }
             _ => {}
         }
     }
-    Ok(None)
+    if pdfs.is_empty() {
+        return Ok(Original::None);
+    }
+    pdfs.sort();
+    // A PDF with nothing but the name and the date on it is of no use. The draft is.
+    let filled = PdfAnswers::from_answers_json(&raw_answers)
+        .and_then(|a| WorksheetDraft::prepare(&pdfs, &job.output_dir, &job.job_id, &a, true))
+        .map_err(|problem| save_as_word_instead(job, &problem))?;
+    Ok(filled.map_or(Original::NoPlace, |draft| {
+        Original::Filled(Export::Review(Box::new(draft)))
+    }))
 }
 
-/// Whether the draft has no answer for some question.
+/// Whether a Word or `OpenDocument` worksheet has a field for every answer. If it does not, a
+/// filled copy would leave answers out, so the whole draft is exported instead.
+fn takes_every_answer(path: &Path, raw_answers: &str) -> bool {
+    let fields = match extract_document(path, &ExtractOptions::default()) {
+        Ok(doc) => doc.form_fields,
+        Err(_) => return false,
+    };
+    let Ok(parsed) = PdfAnswers::from_answers_json(raw_answers) else {
+        return false;
+    };
+    !parsed.answers.is_empty()
+        && parsed.answers.iter().enumerate().all(|(index, answer)| {
+            let n = index + 1;
+            let keys = [
+                answer.id.clone(),
+                answer.prompt.clone(),
+                format!("q{n}"),
+                format!("question {n}"),
+                format!("answer_{n}"),
+            ];
+            fields.iter().any(|field| {
+                [Some(&field.name), field.label.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| {
+                        keys.iter()
+                            .any(|k| !k.is_empty() && k.eq_ignore_ascii_case(name))
+                    })
+            })
+        })
+}
+
+/// Number and letter printed on the sheet, such as `2a`.
+fn printed_label(item: &json::JsonValue) -> Option<String> {
+    let label = item.get("label")?;
+    Some(format!(
+        "{}{}",
+        label.get_str("number").unwrap_or_default(),
+        label.get_str("sub").unwrap_or_default()
+    ))
+}
+
+/// Whether the draft has no answer for some question, or the same number stands in two parts of
+/// the sheet, so that a field such as `Question 2` could mean either.
 fn has_missing_answer(raw: &str) -> bool {
     json::parse(raw).is_ok_and(|val| {
         val.get("answers")
             .and_then(json::JsonValue::as_array)
             .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get_str("proposed_answer")
-                        .is_none_or(|answer| answer.trim().is_empty())
-                })
+                let mut seen = BTreeSet::new();
+                items
+                    .iter()
+                    .any(|item| printed_label(item).is_some_and(|label| !seen.insert(label)))
+                    || items.iter().any(|item| {
+                        item.get_str("proposed_answer")
+                            .is_none_or(|answer| answer.trim().is_empty())
+                    })
             })
     })
 }
@@ -1160,17 +1295,32 @@ fn parse_answers_map(raw: &str) -> BTreeMap<String, String> {
         map.insert("Date".into(), date.to_owned());
     }
     if let Some(arr) = val.get("answers").and_then(json::JsonValue::as_array) {
+        // Fields such as `Question 3` mean the number printed on the sheet.
+        let labels: Vec<Option<String>> = arr.iter().map(printed_label).collect();
+        let labelled = labels.iter().any(Option::is_some);
         for (idx, item) in arr.iter().enumerate() {
             let Some(ans) = item.get_str("proposed_answer") else {
                 continue;
             };
-            let n = idx + 1;
-            if let Some(tid) = item.get_str("task_id") {
+            let n = match &labels[idx] {
+                Some(label) => Some(label.clone()),
+                None if labelled => None,
+                None => Some((idx + 1).to_string()),
+            };
+            // `T3` counts from the top of the sheet, so it is left out where the sheet counts
+            // differently.
+            if let Some(tid) = item.get_str("task_id")
+                && n.as_deref().is_some_and(|n| tid == format!("T{n}"))
+            {
                 map.insert(tid.to_owned(), ans.to_owned());
             }
             if let Some(prompt) = item.get_str("prompt") {
-                map.insert(prompt.to_owned(), ans.to_owned());
+                let twins = arr.iter().filter(|a| a.get_str("prompt") == Some(prompt));
+                if twins.count() == 1 {
+                    map.insert(prompt.to_owned(), ans.to_owned());
+                }
             }
+            let Some(n) = n else { continue };
             map.insert(format!("q{n}"), ans.to_owned());
             map.insert(format!("Q{n}"), ans.to_owned());
             map.insert(format!("Question {n}"), ans.to_owned());
@@ -1537,16 +1687,26 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), String> {
             dir.display()
         ));
     }
-    #[cfg(target_os = "windows")]
-    let status = Command::new("explorer").arg(dir).spawn();
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg(dir).spawn();
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let status = Command::new("xdg-open").arg(dir).spawn();
+    open_in_os(dir).map_err(|e| format!("Could not open folder '{}': {e}", dir.display()))
+}
 
-    status
-        .map(|_| ())
-        .map_err(|e| format!("Could not open folder '{}': {e}", dir.display()))
+/// Opens a file in the program the system uses for it.
+///
+/// # Errors
+///
+/// Returns an error string that names the file if no program could be started.
+pub fn open_file_in_os(path: &Path) -> Result<(), String> {
+    open_in_os(path).map_err(|e| format!("Could not open '{}': {e}", path.display()))
+}
+
+fn open_in_os(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let status = Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let status = Command::new("xdg-open").arg(path).spawn();
+    status.map(|_| ())
 }
 
 #[cfg(test)]
@@ -1555,6 +1715,30 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn form_fields_are_filled_by_the_printed_number() {
+        // Two odd problems: the field `Question 3` is the second one.
+        let raw = r#"{"answers": [
+            {"task_id": "T1", "label": {"part": null, "number": "1", "sub": null}, "prompt": "2 + 2 =", "proposed_answer": "4"},
+            {"task_id": "T2", "label": {"part": null, "number": "3", "sub": "b"}, "prompt": "3 + 3 =", "proposed_answer": "6"}
+        ]}"#;
+        let map = parse_answers_map(raw);
+        assert_eq!(map.get("Question 1").map(String::as_str), Some("4"));
+        assert_eq!(map.get("Question 3b").map(String::as_str), Some("6"));
+        assert!(!map.contains_key("Question 2") && !map.contains_key("T2"));
+        assert!(!has_missing_answer(raw));
+
+        // The same number in two parts: a field named after it could be either.
+        let twice = raw.replace(r#""3", "sub": "b""#, r#""1", "sub": null"#);
+        assert!(has_missing_answer(&twice));
+
+        // Answers that were written before labels existed are counted.
+        let old = r#"{"answers": [{"task_id": "T1", "prompt": "a", "proposed_answer": "x"}, {"task_id": "T2", "prompt": "b", "proposed_answer": "y"}]}"#;
+        let map = parse_answers_map(old);
+        assert_eq!(map.get("q2").map(String::as_str), Some("y"));
+        assert_eq!(map.get("T2").map(String::as_str), Some("y"));
+    }
 
     #[test]
     fn classifies_dropped_files_and_builds_sources() {

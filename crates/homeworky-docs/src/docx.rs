@@ -334,6 +334,7 @@ fn handle_word_end(e: &BytesEnd<'_>, st: &mut WordParseState) {
 ///
 /// Keys in `answers` match either `<w:tag w:val="..."/>` or `<w:alias w:val="..."/>` (exact or
 /// case-insensitive).
+/// Nothing is written when no field matches an answer.
 ///
 /// # Errors
 ///
@@ -386,8 +387,10 @@ pub fn fill_docx_form(
     writer
         .finish()
         .map_err(|e| DocError::Format(e.to_string()))?;
-    ensure_parent_dir(dst_path)?;
-    write_atomic(dst_path, &out_bytes.into_inner())?;
+    if report.fields_filled > 0 {
+        ensure_parent_dir(dst_path)?;
+        write_atomic(dst_path, &out_bytes.into_inner())?;
+    }
     Ok(report)
 }
 
