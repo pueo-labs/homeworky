@@ -279,19 +279,20 @@ fn draft(res: &HarnessRunResult) -> String {
 }
 
 #[test]
-fn whole_section_sent_for_one_paragraph_replaces_the_section() {
+fn whole_section_sent_for_one_paragraph_points_to_the_rest_of_the_section() {
     // Run 1 and run 2 on example 18: 501 -> 603 and 567 -> 711 words.
     let j = job("section-as-paragraph", POLICY_BRIEF);
     let mut calls = policy_sections();
     calls.push(edit("P2", "replace", FISCAL_REWRITE));
+    calls.push(edit("P4", "delete", ""));
     let route = Scripted::new(calls);
-    let res = run(&j, &route, 5, None);
+    let res = run(&j, &route, 6, None);
     let text = draft(&res);
     assert_eq!(text.matches("preserves peak revenue").count(), 1, "{text}");
     assert_eq!(text.matches("revenue stream entirely").count(), 1, "{text}");
     assert!(text.contains("Critics of time-differentiated"), "{text}");
     let reply = &route.seen()[4];
-    assert!(reply.contains("[P2], [P3]"), "{reply}");
+    assert!(reply.contains("worded like [P4] in 'Fiscal"), "{reply}");
     assert!(reply.contains("Draft went from"), "{reply}");
 }
 
@@ -317,18 +318,24 @@ fn paragraph_id_used_as_a_section_number_rewrites_the_matching_section() {
 }
 
 #[test]
-fn inserting_text_that_is_already_there_does_not_repeat_it() {
-    let j = job("insert-repeat", POLICY_BRIEF);
+fn inserting_text_that_is_already_there_names_the_twin() {
+    let j = job("insert-repeat", "Write a policy brief about bus fares.");
     let mut calls = policy_sections();
     calls.push(edit("P2", "insert_after", FISCAL_REWRITE));
+    calls.push(edit("P5", "delete", ""));
+    calls.push(edit("P2", "delete", ""));
     let route = Scripted::new(calls);
-    let res = run(&j, &route, 5, None);
+    let res = run(&j, &route, 7, None);
+    let reply = &route.seen()[4];
+    assert!(reply.contains("Applied insert_after"), "{reply}");
     assert!(
-        route.seen()[4].contains("[P2], [P3]"),
-        "{}",
-        route.seen()[4]
+        reply.contains("[P2] in 'Fiscal") && reply.contains("[P5] in 'Fiscal"),
+        "{reply}"
     );
-    assert_eq!(draft(&res).matches("preserves peak revenue").count(), 1);
+    assert!(reply.contains("Draft went from"), "{reply}");
+    let text = draft(&res);
+    assert_eq!(text.matches("preserves peak revenue").count(), 1, "{text}");
+    assert_eq!(text.matches("revenue stream entirely").count(), 1, "{text}");
 }
 
 #[test]
@@ -434,7 +441,7 @@ fn repeated_paragraphs_block_the_checks_and_reach_the_handoff() {
         write("Executive Recommendation", EXEC),
         write(
             "Fiscal and Capacity Trade-offs",
-            &format!("{FISCAL_FREE}\n\n{EQUITY_REWRITE}"),
+            &format!("{FISCAL_FREE}\n\n{EQUITY_REPLY}"),
         ),
         write(
             "Equity and Administrative Counterarguments",
@@ -546,8 +553,8 @@ fn student_feedback_can_confirm_a_removal() {
 }
 
 #[test]
-fn bare_source_names_never_reach_the_deliverable() {
-    // Run 1 on example 18 delivered "(S1)".
+fn a_bare_source_name_stays_as_the_writer_wrote_it() {
+    // "(S1)" is also a heart sound and a spin state, so it is never turned into a citation.
     let j = job("bare-source", POLICY_BRIEF);
     let mut calls = policy_sections();
     calls[1] = write(
@@ -559,8 +566,7 @@ fn bare_source_names_never_reach_the_deliverable() {
     );
     calls.push(finish());
     let (text, _) = deliver(&j, &Scripted::new(calls), ExecutionMode::Agent, 6);
-    assert!(!text.contains("(S1)"), "{text}");
-    assert!(text.contains("promised [S1]."), "{text}");
+    assert!(text.contains("promised (S1)."), "{text}");
 }
 
 #[test]

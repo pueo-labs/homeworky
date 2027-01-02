@@ -9,7 +9,6 @@ fn supplied(assignment: &str) -> Supplied {
         assignment: assignment.to_owned(),
         assignment_shingles: shingles(assignment),
         all_shingles: shingles(assignment),
-        own_names: id_like_words(assignment).collect(),
     }
 }
 
@@ -26,57 +25,46 @@ fn plan(id: &str, op: EditOp, text: &str) -> Result<PlannedEdit, String> {
 #[test]
 fn an_ordinary_edit_touches_only_its_paragraph() {
     let out = plan("P2", EditOp::Replace, "Use a paper filter, twice.").unwrap();
-    assert_eq!(out.replaced, ["P2"]);
-    assert!(!out.redirected);
+    assert_eq!(out.new, 1..2);
+    assert_eq!(out.unclear, None);
     assert!(out.markdown.contains(STEP_ONE) && out.markdown.contains(STEP_THREE));
     assert!(!out.markdown.contains(STEP_TWO));
 
     let out = plan("P1", EditOp::InsertAfter, "Wear goggles for every step.").unwrap();
-    assert_eq!(out.replaced, Vec::<String>::new());
+    assert_eq!(out.new, 1..2);
     assert!(out.markdown.contains(&format!(
         "{STEP_ONE}\n\nWear goggles for every step.\n\n{STEP_TWO}"
     )));
 }
 
 #[test]
-fn text_decides_which_paragraphs_it_rewrites() {
-    // The whole section for its first paragraph.
+fn an_edit_never_touches_a_paragraph_it_does_not_name() {
+    // The whole section for its first paragraph: the second one stays and is pointed out.
     let both = format!("{STEP_ONE} Stir it.\n\n{STEP_TWO}");
     let out = plan("P1", EditOp::Replace, &both).unwrap();
-    assert_eq!(out.replaced, ["P1", "P2"]);
-    assert!(out.redirected);
-    assert_eq!(out.markdown.matches("crushed rock").count(), 1);
-    assert_eq!(out.markdown.matches("smallest grains").count(), 1);
+    assert_eq!(out.markdown.matches("smallest grains").count(), 2);
+    let note = alike_note(&out.markdown, &out.text, &out.new, &supplied("")).unwrap();
+    assert!(
+        note.contains("[P3] in 'Method'") && !note.contains("[P1]"),
+        "{note}"
+    );
 
-    // The neighbour's text under the wrong ID leaves the named paragraph alone.
-    let out = plan("P1", EditOp::Replace, &STEP_TWO.replace("cloudy ", "")).unwrap();
-    assert_eq!(out.replaced, ["P2"]);
-    assert!(out.markdown.contains(STEP_ONE));
+    // Text of another paragraph is questioned before it replaces the named one.
+    for (id, text) in [("P1", STEP_TWO), ("P2", STEP_THREE)] {
+        let out = plan(id, EditOp::Replace, text).unwrap();
+        assert!(out.unclear.unwrap().contains("something else"));
+    }
 
-    // Another section's text.
-    let out = plan("P2", EditOp::Replace, &STEP_THREE.replace("white ", "")).unwrap();
-    assert_eq!(out.replaced, ["P3"]);
-    assert!(out.markdown.contains(STEP_TWO));
-
-    // A longer version of the anchor is not an insertion.
-    let out = plan(
-        "P3",
-        EditOp::InsertAfter,
-        &format!("{STEP_THREE} Weigh twice."),
-    )
-    .unwrap();
-    assert_eq!(out.replaced, ["P3"]);
+    // A longer version of the anchor is still an insertion.
+    let longer = format!("{STEP_THREE} Weigh twice.");
+    let out = plan("P3", EditOp::InsertAfter, &longer).unwrap();
+    assert!(out.markdown.contains(&format!("{STEP_THREE}\n\n{longer}")));
+    let note = alike_note(&out.markdown, &out.text, &out.new, &supplied("")).unwrap();
+    assert!(note.contains("[P3] in 'Result'"), "{note}");
 }
 
 #[test]
-fn text_spanning_sections_and_unknown_ids_are_refused() {
-    let err = plan(
-        "P1",
-        EditOp::Replace,
-        &format!("{STEP_TWO}\n\n{STEP_THREE}"),
-    )
-    .unwrap_err();
-    assert!(err.contains("more than one section"), "{err}");
+fn unknown_ids_and_several_headings_are_refused() {
     let err = plan("P9", EditOp::Replace, "x").unwrap_err();
     assert!(err.contains("no paragraph 'P9'"), "{err}");
     let err = plan("P1", EditOp::Replace, "## Method\n\na\n\n## Result\n\nb").unwrap_err();
@@ -100,6 +88,12 @@ fn repeats_ignore_tables_verse_and_supplied_wording() {
     let twice = |p: &str| IndexedDocument::parse(&format!("## A\n\n{p}\n\n## B\n\n{p}\n"));
     let prose = format!("{STEP_ONE} {STEP_TWO}");
     assert_eq!(repeats(&twice(&prose), &supplied("")).len(), 1);
+    let near = format!("## A\n\n{prose}\n\n## B\n\n{prose} Then stop.\n");
+    assert_eq!(
+        repeats(&IndexedDocument::parse(&near), &supplied("")).len(),
+        0
+    );
+    assert_eq!(alike_in_draft(&near, &supplied("")).len(), 1);
     assert_eq!(repeats(&twice(&prose), &supplied(&prose)).len(), 0);
     let table = "| Species | Start in mol | End in mol |\n| --- | --- | --- |\n| Magnesium metal in the flask at first | 0.0494 | 0.0094 |\n| Acid that was added to the flask later | 0.0800 | 0.0000 |";
     assert_eq!(repeats(&twice(table), &supplied("")).len(), 0);
@@ -145,20 +139,6 @@ fn markers_are_removed_and_their_claims_reported() {
     assert_eq!(claims, ["It is so. Rail costs more"]);
     let plain = "Switch (S1) is open.\n  indented [S1]";
     assert_eq!(strip_working_markers(plain, "").0, plain);
-    // The assignment's own S1 is a name, not a citation.
-    let ids = || ["S1"].into_iter();
-    assert_eq!(
-        normalize_citation_form(
-            "Switch (S1) is open.",
-            ids(),
-            &supplied("Close S1.").own_names
-        ),
-        "Switch (S1) is open."
-    );
-    assert_eq!(
-        normalize_citation_form("So (S1).", ids(), &HashSet::new()),
-        "So [S1]."
-    );
 }
 
 #[test]
@@ -166,51 +146,6 @@ fn citation_tags_are_not_prose() {
     assert_eq!(
         without_citation_tags("a [S12] b [Sx] c [S"),
         "a  b [Sx] c [S"
-    );
-}
-
-#[test]
-fn a_rewrite_carries_the_same_facts() {
-    let trial = "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt warm to the hand.";
-    // Shorter, longer and corrected by wording only.
-    for same in [
-        "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds.",
-        "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt warm to the hand. Nobody was hurt.",
-        "We carefully poured 20.0 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt quite warm.",
-    ] {
-        assert_eq!(relation(trial, same), Relation::Rewrite, "{same}");
-    }
-    assert_eq!(
-        relation(trial, &trial.replace("48", "190")),
-        Relation::NewText
-    );
-    let plant = "The seedlings in Plant A were kept on the windowsill for two weeks and watered each morning.";
-    assert_eq!(
-        relation(plant, &plant.replace("Plant A", "Plant B")),
-        Relation::NewText
-    );
-    assert_eq!(
-        relation(plant, &plant.replace("seedlings", "mushrooms")),
-        Relation::Unsure
-    );
-    // A short version that drops a figure is still the same text.
-    assert_eq!(
-        relation(
-            trial,
-            "We poured acid over the metal. The fizzing stopped after 48 seconds."
-        ),
-        Relation::Rewrite
-    );
-    // German nouns are not names.
-    let german = "Die Metallprobe wurde mit verdünnter Säure übergossen, und die Blasen hörten nach kurzer Zeit auf.";
-    assert_eq!(
-        relation(
-            german,
-            &german
-                .replace("Blasen", "Gasblasen")
-                .replace(", und die", ". Die")
-        ),
-        Relation::Rewrite
     );
 }
 
@@ -225,22 +160,6 @@ fn figures_match_by_value() {
 }
 
 #[test]
-fn a_source_tag_is_only_changed_when_it_is_certain() {
-    let form = |text: &str| normalize_citation_form(text, ["S1"].into_iter(), &HashSet::new());
-    assert_eq!(
-        form("Costs rose (S1). Fares fell (S1)."),
-        "Costs rose [S1]. Fares fell [S1]."
-    );
-    for kept in [
-        "This is the first heart sound (S1).",
-        "The vertebra (S1) is fused.",
-        "A dye reaches a higher level (S1). From S1 it falls back.",
-    ] {
-        assert_eq!(form(kept), kept);
-    }
-}
-
-#[test]
 fn bracketed_concentrations_stay() {
     for kept in ["[P4] = 0.20 mol/L", "[P4] is 0.20 mol/L", "[P4]/[O2] falls"] {
         assert_eq!(strip_paragraph_marker(kept, ""), kept);
@@ -249,5 +168,24 @@ fn bracketed_concentrations_stay() {
     assert_eq!(
         strip_paragraph_marker("[P4] The gas", "Find [P4]."),
         "[P4] The gas"
+    );
+}
+
+#[test]
+fn dropped_figures_are_compared_with_their_units() {
+    let gone = |before: &str, after: &str| dropped_figures(before, after);
+    assert_eq!(gone("a 60% cut", "$60.0 million"), ["60%"]);
+    assert_eq!(gone("costs $60.0 million", "a 60% cut"), ["$60.0 million"]);
+    assert_eq!(gone("$60.0 million", "$60,000,000"), Vec::<String>::new());
+    assert_eq!(
+        gone("60 %, 12 plants", "sixty percent of twelve"),
+        Vec::<String>::new()
+    );
+    assert_eq!(gone("25 mL of water", "25 g of salt"), ["25 mL"]);
+    assert_eq!(gone("25 mL of water", "25 of them"), Vec::<String>::new());
+    // Small counts, list numbers and source tags are no figures to report.
+    assert_eq!(
+        gone("1. Two of 3 agree [S12].", "None."),
+        Vec::<String>::new()
     );
 }

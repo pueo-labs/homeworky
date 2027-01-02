@@ -323,7 +323,7 @@ pub fn run_voice_and_deliver_with_gaps(
     layout.create_output_dir().map_err(DraftError::Path)?;
     let figures = save_figures(layout, &final_body);
     let sources = read_source_records(&layout.sources_path())?;
-    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown, &sources);
+    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown);
     let body = body.as_str();
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
     let deliverable_path = match mode {
@@ -1066,7 +1066,11 @@ fn known_problems(
     let agent = crate::harness::open_problems_for_handoff(layout, reqs, sources)
         .into_iter()
         .map(|p| format!("Known problem in this draft: {p}."));
-    claims.chain(agent).collect()
+    claims
+        .chain(agent)
+        .chain(crate::harness::notes_for_handoff(layout, sources))
+        .chain(crate::revise::figures_gone(layout))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3247,7 +3251,7 @@ fn rerun_study_guide_only(
         .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
         .unwrap_or_default();
     let figures = delivered_figures(layout, &draft_text);
-    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown, &sources);
+    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown);
     let existing_qa = QaReport::read_from_file(&layout.qa_report_path());
     let guide = generate_study_guide(
         reqs,

@@ -1,11 +1,13 @@
 //! Measures a draft before and after an edit, so that revising never makes it worse.
 //!
 //! Small local models revise in three harmful ways. They send a whole section to a tool that
-//! replaces one paragraph, which leaves the old paragraphs next to the new ones. They meet a word
-//! limit by deleting a required part. And they cannot act on "too long" unless they are told how
-//! many words to cut and where. This module finds what an edit really rewrites ([`plan_edit`]),
-//! refuses a revision that loses, repeats or inflates text ([`Guard::refusal`]), and describes each
-//! open problem with a number and an action ([`text_problems`]).
+//! replaces one paragraph, they meet a word limit by deleting a required part, and they cannot act
+//! on "too long" unless they are told how many words to cut and where. This module refuses a
+//! revision that loses required material or inflates the draft ([`Guard::refusal`]), and describes
+//! each open problem with a number and an action ([`text_problems`]).
+//!
+//! Similar is not the same: an edit changes only the paragraph or section that it names. Text that
+//! looks like other text is kept next to it and pointed out ([`alike_note`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -18,12 +20,12 @@ use crate::paths::JobLayout;
 use crate::schema::{OutputMode, Requirements};
 use crate::sources::SourceRecord;
 
-mod relation;
-use relation::{Figure, Relation, all_figures, corrected_figures, digits_in, relation};
+mod figures;
+use figures::{Figure, all_figures, corrected_figures, digits_in, dropped_figures};
 
 type Shingles = HashSet<[String; 3]>;
 
-/// A paragraph shorter than this is too small to judge as a rewrite or a repeat.
+/// A paragraph shorter than this is too small to look like another one.
 const MIN_MATCH_WORDS: usize = 12;
 /// Repeats are reported from this size. Short worked steps often look alike.
 const MIN_REPEAT_WORDS: usize = 25;
@@ -79,16 +81,6 @@ pub(crate) struct Supplied {
     assignment: String,
     assignment_shingles: Shingles,
     all_shingles: Shingles,
-    /// Names such as `S1` that the assignment or a source uses for something of its own.
-    own_names: HashSet<String>,
-}
-
-/// Words that look like a source ID.
-fn id_like_words(text: &str) -> impl Iterator<Item = String> + '_ {
-    label_words(text)
-        .into_iter()
-        .filter(|w| w.len() <= 4 && w.starts_with('S'))
-        .map(str::to_owned)
 }
 
 impl Supplied {
@@ -96,7 +88,6 @@ impl Supplied {
         let assignment = crate::intake::read_assignment_text(layout);
         let assignment_shingles = shingles(&assignment);
         let mut all_shingles = assignment_shingles.clone();
-        let mut own_names: HashSet<String> = id_like_words(&assignment).collect();
         for src in sources
             .iter()
             .filter(|s| s.route != "assignment-brief")
@@ -109,23 +100,12 @@ impl Supplied {
                 end -= 1;
             }
             all_shingles.extend(shingles(&text[..end]));
-            own_names.extend(id_like_words(&text[..end]));
         }
         Self {
             assignment,
             assignment_shingles,
             all_shingles,
-            own_names,
         }
-    }
-
-    /// See [`normalize_citation_form`].
-    pub(crate) fn normalize_citations<'a>(
-        &self,
-        text: &str,
-        source_ids: impl Iterator<Item = &'a str>,
-    ) -> String {
-        normalize_citation_form(text, source_ids, &self.own_names)
     }
 }
 
@@ -318,44 +298,137 @@ fn is_verse(text: &str) -> bool {
     lines >= 2 && count_words(text) / lines < 9
 }
 
-/// Pairs of paragraphs that say the same thing in nearly the same words, later one first.
+/// Paragraphs of running text that repeat an earlier one word for word, later one first.
 fn repeats(doc: &IndexedDocument, supplied: &Supplied) -> Vec<(String, String, String)> {
-    alike(doc, supplied, Relation::Rewrite)
-}
-
-/// Pairs of paragraphs worded alike that stand in this `relation`, later one first.
-fn alike(
-    doc: &IndexedDocument,
-    supplied: &Supplied,
-    wanted: Relation,
-) -> Vec<(String, String, String)> {
-    let list: Vec<(&str, &str, &str, Shingles)> = paragraphs(doc)
+    let list: Vec<(&str, &str, Vec<String>)> = paragraphs(doc)
         .into_iter()
-        .filter(|(_, _, text)| count_words(text) >= MIN_REPEAT_WORDS && is_prose(text))
-        .map(|(id, section, text)| {
-            let own = shingles(text)
-                .difference(&supplied.assignment_shingles)
-                .cloned()
-                .collect();
-            (id, section, text, own)
+        .filter(|(_, _, text)| {
+            count_words(text) >= MIN_REPEAT_WORDS
+                && is_prose(text)
+                && own_wording(text, supplied).len() >= 10
         })
+        .map(|(id, section, text)| (id, section, words_of(text)))
         .collect();
     let mut out = Vec::new();
-    for (i, (id_a, section_a, text_a, a)) in list.iter().enumerate() {
-        for (id_b, _, text_b, b) in &list[i + 1..] {
-            if a.len().min(b.len()) >= 10
-                && containment(a, b) >= 0.5
-                && relation(text_a, text_b) == wanted
-            {
+    for (i, (id_a, section, a)) in list.iter().enumerate() {
+        for (id_b, _, b) in &list[i + 1..] {
+            if a == b {
                 out.push((
                     (*id_b).to_owned(),
                     (*id_a).to_owned(),
-                    (*section_a).to_owned(),
+                    (*section).to_owned(),
                 ));
             }
         }
     }
     out
+}
+
+/// Wording that the assignment does not have.
+fn own_wording(text: &str, supplied: &Supplied) -> Shingles {
+    shingles(text)
+        .difference(&supplied.assignment_shingles)
+        .cloned()
+        .collect()
+}
+
+/// Whether two texts share most of their wording. They can still say different things, so this
+/// may only ever lead to a hint, never to a change of the draft.
+fn looks_alike(a: &str, b: &str, supplied: &Supplied) -> bool {
+    if count_words(a).min(count_words(b)) < MIN_MATCH_WORDS || is_verse(a) || is_verse(b) {
+        return false;
+    }
+    let (a, b) = (own_wording(a, supplied), own_wording(b, supplied));
+    a.len().min(b.len()) >= 8 && containment(&a, &b) >= 0.5
+}
+
+/// Names the paragraphs of `draft` that look like a paragraph of `text`, for the tool reply.
+/// `new` holds the places of `text` itself among the paragraphs.
+pub(crate) fn alike_note(
+    draft: &str,
+    text: &str,
+    new: &std::ops::Range<usize>,
+    supplied: &Supplied,
+) -> Option<String> {
+    let doc = IndexedDocument::parse(draft);
+    let sent = IndexedDocument::parse(text);
+    let sent = paragraphs(&sent);
+    let close: Vec<String> = paragraphs(&doc)
+        .into_iter()
+        .enumerate()
+        .filter(|(at, (_, _, body))| {
+            !new.contains(at) && sent.iter().any(|(_, _, t)| looks_alike(body, t, supplied))
+        })
+        .map(|(_, (id, section, _))| format!("[{id}] in '{section}'"))
+        .take(4)
+        .collect();
+    (!close.is_empty()).then(|| {
+        format!(
+            "Your text is worded like {}. Both are kept. If they say the same thing, delete the one you do not want with edit_paragraph",
+            close.join(", ")
+        )
+    })
+}
+
+/// Paragraphs that look alike, in words for the handoff.
+pub(crate) fn alike_in_draft(draft: &str, supplied: &Supplied) -> Vec<String> {
+    let doc = IndexedDocument::parse(draft);
+    let list: Vec<(&str, &str)> = paragraphs(&doc)
+        .into_iter()
+        .filter(|(_, _, text)| count_words(text) >= MIN_REPEAT_WORDS && is_prose(text))
+        .map(|(_, section, text)| (section, text))
+        .collect();
+    let start = |text: &str| crate::passages::bounded_unicode_excerpt(text, 60);
+    let mut out = Vec::new();
+    for (i, (section_a, a)) in list.iter().enumerate() {
+        for (section_b, b) in &list[i + 1..] {
+            if words_of(a) != words_of(b) && looks_alike(a, b, supplied) {
+                out.push(format!(
+                    "Two paragraphs are worded alike: \"{}\" in '{section_a}' and \"{}\" in '{section_b}'. If they say the same thing, delete one.",
+                    start(a),
+                    start(b)
+                ));
+            }
+        }
+    }
+    out.truncate(3);
+    out
+}
+
+/// Figures that the newest archived draft states and the present draft does not, in words for the
+/// handoff. `None` when the job was never retuned or nothing is gone.
+pub(crate) fn figures_gone(layout: &JobLayout) -> Option<String> {
+    const SHOWN: usize = 12;
+    let newest = fs::read_dir(layout.versions_dir())
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let number: usize = e
+                .file_name()
+                .to_str()?
+                .strip_prefix("retune-")?
+                .parse()
+                .ok()?;
+            Some((number, e.path()))
+        })
+        .max_by_key(|(number, _)| *number)?
+        .1;
+    let before = fs::read_to_string(newest.join("full-draft.md")).ok()?;
+    let after = fs::read_to_string(layout.draft_dir().join("full-draft.md")).ok()?;
+    let gone = dropped_figures(&before, &after);
+    if gone.is_empty() {
+        return None;
+    }
+    let more = gone.len().saturating_sub(SHOWN);
+    let mut line = format!(
+        "These figures were in the previous version and are not in this one: {}",
+        gone[..gone.len() - more].join("; ")
+    );
+    if more > 0 {
+        let _ = write!(line, "; and {more} more");
+    }
+    line.push('.');
+    Some(line)
 }
 
 /// Words inside quotation marks that are copied from the supplied text.
@@ -398,8 +471,8 @@ fn mostly_in(quote: &str, known: &Shingles) -> bool {
     share(parts.intersection(known).count(), parts.len()) >= 0.6
 }
 
-/// Problems in the wording itself: repeated paragraphs (these must block a finish), and then
-/// paragraphs that may be repeats and sections that are mostly quotation.
+/// Problems in the wording itself: paragraphs that appear twice (these must block a finish), and
+/// sections that are mostly quotation.
 pub(crate) fn text_problems(
     draft: &str,
     reqs: &Requirements,
@@ -416,16 +489,7 @@ pub(crate) fn text_problems(
                     .into(),
         })
         .collect();
-    let mut quoted: Vec<Problem> = alike(&doc, supplied, Relation::Unsure)
-        .into_iter()
-        .take(2)
-        .map(|(later, earlier, section)| Problem {
-            what: format!(
-                "[{later}] is worded like [{earlier}] in '{section}' and may say the same thing"
-            ),
-            fix: "keep both if they are about different things, or delete one".into(),
-        })
-        .collect();
+    let mut quoted: Vec<Problem> = Vec::new();
     if matches!(reqs.output_mode, Some(OutputMode::Compose) | None) {
         let mut sections: Vec<(&str, String)> = Vec::new();
         for (_, section, text) in paragraphs(&doc) {
@@ -458,22 +522,19 @@ pub(crate) fn text_problems(
 // Editing
 // ---------------------------------------------------------------------------------------------
 
-/// What an edit does once its text has been compared with the draft.
+/// A draft after an edit, before it has been accepted.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PlannedEdit {
     pub(crate) markdown: String,
-    /// Paragraphs the text replaced (empty for an insertion).
-    pub(crate) replaced: Vec<String>,
-    /// `true` when those are not simply the paragraph that was asked for.
-    pub(crate) redirected: bool,
-    /// Paragraphs that are worded alike but say something else, so they were kept.
-    pub(crate) kept: Vec<String>,
+    /// The text that goes in, without copied markers. Empty for a deletion.
+    pub(crate) text: String,
+    /// Places of that text among the paragraphs of `markdown`.
+    pub(crate) new: std::ops::Range<usize>,
+    /// The text belongs to other paragraphs than the one it would replace.
+    pub(crate) unclear: Option<String>,
 }
 
-/// Applies `op` to paragraph `id`, letting the text decide what it rewrites.
-///
-/// Small models use `P2` for "section 2" and send the whole section. Text that matches other
-/// paragraphs replaces those paragraphs instead of landing beside them.
+/// Applies `op` to paragraph `id` and to no other.
 pub(crate) fn plan_edit(
     doc: &IndexedDocument,
     id: &str,
@@ -481,150 +542,64 @@ pub(crate) fn plan_edit(
     text: &str,
     supplied: &Supplied,
 ) -> Result<PlannedEdit, String> {
-    // Replies show IDs as `[P2]`, and models copy them with the brackets.
-    let id = id
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .to_uppercase();
-    let id = id.as_str();
     let all = paragraphs(doc);
-    let Some(&(_, home, target)) = all.iter().find(|(pid, _, _)| *pid == id) else {
+    let Some(at) = position(doc, id) else {
         return Err(format!("there is no paragraph '{id}'"));
     };
+    let (id, _, target) = all[at];
     if op == EditOp::Delete {
         return Ok(PlannedEdit {
-            markdown: splice(doc, &[id.to_owned()], None),
-            replaced: vec![id.to_owned()],
-            redirected: false,
-            kept: Vec::new(),
+            markdown: splice(doc, id, None),
+            text: String::new(),
+            new: at..at,
+            unclear: None,
         });
     }
-
     let text = strip_edit_wrapping(text, doc, supplied)?;
-    let same_words = |body: &str| words_of(body) == words_of(&text);
-    let refrain = is_verse(&text)
-        || (count_words(&text) < MIN_REPEAT_WORDS && all.iter().any(|(_, _, b)| same_words(b)));
-    if op == EditOp::InsertAfter && refrain {
+    let added = paragraphs(&IndexedDocument::parse(&text)).len();
+    if op == EditOp::InsertAfter {
         return Ok(PlannedEdit {
             markdown: splice_after(doc, id, &text),
-            replaced: Vec::new(),
-            redirected: false,
-            kept: Vec::new(),
+            new: at + 1..at + 1 + added,
+            text,
+            unclear: None,
         });
     }
-    let sent: Shingles = shingles(&text);
-    let target_shingles = shingles(target);
-    let hits_target = containment(&sent, &target_shingles) >= 0.35
-        || (count_words(target) < MIN_MATCH_WORDS && !target_shingles.is_disjoint(&sent));
-
-    let (matched, mut kept) = close_paragraphs(&all, id, &text, supplied);
-
-    let mut replaced: Vec<String> = Vec::new();
-    if matched.is_empty() {
-        // Text inserted after a paragraph that it repeats is a longer version of that paragraph.
-        let repeats_target = count_words(target) >= MIN_MATCH_WORDS
-            && share(
-                target_shingles.intersection(&sent).count(),
-                target_shingles.len(),
-            ) >= 0.5;
-        if op == EditOp::Replace {
-            if !hits_target && !kept.is_empty() && count_words(target) >= MIN_MATCH_WORDS {
-                return Err(format!(
-                    "your text is worded like [{}], and [{id}] is about something else. Name the paragraph you want to change, or add new text with insert_after",
-                    kept.join("], [")
-                ));
-            }
-            replaced.push(id.to_owned());
-        } else if repeats_target {
-            if relation(target, &text) == Relation::Rewrite {
-                replaced.push(id.to_owned());
-            } else {
-                kept.push(id.to_owned());
-            }
-        }
-    } else {
-        let section = matched[0].1;
-        if matched.iter().any(|(_, s)| *s != section) {
-            return Err(
-                "the text covers more than one section. Send each section with its own write_section call"
-                    .into(),
-            );
-        }
-        if section != home && hits_target && op == EditOp::Replace {
-            // A real edit of the target that borrows from elsewhere. The repeat check judges it.
-            replaced.push(id.to_owned());
-        } else {
-            replaced = matched.iter().map(|(pid, _)| (*pid).to_owned()).collect();
-            // Text no longer than what it matched leaves no room for the target's content.
-            let matched_words: usize = all
-                .iter()
-                .filter(|(pid, _, _)| replaced.iter().any(|r| r == pid))
-                .map(|(_, _, body)| count_words(body))
-                .sum();
-            let only_neighbours = count_words(&text) * 5 <= matched_words * 6;
-            let covers_target = hits_target || (op == EditOp::Replace && !only_neighbours);
-            if section == home && covers_target {
-                replaced.push(id.to_owned());
-            }
-        }
-    }
-    let redirected = !replaced.is_empty()
-        && (op == EditOp::InsertAfter || replaced.len() > 1 || replaced[0] != id);
-    let markdown = if replaced.is_empty() {
-        splice_after(doc, id, &text)
-    } else {
-        splice(doc, &replaced, Some(&text))
-    };
-    // Report the IDs in document order.
-    replaced = all
+    // Small models use `P3` for "section 3". Nothing is changed until they confirm it.
+    let others: Vec<String> = all
         .iter()
-        .filter(|(pid, _, _)| replaced.iter().any(|r| r == pid))
-        .map(|(pid, _, _)| (*pid).to_owned())
+        .filter(|(pid, _, body)| *pid != id && looks_alike(body, &text, supplied))
+        .map(|(pid, _, _)| format!("[{pid}]"))
         .collect();
+    let unrelated = count_words(target) >= MIN_MATCH_WORDS
+        && containment(&shingles(target), &shingles(&text)) < 0.1
+        && !others.is_empty();
+    let unclear = unrelated.then(|| {
+        format!(
+            "your text is worded like {}, and [{id}] is about something else. To redo a whole section call write_section with its heading, and to add new text use insert_after",
+            others.join(", ")
+        )
+    });
     Ok(PlannedEdit {
-        markdown,
-        replaced,
-        redirected,
-        kept,
+        markdown: splice(doc, id, Some(&text)),
+        new: at..at + added,
+        text,
+        unclear,
     })
 }
 
-/// Paragraphs other than `id` that `text` rewrites, each with its section, and paragraphs that are
-/// only worded like it.
-fn close_paragraphs<'a>(
-    all: &[(&'a str, &'a str, &'a str)],
-    id: &str,
-    text: &str,
-    supplied: &Supplied,
-) -> (Vec<(&'a str, &'a str)>, Vec<String>) {
-    let sent = shingles(text);
-    let target = all
+/// Place of paragraph `id`. Replies show IDs as `[P2]`, and models copy them with the brackets.
+fn position(doc: &IndexedDocument, id: &str) -> Option<usize> {
+    let id = id.trim_matches(|c: char| !c.is_alphanumeric());
+    paragraphs(doc)
         .iter()
-        .find(|(pid, _, _)| *pid == id)
-        .map_or_else(Shingles::new, |(_, _, body)| shingles(body));
-    let mut matched = Vec::new();
-    let mut kept = Vec::new();
-    for &(pid, section, body) in all {
-        if pid == id || count_words(body) < MIN_MATCH_WORDS {
-            continue;
-        }
-        // Only wording that neither the target nor the assignment has can show a match.
-        let own: Shingles = shingles(body)
-            .into_iter()
-            .filter(|s| !target.contains(s) && !supplied.assignment_shingles.contains(s))
-            .collect();
-        if own.len() < 8 {
-            continue;
-        }
-        let shared = own.intersection(&sent).count();
-        let close =
-            share(shared, own.len()) >= 0.35 || (share(shared, sent.len()) >= 0.35 && shared >= 8);
-        if close && relation(body, text) == Relation::Rewrite {
-            matched.push((pid, section));
-        } else if close {
-            kept.push(pid.to_owned());
-        }
-    }
-    (matched, kept)
+        .position(|(pid, _, _)| pid.eq_ignore_ascii_case(id))
+}
+
+/// Section and text of paragraph `id`.
+pub(crate) fn paragraph<'a>(doc: &'a IndexedDocument, id: &str) -> Option<(&'a str, &'a str)> {
+    let (_, section, text) = paragraphs(doc)[position(doc, id)?];
+    Some((section, text))
 }
 
 /// Drops `[P3]` markers and a repeated section heading that the model copied into its text.
@@ -694,8 +669,7 @@ fn strip_paragraph_marker<'a>(text: &'a str, assignment: &str) -> &'a str {
     }
 }
 
-fn splice(doc: &IndexedDocument, replaced: &[String], text: Option<&str>) -> String {
-    let mut text = text;
+fn splice(doc: &IndexedDocument, replaced: &str, text: Option<&str>) -> String {
     let blocks = doc
         .blocks
         .iter()
@@ -704,7 +678,7 @@ fn splice(doc: &IndexedDocument, replaced: &[String], text: Option<&str>) -> Str
                 id,
                 section_heading,
                 ..
-            } if replaced.contains(id) => text.take().map(|t| DocBlock::Paragraph {
+            } if id == replaced => text.map(|t| DocBlock::Paragraph {
                 id: id.clone(),
                 section_heading: section_heading.clone(),
                 text: t.to_owned(),
@@ -736,62 +710,18 @@ fn splice_after(doc: &IndexedDocument, after: &str, text: &str) -> String {
     IndexedDocument { blocks }.render_markdown()
 }
 
-/// Index of the section that `body` rewrites under another name, if it clearly is one.
-/// `sections` holds a title and a body for each.
-pub(crate) fn renamed_section(
-    sections: &[(&str, &str)],
-    heading: &str,
-    body: &str,
-    supplied: &Supplied,
-) -> Option<usize> {
-    if is_verse(body) {
-        return None;
-    }
-    let same = words_of(body);
-    sections.iter().position(|(title, old)| {
-        words_of(old) == same && !numbered_apart(title, heading)
-            || much_alike(old, body, supplied)
-                && !numbered_apart(title, heading)
-                && relation(old, body) == Relation::Rewrite
-    })
-}
-
-/// Title of a section that is worded like `body` but says something else.
-pub(crate) fn section_alike<'a>(
-    sections: &[(&'a str, &str)],
-    heading: &str,
-    body: &str,
-    supplied: &Supplied,
-) -> Option<&'a str> {
-    sections
-        .iter()
-        .find(|(title, old)| *title != heading && much_alike(old, body, supplied))
-        .map(|(title, _)| *title)
-}
-
-fn much_alike(old: &str, new: &str, supplied: &Supplied) -> bool {
-    let own = |t: &str| -> Shingles {
-        shingles(t)
-            .difference(&supplied.assignment_shingles)
-            .cloned()
-            .collect()
-    };
-    let (old, new) = (own(old), own(new));
-    old.len().min(new.len()) >= 20
-        && share(old.intersection(&new).count(), old.len().max(new.len())) >= 0.5
-}
-
-/// `Trial 1` and `Trial 2`, or `Plant A` and `Plant B`, are two things.
-fn numbered_apart(a: &str, b: &str) -> bool {
-    let marks = |title: &str| -> Vec<String> {
-        label_words(title)
-            .into_iter()
-            .filter(|w| is_label_id(w))
-            .map(str::to_owned)
-            .collect()
-    };
-    let (a, b) = (marks(a), marks(b));
-    !a.is_empty() && !b.is_empty() && a != b
+/// Whether the student's `feedback` asks to call the section `old` by the name `new`: the writer
+/// sent the same text under the new name, and the feedback has both names.
+pub(crate) fn asks_to_rename(
+    feedback: &str,
+    (old, old_body): (&str, &str),
+    (new, new_body): (&str, &str),
+) -> bool {
+    let feedback = feedback.to_lowercase();
+    words_of(old_body) == words_of(new_body)
+        && [old, new]
+            .iter()
+            .all(|name| feedback.contains(&name.to_lowercase()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -827,10 +757,39 @@ pub(crate) enum LedBy {
     Student,
 }
 
+/// What a call changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target<'a> {
+    /// The section with this title.
+    Section(&'a str),
+    /// The paragraph with this text.
+    Paragraph(EditOp, &'a str),
+}
+
+/// A call that was refused and not made in another way since.
 struct Pending {
     signature: String,
-    section: String,
-    reason: String,
+    wanted: Wanted,
+    /// What to tell the student.
+    report: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Wanted {
+    Section(String),
+    /// The text of the paragraph identifies it, because IDs move with every edit.
+    Paragraph(EditOp, String),
+    /// The call named a paragraph that does not exist.
+    Unknown(EditOp),
+}
+
+impl Wanted {
+    fn of(target: Target<'_>) -> Self {
+        match target {
+            Target::Section(title) => Self::Section(title.to_lowercase()),
+            Target::Paragraph(op, text) => Self::Paragraph(op, text.to_owned()),
+        }
+    }
 }
 
 /// A proposed change of the whole draft.
@@ -841,10 +800,15 @@ pub(crate) struct Revision<'a> {
     pub(crate) signature: &'a str,
     /// The section that changes.
     pub(crate) section: &'a str,
+    pub(crate) target: Target<'a>,
+    /// The new text. Empty for a deletion.
+    pub(crate) text: &'a str,
     /// The call rewrites a section that was cut short, so its length may change.
     pub(crate) completes: bool,
     /// An objection from another check.
     pub(crate) objection: Option<String>,
+    /// The call may not mean what it says. Anyone may confirm it.
+    pub(crate) unclear: Option<String>,
 }
 
 /// Remembers what the draft has covered and refuses revisions that lose it.
@@ -859,8 +823,8 @@ pub(crate) struct Guard {
     expected_sections: usize,
     high: Covered,
     led_by: LedBy,
-    /// A refused call that only needs to be sent again.
-    awaiting_confirmation: Option<Pending>,
+    /// Refused calls. Sending one again confirms it.
+    pending: Vec<Pending>,
     confirmed: bool,
     /// Checks that the current draft fails.
     open_failures: String,
@@ -910,7 +874,7 @@ impl Guard {
             supplied,
             high: Covered::default(),
             led_by,
-            awaiting_confirmation: None,
+            pending: Vec::new(),
             confirmed: false,
             open_failures: String::new(),
         }
@@ -930,14 +894,65 @@ impl Guard {
         self.led_by == LedBy::Student
     }
 
-    /// A change that was refused, could have been confirmed, and was not.
-    pub(crate) fn not_applied(&self) -> Option<String> {
-        self.awaiting_confirmation.as_ref().map(|p| {
-            format!(
-                "a change to '{}' was tried but not made, because {}",
-                p.section, p.reason
-            )
-        })
+    /// Changes that were refused, could have been confirmed, and were not.
+    pub(crate) fn not_applied(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.led_by != LedBy::Writer {
+            for p in &self.pending {
+                if !out.contains(&p.report) {
+                    out.push(p.report.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Remembers an edit for the student that named a paragraph which does not exist.
+    pub(crate) fn unknown_paragraph(&mut self, signature: &str, op: EditOp, id: &str) {
+        if self.is_student_led() && !self.is_confirmation(signature) {
+            self.pending.push(Pending {
+                signature: signature.to_owned(),
+                wanted: Wanted::Unknown(op),
+                report: format!(
+                    "a change was tried but not made, because it named a paragraph '{}' that does not exist",
+                    crate::passages::bounded_unicode_excerpt(id, 20)
+                ),
+            });
+        }
+    }
+
+    /// Settles refused calls that the accepted `change` makes in another way.
+    fn settle(&mut self, change: &Revision<'_>) {
+        let after = IndexedDocument::parse(change.after);
+        let still_there = |text: &str| paragraphs(&after).iter().any(|(_, _, t)| *t == text);
+        let mut unknown_settled = false;
+        // The newest call is the likeliest one to have been corrected.
+        for at in (0..self.pending.len()).rev() {
+            let pending = &mut self.pending[at];
+            let done = match (&mut pending.wanted, change.target) {
+                _ if pending.signature == change.signature => true,
+                (Wanted::Section(old), Target::Section(new)) => *old == new.to_lowercase(),
+                (Wanted::Unknown(op), Target::Paragraph(now, _)) if *op == now => {
+                    !std::mem::replace(&mut unknown_settled, true)
+                }
+                (Wanted::Paragraph(op, text), Target::Paragraph(now, target)) if text == target => {
+                    if *op == now || (*op, now) == (EditOp::Replace, EditOp::Delete) {
+                        true
+                    } else {
+                        // A shorter paragraph is still there, so a deletion is still open.
+                        if now == EditOp::Replace {
+                            change.text.clone_into(text);
+                        }
+                        false
+                    }
+                }
+                (Wanted::Paragraph(_, text), Target::Section(_)) => !still_there(text),
+                _ => false,
+            };
+            if done {
+                self.pending.remove(at);
+            }
+        }
     }
 
     fn covered(&self, draft: &str) -> Covered {
@@ -1120,36 +1135,54 @@ impl Guard {
             return Some(self.unchanged(before, reqs));
         }
         let corrected = corrected_figures(before, after, |f| f.is_in(&self.figures));
-        let Some(reason) = self.objection(change, &corrected, reqs) else {
+        let wanted = Wanted::of(change.target);
+        let sent_before = self
+            .pending
+            .iter()
+            .any(|p| p.signature == change.signature && p.wanted == wanted);
+        let objection = self.objection(change, &corrected, reqs);
+        let unclear = change.unclear.clone().filter(|_| !sent_before);
+        let may_confirm = self.led_by != LedBy::Writer || objection.is_none();
+        let Some(reason) = objection.clone().or(unclear) else {
             for figure in &corrected {
                 self.high.figures.remove(&figure.written);
             }
-            if self
-                .awaiting_confirmation
-                .as_ref()
-                .is_some_and(|p| p.section == change.section)
-            {
-                self.awaiting_confirmation = None;
-            }
+            self.settle(change);
+            // An earlier snapshot would bring the removed section back.
+            self.confirmed |= emptied_section(
+                &IndexedDocument::parse(before),
+                &IndexedDocument::parse(after),
+            )
+            .is_some();
             return None;
         };
-        if self.led_by == LedBy::Writer || paragraphs(&IndexedDocument::parse(after)).is_empty() {
+        if !may_confirm || paragraphs(&IndexedDocument::parse(after)).is_empty() {
             return Some(reason);
         }
-        if self.is_confirmation(change.signature) {
-            self.awaiting_confirmation = None;
+        // After other edits the same ID can name another paragraph.
+        if sent_before {
+            self.settle(change);
             self.high = Covered::default();
             self.confirmed = true;
             return None;
         }
-        self.awaiting_confirmation = Some(Pending {
+        self.pending
+            .retain(|p| p.wanted != wanted && p.signature != change.signature);
+        self.pending.push(Pending {
             signature: change.signature.to_owned(),
-            section: change.section.to_owned(),
-            reason: reason.clone(),
+            wanted,
+            report: format!(
+                "a change to '{}' was tried but not made, because {reason}",
+                change.section
+            ),
         });
-        Some(format!(
-            "{reason}. If the student's feedback asks for exactly this, send the same call again"
-        ))
+        Some(if objection.is_none() {
+            format!("{reason}. If you do mean this paragraph, send the same call again")
+        } else {
+            format!(
+                "{reason}. If the student's feedback asks for exactly this, send the same call again"
+            )
+        })
     }
 
     fn objection(
@@ -1159,21 +1192,20 @@ impl Guard {
         reqs: &Requirements,
     ) -> Option<String> {
         let &Revision { before, after, .. } = change;
-        if change.objection.is_some() {
+        // Of two paragraphs that look alike, either may go.
+        let said_elsewhere = self.is_said_elsewhere(change);
+        if change.objection.is_some()
+            && !(said_elsewhere && crate::figures::keeps_figures(before, after))
+        {
             return change.objection.clone();
         }
         let old = IndexedDocument::parse(before);
         let new = IndexedDocument::parse(after);
-        if let Some(name) = emptied_section(&old, &new) {
+        if let Some(name) = emptied_section(&old, &new)
+            && !said_elsewhere
+        {
             return Some(format!(
                 "it would leave section '{name}' without text. Rewrite the section with write_section instead"
-            ));
-        }
-        let new_repeats = repeats(&new, &self.supplied);
-        if new_repeats.len() > repeats(&old, &self.supplied).len() {
-            let (_, _, section) = &new_repeats[new_repeats.len() - 1];
-            return Some(format!(
-                "its text already appears in '{section}', so the draft would say it twice. To change a whole section, call write_section with that heading"
             ));
         }
         let lost = self.losses(after, corrected);
@@ -1184,7 +1216,7 @@ impl Guard {
             ));
         }
         // The student decides about the length. It is reported, not refused.
-        if change.completes || self.is_student_led() {
+        if change.completes || said_elsewhere || self.is_student_led() {
             return None;
         }
         let (was, now) = (Length::measure(before, reqs), Length::measure(after, reqs));
@@ -1209,26 +1241,25 @@ impl Guard {
         }
     }
 
-    /// Whether the student confirmed a removal since the last call.
+    /// Whether a deletion removes one of two paragraphs that look alike.
+    fn is_said_elsewhere(&self, change: &Revision<'_>) -> bool {
+        let Target::Paragraph(EditOp::Delete, gone) = change.target else {
+            return false;
+        };
+        paragraphs(&IndexedDocument::parse(change.after))
+            .iter()
+            .any(|(_, _, text)| looks_alike(text, gone, &self.supplied))
+    }
+
+    /// Whether a removal was confirmed since the last call.
     pub(crate) const fn take_confirmed(&mut self) -> bool {
         std::mem::replace(&mut self.confirmed, false)
     }
 
     /// `true` when `signature` repeats a refused call that only needs confirming.
     pub(crate) fn is_confirmation(&self, signature: &str) -> bool {
-        self.awaiting_confirmation
-            .as_ref()
-            .is_some_and(|p| p.signature == signature)
+        self.pending.iter().any(|p| p.signature == signature)
     }
-}
-
-/// Section of paragraph `id`.
-pub(crate) fn section_of<'a>(doc: &'a IndexedDocument, id: &str) -> &'a str {
-    let id = id.trim_matches(|c: char| !c.is_alphanumeric());
-    paragraphs(doc)
-        .into_iter()
-        .find(|(pid, _, _)| pid.eq_ignore_ascii_case(id))
-        .map_or("the draft", |(_, section, _)| section)
 }
 
 /// Leaves out the heading of a section whose only paragraph `after` no longer has.
@@ -1346,52 +1377,9 @@ fn has_label(draft: &str, (stem, id): &(String, String)) -> bool {
 // Markers
 // ---------------------------------------------------------------------------------------------
 
-/// Turns `(S1)` into the citation form `[S1]` for sources that exist.
-///
-/// `S1` is also a heart sound, a spin state and a switch, so this needs certainty: every `(S1)`
-/// ends a clause, `S1` never stands alone in the text, neither the assignment nor a source uses
-/// the name, and no word just before it can be what the `S` stands for.
-fn normalize_citation_form<'a>(
-    text: &str,
-    source_ids: impl Iterator<Item = &'a str>,
-    own_names: &HashSet<String>,
-) -> String {
-    let mut out = text.to_owned();
-    for id in source_ids.filter(|id| !own_names.contains(*id)) {
-        let tag = format!("({id})");
-        let cited = format!("[{id}]");
-        let named = label_words(&out).iter().filter(|w| *w == &id).count()
-            > out.matches(&tag).count() + out.matches(&cited).count();
-        let certain = !named
-            && out.match_indices(&tag).all(|(at, _)| {
-                let ends_clause = out[at + tag.len()..]
-                    .chars()
-                    .next()
-                    .is_none_or(|c| matches!(c, '.' | ',' | ';' | '!' | '?' | '\n' | '\u{3002}'));
-                let clause = &out[..at];
-                let may_abbreviate = words_of(&clause[clause.rfind('\n').map_or(0, |n| n + 1)..])
-                    .iter()
-                    .rev()
-                    .take(4)
-                    .any(|w| w.len() >= 4 && w.starts_with('s'));
-                ends_clause && !may_abbreviate
-            });
-        if certain {
-            out = out.replace(&tag, &cited);
-        }
-    }
-    out
-}
-
 /// The text to deliver, without working markers, and the claims whose citation was never verified.
-pub(crate) fn deliverable_text(
-    layout: &JobLayout,
-    text: &str,
-    sources: &[SourceRecord],
-) -> (String, Vec<String>) {
-    let supplied = Supplied::load(layout, sources);
-    let text = supplied.normalize_citations(text, sources.iter().map(|s| s.id.as_str()));
-    strip_working_markers(&text, &supplied.assignment)
+pub(crate) fn deliverable_text(layout: &JobLayout, text: &str) -> (String, Vec<String>) {
+    strip_working_markers(text, &crate::intake::read_assignment_text(layout))
 }
 
 /// Removes working markers from text that is about to be delivered. Returns the clean text and the

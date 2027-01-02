@@ -136,6 +136,65 @@ pub fn estimate_pages_ceil(word_count: usize, words_per_page: usize) -> usize {
     word_count.div_ceil(divisor)
 }
 
+/// Words on a full page: fewest and most, by the spacing that the assignment asks for. Both are
+/// the same when it is known.
+fn words_per_page(assignment: &str) -> (usize, usize) {
+    const SINGLE: &[&str] = &[
+        "single spac",
+        "single line spac",
+        "interlineado sencillo",
+        "interlineado simple",
+        "interligne simple",
+        "einzeilig",
+    ];
+    const DOUBLE: &[&str] = &[
+        "double spac",
+        "double line spac",
+        "interlineado doble",
+        "doble espacio",
+        "interligne double",
+        "double interligne",
+        "doppelzeilig",
+    ];
+    let text = assignment.to_lowercase().replace(['-', '\u{2011}'], " ");
+    let has = |names: &[&str]| names.iter().any(|n| text.contains(n));
+    match (has(SINGLE), has(DOUBLE)) {
+        (true, false) => (500, 500),
+        (false, true) => (250, 250),
+        _ => (250, 500),
+    }
+}
+
+/// How a draft misses the stated number of pages.
+pub(crate) struct PageGap {
+    pub(crate) pages: u64,
+    pub(crate) words_per_page: usize,
+    pub(crate) bound: u64,
+    pub(crate) over: bool,
+}
+
+/// `None` while the draft can still fit the stated pages with the spacing it may have.
+pub(crate) fn page_gap(
+    words: usize,
+    rules: &crate::schema::FormatRules,
+    assignment: &str,
+) -> Option<PageGap> {
+    let (fewest, most) = words_per_page(assignment);
+    let gap = |words_per_page: usize, bound: u64, over: bool| {
+        let pages = estimate_pages_ceil(words, words_per_page) as u64;
+        (if over { pages > bound } else { pages < bound }).then_some(PageGap {
+            pages,
+            words_per_page,
+            bound,
+            over,
+        })
+    };
+    rules
+        .page_count_max
+        .and_then(|max| gap(most, max, true))
+        .or_else(|| rules.page_count_min.and_then(|min| gap(fewest, min, false)))
+}
+
 /// Extracts Markdown ATX headings (`#`..`######`), Setext headings (`===`/`---`),
 /// and top-level `Part N:` / `Section N:` lines.
 #[must_use]

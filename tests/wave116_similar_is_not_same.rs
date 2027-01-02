@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use homeworky::deliver::{
     ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
-    run_pipeline_with_policy_and_progress,
+    run_pipeline_with_policy_and_progress, run_retune_with_mode,
 };
 use homeworky::harness::{HarnessConfig, HarnessRunResult, run_student_agent_harness};
 use homeworky::intake::{IntakeRequest, IntakeResult, IntakeSource, run_intake};
@@ -217,7 +217,9 @@ fn inserting_a_parallel_paragraph_keeps_the_existing_one() {
     let text = draft(&res);
     assert!(text.contains(&format!("{TRIAL_1}\n\n{TRIAL_2}")), "{text}");
     assert!(
-        route.reply(2).contains("text was kept"),
+        route
+            .reply(2)
+            .contains("worded like [P1] in 'Trials'. Both are kept"),
         "{}",
         route.reply(2)
     );
@@ -225,19 +227,157 @@ fn inserting_a_parallel_paragraph_keeps_the_existing_one() {
 }
 
 #[test]
-fn an_insertion_that_replaces_says_so() {
+fn an_insertion_always_inserts() {
     let j = job("insert-longer", LAB);
     let longer = format!("{TRIAL_1} We rinsed the flask afterwards.");
     let route = Scripted::new(vec![
         write("Trials", TRIAL_1),
         edit("P1", "insert_after", &longer),
+        edit("P1", "delete", ""),
     ]);
     let res = run(&j, &route, None);
-    assert_eq!(draft(&res).matches("fizzed at once").count(), 1);
     let reply = route.reply(2);
     assert!(
-        reply.contains("nothing was inserted") && !reply.contains("Applied insert_after"),
+        reply.contains("Applied insert_after") && reply.contains("Both are kept"),
         "{reply}"
+    );
+    // The writer can then remove one by name.
+    assert_eq!(draft(&res).matches("fizzed at once").count(), 1);
+    assert!(draft(&res).contains("rinsed the flask"));
+}
+
+const CONTROL: &str = "We filled a beaker with 200 mL of tap water and heated it on the same plate until it boiled. A thermometer hung in the middle of the beaker, and one of us read it every minute while another wrote the numbers down. The water boiled at 100 degrees.";
+const SEEDLINGS: &str = "The seedlings on the window shelf were watered every second morning and turned a little so that all leaves got light. After two weeks we measured each of them with a ruler and wrote the heights in a table.";
+
+/// Each pair says different things in nearly the same words.
+fn parallel_pairs() -> Vec<(&'static str, String, &'static str, String)> {
+    vec![
+        (
+            "Control run",
+            CONTROL.into(),
+            "Run with salt",
+            CONTROL.replace("tap water", "tap water with 5 g of salt"),
+        ),
+        (
+            "Plants in light",
+            SEEDLINGS.into(),
+            "Plants in darkness",
+            SEEDLINGS
+                .replace("on the window shelf", "in the closed cupboard")
+                .replace(" so that all leaves got light", ""),
+        ),
+        (
+            "Seedlings",
+            SEEDLINGS.into(),
+            "Mushrooms",
+            SEEDLINGS.replace("seedlings", "mushrooms"),
+        ),
+        (
+            "City",
+            "Most people over sixty voted in the autumn election, and the clerks counted the ballots in the town hall until late at night before the result was read out on the steps.".into(),
+            "Country",
+            "Most people over sixty did not vote in the autumn election, and the clerks counted the ballots in the town hall until late at night before the result was read out on the steps.".into(),
+        ),
+    ]
+}
+
+#[test]
+fn a_section_that_looks_alike_is_never_overwritten() {
+    for (first, a, second, b) in parallel_pairs() {
+        // As sections.
+        let j = job("pair-sections", "Write a report about our observations.");
+        let route = Scripted::new(vec![write(first, &a), write(second, &b)]);
+        let res = run(&j, &route, None);
+        let text = draft(&res);
+        assert!(text.contains(&format!("## {first}\n\n{a}")), "{text}");
+        assert!(text.contains(&format!("## {second}\n\n{b}")), "{text}");
+        assert!(!res.rolled_back_to_best);
+        assert!(res.checks_passed, "{second}: {:?}", res.open_problems);
+        assert!(
+            route.reply(2).contains("Both are kept"),
+            "{}",
+            route.reply(2)
+        );
+
+        // In a retune.
+        let j = job("pair-retune", "Write a report about our observations.");
+        run(&j, &Scripted::new(vec![write(first, &a)]), None);
+        let res = run(
+            &j,
+            &Scripted::new(vec![write(second, &b)]),
+            Some(&format!("Add a section '{second}' after '{first}'.")),
+        );
+        let text = draft(&res);
+        assert!(text.contains(&format!("## {first}\n\n{a}")), "{text}");
+        assert!(text.contains(&format!("## {second}\n\n{b}")), "{text}");
+        assert!(res.checks_passed, "{second}: {:?}", res.open_problems);
+    }
+}
+
+#[test]
+fn a_paragraph_that_looks_alike_is_never_rolled_back() {
+    // The last pairs come first: they used to be kept at first and rolled back at the end.
+    for (_, a, second, b) in parallel_pairs().into_iter().rev() {
+        let j = job("pair-paragraphs", "Write a report about our observations.");
+        let route = Scripted::new(vec![
+            write("Observations", &a),
+            edit("P1", "insert_after", &b),
+        ]);
+        let res = run(&j, &route, None);
+        assert!(
+            draft(&res).contains(&format!("{a}\n\n{b}")),
+            "{}",
+            draft(&res)
+        );
+        assert!(!res.rolled_back_to_best);
+        assert!(res.checks_passed, "{second}: {:?}", res.open_problems);
+    }
+}
+
+#[test]
+fn one_of_two_sections_that_look_alike_can_be_deleted_by_name() {
+    let j = job("delete-twin", "Write a report about our observations.");
+    let route = Scripted::new(vec![
+        write("Seedlings", SEEDLINGS),
+        write("Plants", &format!("{SEEDLINGS} Nobody forgot a day.")),
+        edit("P1", "delete", ""),
+    ]);
+    let res = run(&j, &route, None);
+    let text = draft(&res);
+    assert!(!text.contains("## Seedlings"), "{}", route.reply(3));
+    assert!(text.contains("Nobody forgot a day."), "{text}");
+    assert!(!res.rolled_back_to_best);
+}
+
+#[test]
+fn a_text_for_another_paragraph_needs_a_second_call() {
+    let j = job("wrong-target", "Write a report about our observations.");
+    let other = SEEDLINGS.replace("two weeks", "three weeks");
+    let calls = || {
+        vec![
+            write("Water", CONTROL),
+            write("Plants", SEEDLINGS),
+            edit("P1", "replace", &other),
+        ]
+    };
+    let route = Scripted::new(calls());
+    let res = run(&j, &route, None);
+    assert!(
+        route.reply(3).contains("send the same call again"),
+        "{}",
+        route.reply(3)
+    );
+    assert!(draft(&res).contains(CONTROL));
+    assert!(res.checks_passed, "{:?}", res.open_problems);
+
+    let j = job("meant-target", "Write a report about our observations.");
+    let mut twice = calls();
+    twice.push(edit("P1", "replace", &other));
+    let res = run(&j, &Scripted::new(twice), None);
+    assert!(
+        draft(&res).contains(&format!("## Water\n\n{other}")),
+        "{}",
+        draft(&res)
     );
 }
 
@@ -347,6 +487,19 @@ fn names_that_look_like_a_source_are_left_alone() {
         include_str!("../examples/18-undergrad-economics-policy-brief-en.md"),
     );
     let body = "The valves between the chambers close, and this makes the first heart sound (S1). In a dye, light lifts an electron into the excited singlet state (S1), which lasts for nanoseconds.";
+    for body in [
+        body,
+        "The valves make two sounds. First tone (S1). Second tone (S2).",
+        "Der erste Ton ist dumpf. Man nennt ihn erster Herzton (S1), und er ist leise.",
+        "Light lifts the electron to an excited level (S1). It then falls back.",
+    ] {
+        let j = job(
+            "heart-again",
+            include_str!("../examples/18-undergrad-economics-policy-brief-en.md"),
+        );
+        let (text, _) = deliver(&j, &Scripted::new(vec![write("Answer", body)]));
+        assert!(text.contains(body), "{text}");
+    }
     let (text, handoff) = deliver(&j, &Scripted::new(vec![write("Answer", body)]));
     assert!(text.contains(body), "{text}");
     assert!(!handoff.contains("unsupported citation"), "{handoff}");
@@ -476,6 +629,160 @@ fn a_request_that_was_not_carried_out_is_reported() {
     );
 }
 
+const PARAGRAPHS: [&str; 3] = [
+    "Nobody knows who built the first lighthouse on the northern cape, although two letters mention a fire kept there by monks.",
+    "Fishermen paid for the second tower with a tax on herring, which the town council renewed every spring for thirty years.",
+    "Visitors now climb the stairs for the view, and a small museum in the cellar shows the old lamp and its brass clockwork.",
+];
+
+fn three_paragraphs(tag: &str) -> Job {
+    let j = job(
+        tag,
+        "Explain the history.\n\nThere were 36 ships and 48 sailors.",
+    );
+    let first = format!("{} It served 36 ships.", PARAGRAPHS[0]);
+    let second = format!("{} It warned 48 sailors.", PARAGRAPHS[1]);
+    let body = [first.as_str(), &second, PARAGRAPHS[2]].join("\n\n");
+    run(&j, &Scripted::new(vec![write("History", &body)]), None);
+    j
+}
+
+fn not_made(res: &HarnessRunResult) -> usize {
+    res.open_problems
+        .iter()
+        .filter(|p| p.contains("was tried but not made"))
+        .count()
+}
+
+#[test]
+fn a_refused_request_stays_open_when_its_neighbour_is_edited() {
+    // Another paragraph of the same section is edited after the refusal.
+    let j = three_paragraphs("open-after-edit");
+    let shorter = "Visitors now climb the stairs for the view over the cape.";
+    let route = Scripted::new(vec![
+        edit("P2", "delete", ""),
+        edit("P3", "replace", shorter),
+    ]);
+    let res = run(
+        &j,
+        &route,
+        Some("Remove the second paragraph and shorten the third."),
+    );
+    assert!(
+        draft(&res).contains("herring") && draft(&res).contains(shorter),
+        "{}\n{}",
+        draft(&res),
+        route.reply(2)
+    );
+    assert_eq!(not_made(&res), 1, "{:?}", res.open_problems);
+    assert!(!res.checks_passed);
+}
+
+#[test]
+fn two_refused_requests_are_both_reported() {
+    let j = three_paragraphs("open-twice");
+    let route = Scripted::new(vec![edit("P1", "delete", ""), edit("P2", "delete", "")]);
+    let res = run(&j, &route, Some("Remove the first two paragraphs."));
+    assert_eq!(not_made(&res), 2, "{:?}", res.open_problems);
+}
+
+#[test]
+fn an_edit_of_a_paragraph_that_does_not_exist_is_reported() {
+    let j = three_paragraphs("open-unknown");
+    let route = Scripted::new(vec![edit("P9", "delete", "")]);
+    let res = run(&j, &route, Some("Remove the last paragraph."));
+    assert_eq!(not_made(&res), 1, "{:?}", res.open_problems);
+    assert!(!res.checks_passed);
+}
+
+#[test]
+fn a_request_that_was_carried_out_later_is_closed() {
+    // The right paragraph after a wrong ID.
+    let j = three_paragraphs("closed-unknown");
+    let route = Scripted::new(vec![edit("P9", "delete", ""), edit("P3", "delete", "")]);
+    let res = run(&j, &route, Some("Remove the last paragraph."));
+    assert!(!draft(&res).contains("museum"));
+    assert!(res.checks_passed, "{:?}", res.open_problems);
+
+    // After another deletion `P1` names a different paragraph, which must not go unasked.
+    let j = three_paragraphs("moved-id");
+    let route = Scripted::new(vec![
+        edit("P1", "delete", ""),
+        write(
+            "History",
+            &format!(
+                "{} It warned 48 sailors. It served 36 ships.",
+                PARAGRAPHS[1]
+            ),
+        ),
+        edit("P1", "delete", ""),
+    ]);
+    let res = run(&j, &route, Some("Remove the first paragraph."));
+    assert!(draft(&res).contains("herring"), "{}", draft(&res));
+}
+
+#[test]
+fn a_section_can_be_renamed_by_its_present_name() {
+    let brief = "Write about places that change in winter.";
+    let rename = || {
+        (
+            "write_section",
+            vec![
+                ("heading", "Early Days".to_owned()),
+                ("rename_from", "Background".to_owned()),
+            ],
+        )
+    };
+    let j = job("rename-by-name", brief);
+    run(&j, &Scripted::new(two_sections()), None);
+    let res = run(
+        &j,
+        &Scripted::new(vec![rename()]),
+        Some("Give the second section a better title."),
+    );
+    let text = draft(&res);
+    assert!(text.contains("## Early Days\n\nNobody knows"), "{text}");
+    assert!(!text.contains("## Background"), "{text}");
+    assert!(res.checks_passed, "{:?}", res.open_problems);
+
+    // Nobody asked for it here.
+    let j = job("rename-unasked", brief);
+    let mut calls = two_sections();
+    calls.push(rename());
+    let res = run(&j, &Scripted::new(calls), None);
+    assert!(draft(&res).contains("## Background"), "{}", draft(&res));
+}
+
+#[test]
+fn the_handoff_names_figures_that_a_retune_dropped() {
+    let j = job("figures-gone", "Write about the bus fares of the city.");
+    let old = "The plan cuts the fare by 60% for two years, from $2.50 to $1.00, and the whole system costs $60.0 million a year to run. Buses are 31% full at noon and carry 1200 riders.";
+    let new = "The plan cuts the fare for two years, down to $1.00, and the whole system costs $60,000,000 a year to run. Buses are 31 percent full at noon and carry 1,200 riders.";
+    let (_, handoff) = deliver(&j, &Scripted::new(vec![write("Plan", old)]));
+    assert!(!handoff.contains("previous version"), "{handoff}");
+    let route = Scripted::new(vec![write("Plan", new)]);
+    let res = run_retune_with_mode(
+        &j.intake.layout,
+        "Make the plan section easier to read.",
+        Some((&route, "writer")),
+        None,
+        &VoiceOptions::default(),
+        ExecutionMode::Agent,
+        None,
+    )
+    .unwrap();
+    let handoff = fs::read_to_string(res.handoff_path).unwrap();
+    assert!(
+        handoff.contains(
+            "- These figures were in the previous version and are not in this one: 60%; $2.50.\n"
+        ),
+        "{handoff}"
+    );
+    let log = fs::read_to_string(j.intake.layout.work_dir().join("harness-session.jsonl")).unwrap();
+    let last = log.lines().rfind(|l| l.contains("checks_passed=")).unwrap();
+    assert!(last.contains("checks_passed=true"), "{last}");
+}
+
 #[test]
 fn no_length_advice_while_the_number_of_parts_is_unknown() {
     let j = job(
@@ -521,13 +828,68 @@ fn a_page_limit_counts_for_the_checks() {
         "pages",
         "Write an essay about winter harbors, maximum 2 pages.",
     );
-    let res = run(&j, &Scripted::new(vec![write("Essay", &filler(70))]), None);
+    let res = run(&j, &Scripted::new(vec![write("Essay", &filler(110))]), None);
     assert!(!res.checks_passed);
     assert!(
         res.open_problems.iter().any(|p| p.contains("limit 2")),
         "{:?}",
         res.open_problems
     );
+}
+
+#[test]
+fn page_limits_follow_the_line_spacing() {
+    // Ten words a sentence, and two for the title and heading marks at most.
+    for (tag, brief, sentences, problem) in [
+        (
+            "single",
+            "Write an essay about winter, 1-2 pages single-spaced.",
+            64,
+            false,
+        ),
+        (
+            "single-long",
+            "Write an essay about winter, 1-2 pages single-spaced.",
+            110,
+            true,
+        ),
+        (
+            "double",
+            "Write an essay about winter, 1-2 pages double-spaced.",
+            64,
+            true,
+        ),
+        (
+            "unknown",
+            "Write an essay about winter, 1-2 pages.",
+            64,
+            false,
+        ),
+        (
+            "unknown-long",
+            "Write an essay about winter, 1-2 pages.",
+            110,
+            true,
+        ),
+    ] {
+        let j = job(tag, brief);
+        let res = run(
+            &j,
+            &Scripted::new(vec![write("Essay", &filler(sentences))]),
+            None,
+        );
+        assert_eq!(
+            res.open_problems.iter().any(|p| p.contains("page(s)")),
+            problem,
+            "{tag}: {:?}",
+            res.open_problems
+        );
+        assert_eq!(
+            res.checks_passed, !problem,
+            "{tag}: {:?}",
+            res.open_problems
+        );
+    }
 }
 
 #[test]

@@ -42,7 +42,7 @@ use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry_with_meta};
 use crate::profile::ProfileBind;
 use crate::qa::{detect_stock_phrasing, should_accept_whole_draft_revision};
 use crate::retention::now_epoch_secs;
-use crate::revise::{self, Guard, LedBy, Length, Problem, Revision, Supplied};
+use crate::revise::{self, Guard, LedBy, Length, Problem, Revision, Supplied, Target};
 use crate::routes::{
     ChatMessage, ChatRequest, ChatRole, RouteAdapter, RouteError, ToolDefinition,
     estimate_prompt_tokens,
@@ -587,7 +587,7 @@ pub fn student_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "write_section".into(),
-            description: "Write one '## <heading>' section, or rewrite it when the heading already exists.".into(),
+            description: "Write one '## <heading>' section, or rewrite it when the heading already exists. A new heading always adds a section.".into(),
             parameters: JsonValue::Object(vec![
                 ("type".into(), JsonValue::string("object")),
                 (
@@ -600,6 +600,18 @@ pub fn student_tool_definitions() -> Vec<ToolDefinition> {
                         (
                             "body".into(),
                             JsonValue::Object(vec![("type".into(), JsonValue::string("string"))]),
+                        ),
+                        (
+                            "rename_from".into(),
+                            JsonValue::Object(vec![
+                                ("type".into(), JsonValue::string("string")),
+                                (
+                                    "description".into(),
+                                    JsonValue::string(
+                                        "Only when the student asks to rename a section: its present heading.",
+                                    ),
+                                ),
+                            ]),
                         ),
                     ]),
                 ),
@@ -869,12 +881,12 @@ impl DraftWorkspace {
         }
     }
 
+    /// Writes the section `heading`. `renames` is the place of a section that takes this name.
     fn upsert_section(
         &mut self,
         heading: &str,
         body: &str,
-        supplied: &Supplied,
-        rename: bool,
+        renames: Option<usize>,
     ) -> Result<usize, String> {
         let stripped = heading.trim().trim_start_matches('#').trim();
         let clean_heading = clean_display_heading(stripped);
@@ -896,25 +908,10 @@ impl DraftWorkspace {
         if body_clean.is_empty() {
             return Err("section body cannot be empty".into());
         }
-        if let Some((idx, existing)) = self
-            .sections
-            .iter_mut()
-            .enumerate()
-            .find(|(_, s)| s.title.eq_ignore_ascii_case(&clean_heading))
-        {
-            existing.title = clean_heading;
-            existing.body = body_clean;
-            return Ok(idx + 1);
-        }
-        // The same section under a new name replaces the old one instead of repeating it.
-        // Only the student may rename a section.
-        if let Some(idx) =
-            revise::renamed_section(&self.pairs(), &clean_heading, &body_clean, supplied)
-        {
+        // Only the section that the call names changes, however much another one looks like it.
+        if let Some(idx) = self.find(&clean_heading).or(renames) {
+            self.sections[idx].title = clean_heading;
             self.sections[idx].body = body_clean;
-            if rename {
-                self.sections[idx].title = clean_heading;
-            }
             return Ok(idx + 1);
         }
         if self.sections.len() >= MAX_DRAFT_SECTIONS {
@@ -929,11 +926,17 @@ impl DraftWorkspace {
         Ok(self.sections.len())
     }
 
-    fn pairs(&self) -> Vec<(&str, &str)> {
+    /// Places of a section's paragraphs among all paragraphs of the draft.
+    fn paragraphs_of(&self, section: usize) -> std::ops::Range<usize> {
+        let count = |s: &DraftSection| IndexedDocument::parse(&s.body).paragraph_ids().len();
+        let start = self.sections[..section].iter().map(count).sum();
+        start..start + count(&self.sections[section])
+    }
+
+    fn find(&self, title: &str) -> Option<usize> {
         self.sections
             .iter()
-            .map(|s| (s.title.as_str(), s.body.as_str()))
-            .collect()
+            .position(|s| s.title.eq_ignore_ascii_case(title))
     }
 
     /// The whole draft as Markdown, exactly as it is written to disk.
@@ -1045,6 +1048,8 @@ struct CheckVerdict {
     failure_summary: String,
     /// Hard failures other than length.
     content_failures: usize,
+    /// Those of them that are repeated paragraphs.
+    duplicates: usize,
     /// Sections that are mostly quotation.
     quoted_sections: usize,
     /// Words outside the stated range.
@@ -1094,7 +1099,8 @@ impl CheckVerdict {
         (
             std::cmp::Reverse(sections),
             cut_short,
-            self.content_failures,
+            // Going back to an older draft is no way to remove a repeat: it takes more with it.
+            self.content_failures - self.duplicates,
             self.quoted_sections,
             self.length_gap,
         )
@@ -1117,10 +1123,19 @@ pub(crate) fn open_problems_for_handoff(
         fs::read_to_string(not_applied_path(layout))
             .unwrap_or_default()
             .lines()
-            .take(4)
+            .take(8)
             .map(|line| bounded_unicode_excerpt(line, 400)),
     );
     out
+}
+
+/// What the student may want to look at after an agent run, although nothing is known to be wrong.
+pub(crate) fn notes_for_handoff(layout: &JobLayout, sources: &[SourceRecord]) -> Vec<String> {
+    if !harness_session_path(layout).is_file() {
+        return Vec::new();
+    }
+    let draft = fs::read_to_string(layout.draft_dir().join("full-draft.md")).unwrap_or_default();
+    revise::alike_in_draft(&draft, &Supplied::load(layout, sources))
 }
 
 fn not_applied_path(layout: &JobLayout) -> PathBuf {
@@ -1442,6 +1457,7 @@ fn evaluate_draft_checks(
             report_text: out,
             failure_summary: hard_failures.join("; "),
             content_failures: hard_failures.len(),
+            duplicates: 0,
             quoted_sections: 0,
             length_gap: 0,
             advisories: Vec::new(),
@@ -1472,24 +1488,30 @@ fn evaluate_draft_checks(
             advisories.push(problem.clone());
         }
     }
-    let pages = crate::helpers::estimate_pages_ceil(count_words(&draft), 250) as u64;
-    let page_problem = match (
-        reqs.format_rules.page_count_min,
-        reqs.format_rules.page_count_max,
+    if let Some(gap) = crate::helpers::page_gap(
+        count_words(&draft),
+        &reqs.format_rules,
+        &crate::intake::read_assignment_text(layout),
     ) {
-        (_, Some(max)) if pages > max => Some(("limit", max, "cut to fit")),
-        (Some(min), _) if pages < min => Some(("minimum", min, "explain the main points further")),
-        _ => None,
-    };
-    if let Some((kind, bound, fix)) = page_problem {
         let problem = Problem {
-            what: format!("draft is about {pages} page(s) at 250 words a page, {kind} {bound}"),
-            fix: fix.into(),
+            what: format!(
+                "draft is about {} page(s) at {} words a page, {} {}",
+                gap.pages,
+                gap.words_per_page,
+                if gap.over { "limit" } else { "minimum" },
+                gap.bound
+            ),
+            fix: if gap.over {
+                "cut to fit".into()
+            } else {
+                "explain the main points further".into()
+            },
         };
         let _ = writeln!(out, "  - LENGTH: {}", problem.line());
         advisories.push(problem);
     }
     let (repeated, quoted) = revise::text_problems(&draft, reqs, &Supplied::load(layout, sources));
+    let duplicates = repeated.len();
     let mut fixes: Vec<String> = Vec::new();
     for problem in repeated {
         let _ = writeln!(out, "  - DUPLICATE: {}", problem.line());
@@ -1725,6 +1747,7 @@ fn evaluate_draft_checks(
 
     CheckVerdict {
         content_failures: hard_failures.len() - length_failures,
+        duplicates,
         quoted_sections,
         length_gap: length.gap(),
         advisories,
@@ -2336,21 +2359,54 @@ struct DraftTools<'a> {
     reqs: &'a Requirements,
     sources: &'a [SourceRecord],
     valid_source_ids: &'a HashSet<String>,
+    /// What the student asked for, when they started this run.
+    feedback: Option<&'a str>,
 }
 
 impl DraftTools<'_> {
-    /// Keeps only known citations, written as `[S1]`.
-    fn clean_citations(
-        &self,
-        text: &str,
-        supplied: &Supplied,
-    ) -> (String, Vec<String>, Vec<String>) {
+    /// Keeps only known citations.
+    fn clean_citations(&self, text: &str) -> (String, Vec<String>, Vec<String>) {
         if self.valid_source_ids.is_empty() {
             return (text.to_owned(), Vec::new(), Vec::new());
         }
-        let ids = self.valid_source_ids.iter().map(String::as_str);
-        let text = supplied.normalize_citations(text, ids);
-        filter_citations_to_known_sources(&text, self.valid_source_ids)
+        filter_citations_to_known_sources(text, self.valid_source_ids)
+    }
+
+    /// The section that `write_section` renames. Only the student can ask for that: by name in the
+    /// call, or with feedback that has both names when the text stays the same.
+    fn renamed(
+        &self,
+        workspace: &DraftWorkspace,
+        guard: &Guard,
+        heading: &str,
+        args: &JsonValue,
+    ) -> Result<Option<usize>, String> {
+        let new = clean_display_heading(heading.trim_start_matches('#').trim());
+        let old = args
+            .get_str("rename_from")
+            .map(|s| s.trim().trim_start_matches('#').trim())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(&new));
+        let taken = workspace.find(&new).is_some();
+        if let Some(old) = old {
+            if !guard.is_student_led() {
+                return Err("a section keeps its name unless the student asks for another".into());
+            }
+            if taken {
+                return Err(format!("there is already a section '{new}'"));
+            }
+            return workspace
+                .find(old)
+                .map(Some)
+                .ok_or_else(|| format!("there is no section '{old}' to rename"));
+        }
+        let (Some(feedback), Some(body), false) = (self.feedback, args.get_str("body"), taken)
+        else {
+            return Ok(None);
+        };
+        Ok(workspace
+            .sections
+            .iter()
+            .position(|s| revise::asks_to_rename(feedback, (&s.title, &s.body), (&new, body))))
     }
 
     fn unknown_ids_note(&self, stripped: &[String]) -> String {
@@ -2402,8 +2458,12 @@ impl DraftTools<'_> {
                 "error: edit text exceeds {MAX_SECTION_BODY_BYTES}-byte limit"
             ));
         }
-        let text = self.clean_citations(raw_text, guard.supplied()).0;
+        let text = self.clean_citations(raw_text).0;
         let indexed = IndexedDocument::parse(&before);
+        let Some((section, target)) = revise::paragraph(&indexed, id) else {
+            guard.unknown_paragraph(signature, op, id);
+            return ToolOutcome::refused(&format!("there is no paragraph '{id}'"), &before);
+        };
         let plan = match revise::plan_edit(&indexed, id, op, &text, guard.supplied()) {
             Ok(plan) => plan,
             Err(reason) => return ToolOutcome::refused(&reason, &before),
@@ -2412,14 +2472,17 @@ impl DraftTools<'_> {
             before: &before,
             after: &plan.markdown,
             signature,
-            section: revise::section_of(&indexed, plan.replaced.first().map_or(id, |p| p)),
+            section,
+            target: Target::Paragraph(op, target),
+            text: &plan.text,
             completes: false,
             objection: should_accept_whole_draft_revision(&before, &plan.markdown, self.reqs).err(),
+            unclear: plan.unclear.clone(),
         };
         if let Some(reason) = guard.refusal(&change, self.reqs) {
             return ToolOutcome::refused(&reason, &before);
         }
-        // Only a confirmed deletion can get here with an emptied section.
+        // A deletion that was confirmed, or of text that looks like other text, can empty a section.
         let revised = revise::without_emptied_section(&before, &plan.markdown);
         if let Err(err) = write_atomic(&draft_path, revised.as_bytes()) {
             return ToolOutcome::unchanged(format!("error writing updated draft: {err}"));
@@ -2433,34 +2496,15 @@ impl DraftTools<'_> {
         };
         let _ = record.write_stage_edits(self.layout, "harness");
         workspace.sync_from_markdown(&revised);
-        let target = if plan.redirected {
-            format!(
-                "Your text rewrites {}, so it replaced that text and {}.",
-                plan.replaced
-                    .iter()
-                    .map(|p| format!("[{p}]"))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                if op == EditOp::InsertAfter {
-                    "nothing was inserted".to_owned()
-                } else {
-                    format!("not only [{id}]")
-                }
-            )
-        } else {
-            format!("Applied {} to [{id}].", op.as_str())
-        };
         let mut note = format!(
-            "{target} Draft went from {} to {} words.",
+            "Applied {} to [{}]. Draft went from {} to {} words.",
+            op.as_str(),
+            id.trim_matches(['[', ']']),
             count_words(&before),
             count_words(&revised)
         );
-        if !plan.kept.is_empty() {
-            let _ = write!(
-                note,
-                " It is worded like [{}] but differs in facts or names, so that text was kept. Delete it if you meant to replace it.",
-                plan.kept.join("], [")
-            );
+        if let Some(alike) = revise::alike_note(&revised, &plan.text, &plan.new, guard.supplied()) {
+            let _ = write!(note, " {alike}. {}.", revise::paragraph_map(&revised));
         }
         note.push_str(&instant_section_micro_check(
             self.layout,
@@ -2493,10 +2537,15 @@ impl DraftTools<'_> {
         else {
             return ToolOutcome::unchanged("error: write_section requires non-empty 'heading'");
         };
+        let renames = match self.renamed(workspace, guard, heading, args) {
+            Ok(renames) => renames,
+            Err(reason) => return ToolOutcome::refused(&reason, &workspace.assemble()),
+        };
         let Some(raw_body) = args
             .get_str("body")
             .map(str::trim)
             .filter(|s| !s.is_empty())
+            .or_else(|| renames.map(|at| workspace.sections[at].body.as_str()))
         else {
             return ToolOutcome::unchanged("error: write_section requires non-empty 'body'");
         };
@@ -2510,19 +2559,13 @@ impl DraftTools<'_> {
         let stripped_heading = heading.trim().trim_start_matches('#').trim();
         let clean_heading_display = clean_display_heading(stripped_heading);
         let normalized_body = strip_reference_wrapper(raw_body);
-        let (cleaned, verified, stripped) =
-            self.clean_citations(&normalized_body, guard.supplied());
+        let (cleaned, verified, stripped) = self.clean_citations(&normalized_body);
         let before = workspace.assemble();
         let mut candidate = DraftWorkspace {
             title: workspace.title.clone(),
             sections: workspace.sections.clone(),
         };
-        let sec_num = match candidate.upsert_section(
-            heading,
-            &cleaned,
-            guard.supplied(),
-            guard.is_student_led(),
-        ) {
+        let sec_num = match candidate.upsert_section(heading, &cleaned, renames) {
             Ok(n) => n,
             Err(err) => return ToolOutcome::unchanged(format!("error: {err}")),
         };
@@ -2534,21 +2577,17 @@ impl DraftTools<'_> {
                     after: &candidate.assemble(),
                     signature,
                     section: &workspace.sections[sec_num - 1].title,
+                    target: Target::Section(&workspace.sections[sec_num - 1].title),
+                    text: &cleaned,
                     completes: open.names(&workspace.sections[sec_num - 1].title),
                     objection: None,
+                    unclear: None,
                 },
                 reqs,
             )
         {
             return ToolOutcome::refused(&reason, &before);
         }
-        let alike = (candidate.sections.len() > workspace.sections.len())
-            .then(|| {
-                let new = &candidate.sections[sec_num - 1];
-                revise::section_alike(&workspace.pairs(), &new.title, &new.body, guard.supplied())
-                    .map(str::to_owned)
-            })
-            .flatten();
         let assembled = match candidate.write_to_disk(layout) {
             Ok(a) => a,
             Err(err) => return ToolOutcome::unchanged(format!("error writing section: {err}")),
@@ -2564,11 +2603,13 @@ impl DraftTools<'_> {
             "Saved section #{sec_num} '## {clean_heading_display}' ({} words in section; {total_words} words total{budget_progress}).",
             count_words(&cleaned),
         );
-        if let Some(title) = alike {
-            let _ = write!(
-                note,
-                " It is worded like section '{title}' but differs in facts or names, so both are kept."
-            );
+        if let Some(alike) = revise::alike_note(
+            &assembled,
+            &cleaned,
+            &workspace.paragraphs_of(sec_num - 1),
+            guard.supplied(),
+        ) {
+            let _ = write!(note, " {alike}. {}.", revise::paragraph_map(&assembled));
         }
         if !verified.is_empty() {
             let _ = write!(note, " Valid citations kept: {}.", verified.join(", "));
@@ -2761,6 +2802,10 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         reqs,
         sources: &sources,
         valid_source_ids: &valid_source_ids,
+        feedback: cfg
+            .retune_feedback
+            .as_deref()
+            .filter(|_| guard.is_student_led()),
     };
     let mut open = OpenParts::load(layout, !workspace.sections.is_empty());
     let has_external_readings = sources.iter().any(|s| s.route != "assignment-brief");
@@ -3044,11 +3089,10 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                     },
                 )?;
                 let trimmed = answer.text.trim();
-                let cleaned = tools.clean_citations(trimmed, guard.supplied()).0;
+                let cleaned = tools.clean_citations(trimmed).0;
                 let parsed = parse_sections_from_markdown(&cleaned);
                 if parsed.is_empty() {
-                    let _ =
-                        workspace.upsert_section(&reqs.title, &cleaned, guard.supplied(), false);
+                    let _ = workspace.upsert_section(&reqs.title, &cleaned, None);
                 } else {
                     workspace.sections = parsed;
                 }
@@ -3378,7 +3422,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         )?;
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let raw_text = answer.text.trim();
-        let cleaned = tools.clean_citations(raw_text, guard.supplied()).0;
+        let cleaned = tools.clean_citations(raw_text).0;
         let parsed = parse_sections_from_markdown(&cleaned);
         if parsed.is_empty() {
             let body = if cleaned.is_empty() {
@@ -3386,7 +3430,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
             } else {
                 cleaned
             };
-            let _ = workspace.upsert_section(&reqs.title, &body, guard.supplied(), false);
+            let _ = workspace.upsert_section(&reqs.title, &body, None);
         } else {
             workspace.sections = parsed;
         }
@@ -3414,7 +3458,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
     let mut final_check =
         evaluate_draft_checks(layout, reqs, &sources, &JsonValue::Object(Vec::new()));
     let mut rolled_back_to_best = false;
-    let mut not_applied: Vec<String> = guard.not_applied().into_iter().collect();
+    let mut not_applied: Vec<String> = guard.not_applied();
     if let Some(best) = best_snapshot
         && !best.sections.is_empty()
         && {

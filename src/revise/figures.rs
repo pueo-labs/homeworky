@@ -1,86 +1,10 @@
-//! Tells a rewrite of a text from new text that is only worded alike.
-//!
-//! Similar is not the same. Two trials of one experiment, or two verses, share most of their words
-//! and still say different things. Text counts as a rewrite only when it carries the same facts.
-
-use std::collections::{BTreeSet, HashMap};
+//! Figures in a text, compared by value, and corrections from one figure to another.
 
 use super::{share, words_of};
 
 /// Sentences and words compared, so that a huge paragraph stays cheap.
 const MAX_SENTENCES: usize = 40;
 const MAX_WORDS: usize = 80;
-/// Words that carry no subject, so swapping them says nothing.
-const COMMON: &[&str] = &[
-    "the", "and", "this", "that", "these", "those", "with", "for", "but", "its", "can", "may",
-    "was", "were", "are", "has", "had", "have", "will", "would", "could", "should", "which",
-    "from", "into", "they", "their", "also", "been", "it", "a", "an", "of", "in", "on", "to",
-];
-
-/// How a text relates to another one that is worded alike.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Relation {
-    /// The same facts, said again.
-    Rewrite,
-    /// Single words differ in a way that may be a new subject or only a synonym.
-    Unsure,
-    /// Other figures, names or labels.
-    NewText,
-}
-
-/// Compares `new` with `old`, sentence by sentence.
-pub(super) fn relation(old: &str, new: &str) -> Relation {
-    let (olds, news) = (sentences(old), sentences(new));
-    let names = !capitalizes_nouns(old) && !capitalizes_nouns(new);
-    let (old_all, new_all): (BTreeSet<String>, BTreeSet<String>) = (
-        words_of(old).into_iter().collect(),
-        words_of(new).into_iter().collect(),
-    );
-    let mut swaps: HashMap<(String, String), usize> = HashMap::new();
-    let mut only_swaps = true;
-    for a in &olds {
-        let Some((b, hunks)) = counterpart(a, &news, 4) else {
-            only_swaps = false;
-            continue;
-        };
-        let (fa, fb) = (sentence_figures(a), sentence_figures(b));
-        if !missing(&fa, &fb).is_empty() && !missing(&fb, &fa).is_empty() {
-            return Relation::NewText;
-        }
-        if names {
-            let (na, nb) = (names_in(a), names_in(b));
-            if na.difference(&nb).next().is_some() && nb.difference(&na).next().is_some() {
-                return Relation::NewText;
-            }
-        }
-        for (gone, added) in hunks {
-            if gone.is_empty() || added.is_empty() || gone.len().max(added.len()) > 3 {
-                only_swaps = false;
-                continue;
-            }
-            let telling = |words: &[String], other: &BTreeSet<String>| {
-                words
-                    .iter()
-                    .find(|w| {
-                        w.chars().count() >= 3
-                            && !COMMON.contains(&w.as_str())
-                            && !other.contains(*w)
-                    })
-                    .cloned()
-            };
-            if let (Some(x), Some(y)) = (telling(&gone, &new_all), telling(&added, &old_all)) {
-                *swaps.entry((x, y)).or_default() += 1;
-            }
-        }
-    }
-    // One subject that takes the place of another every time, or a text that is the same but for
-    // single words.
-    if swaps.values().any(|n| *n >= 2) || (only_swaps && !swaps.is_empty()) {
-        Relation::Unsure
-    } else {
-        Relation::Rewrite
-    }
-}
 
 /// Assignment figures that `after` puts in the place of another figure, by the figure replaced.
 /// `known` says whether the assignment gives a figure.
@@ -93,7 +17,7 @@ pub(super) fn corrected_figures(
     let changed: Vec<&str> = news.iter().copied().filter(|s| !olds.contains(s)).collect();
     let mut out = Vec::new();
     for a in olds.iter().filter(|s| !news.contains(s)) {
-        let Some((b, _)) = counterpart(a, &changed, 2) else {
+        let Some(b) = counterpart(a, &changed) else {
             continue;
         };
         let (fa, fb) = (sentence_figures(a), sentence_figures(b));
@@ -105,23 +29,18 @@ pub(super) fn corrected_figures(
     out
 }
 
-/// The sentence of `pool` that says the same as `sentence`, and the words that differ.
-#[allow(clippy::type_complexity)]
-fn counterpart<'a>(
-    sentence: &str,
-    pool: &[&'a str],
-    min_shared: usize,
-) -> Option<(&'a str, Vec<(Vec<String>, Vec<String>)>)> {
+/// The sentence of `pool` that shares most of its words with `sentence`, in the same order.
+fn counterpart<'a>(sentence: &str, pool: &[&'a str]) -> Option<&'a str> {
     let a = bounded_words(sentence);
     pool.iter()
         .filter_map(|s| {
             let b = bounded_words(s);
-            let (shared, hunks) = diff(&a, &b);
-            let close = shared >= min_shared && share(shared, a.len().min(b.len())) >= 0.6;
-            close.then_some((shared, *s, hunks))
+            let shared = common_words(&a, &b);
+            let close = shared >= 2 && share(shared, a.len().min(b.len())) >= 0.6;
+            close.then_some((shared, *s))
         })
-        .max_by_key(|(shared, _, _)| *shared)
-        .map(|(_, s, hunks)| (s, hunks))
+        .max_by_key(|(shared, _)| *shared)
+        .map(|(_, s)| s)
 }
 
 fn bounded_words(text: &str) -> Vec<String> {
@@ -130,44 +49,25 @@ fn bounded_words(text: &str) -> Vec<String> {
     words
 }
 
-/// Length of the longest common run of words in order, and the differing stretches between them.
-#[allow(clippy::type_complexity)]
-fn diff(a: &[String], b: &[String]) -> (usize, Vec<(Vec<String>, Vec<String>)>) {
-    let mut table = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in (0..a.len()).rev() {
-        for j in (0..b.len()).rev() {
-            table[i][j] = if a[i] == b[j] {
-                table[i + 1][j + 1] + 1
+/// Number of words that two texts have in common, in order.
+fn common_words(a: &[String], b: &[String]) -> usize {
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
+        let mut diagonal = 0;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if x == y {
+                diagonal + 1
             } else {
-                table[i + 1][j].max(table[i][j + 1])
+                above.max(row[j])
             };
+            diagonal = above;
         }
     }
-    let mut hunks = Vec::new();
-    let (mut gone, mut added) = (Vec::new(), Vec::new());
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && a[i] == b[j] {
-            if !gone.is_empty() || !added.is_empty() {
-                hunks.push((std::mem::take(&mut gone), std::mem::take(&mut added)));
-            }
-            i += 1;
-            j += 1;
-        } else if j == b.len() || (i < a.len() && table[i + 1][j] >= table[i][j + 1]) {
-            gone.push(a[i].clone());
-            i += 1;
-        } else {
-            added.push(b[j].clone());
-            j += 1;
-        }
-    }
-    if !gone.is_empty() || !added.is_empty() {
-        hunks.push((gone, added));
-    }
-    (table[0][0], hunks)
+    row[b.len()]
 }
 
-pub(super) fn sentences(text: &str) -> Vec<&str> {
+fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();
@@ -186,30 +86,6 @@ pub(super) fn sentences(text: &str) -> Vec<&str> {
     out.retain(|s| !s.is_empty());
     out.truncate(MAX_SENTENCES);
     out
-}
-
-/// Names and single-letter labels, such as `Berlin` or the `B` of `Plant B`. The first word of a
-/// sentence is capitalized anyway.
-fn names_in(sentence: &str) -> BTreeSet<&str> {
-    raw_words(sentence)
-        .skip(1)
-        .filter(|w| *w != "I" && w.chars().next().is_some_and(char::is_uppercase))
-        .collect()
-}
-
-fn raw_words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-}
-
-/// German capitalizes every noun, so a capital letter says nothing about names there.
-fn capitalizes_nouns(text: &str) -> bool {
-    let (mut inner, mut capital) = (0, 0);
-    for sentence in sentences(text) {
-        inner += raw_words(sentence).skip(1).count();
-        capital += names_in(sentence).len();
-    }
-    inner >= 12 && share(capital, inner) > 0.2
 }
 
 /// A number in a text and the values it can stand for: `$14.4M` is 14.4 in a table of millions
@@ -232,9 +108,8 @@ fn missing<'a>(from: &'a [Figure], other: &[Figure]) -> Vec<&'a Figure> {
     from.iter().filter(|f| !f.is_in(other)).collect()
 }
 
-/// Numbers in `text` with at least `min_digits` digits.
-pub(super) fn digits_in(text: &str, min_digits: usize) -> Vec<Figure> {
-    let chars: Vec<char> = text.chars().collect();
+/// Start and end of each number in `chars`.
+fn number_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -251,14 +126,23 @@ pub(super) fn digits_in(text: &str, min_digits: usize) -> Vec<Figure> {
             i += 1;
         }
         // `H2` and `S1` are names, not figures.
-        if start > 0 && chars[start - 1].is_alphabetic() && chars[start - 1].is_ascii() {
-            continue;
+        if start == 0 || !chars[start - 1].is_ascii_alphabetic() {
+            out.push((start, i));
         }
-        let raw: String = chars[start..i].iter().collect();
+    }
+    out
+}
+
+/// Numbers in `text` with at least `min_digits` digits.
+pub(super) fn digits_in(text: &str, min_digits: usize) -> Vec<Figure> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    for (start, end) in number_spans(&chars) {
+        let raw: String = chars[start..end].iter().collect();
         if raw.chars().filter(char::is_ascii_digit).count() >= min_digits {
             let written = canonical_figure(&raw);
             let mut values = vec![written.clone()];
-            if let Some(places) = scale_after(&chars[i..]) {
+            if let Some(places) = scale_after(&chars[end..]) {
                 values.push(shifted(&written, places));
             }
             out.push(Figure { written, values });
@@ -409,4 +293,114 @@ fn canonical_figure(raw: &str) -> String {
     } else {
         plain
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Figures that a revision dropped
+// ---------------------------------------------------------------------------------------------
+
+const PERCENT: &str = "%";
+const CURRENCIES: &[char] = &['$', '\u{20ac}', '\u{a3}', '\u{a5}'];
+const UNITS: &[&str] = &[
+    "mg", "g", "kg", "ml", "l", "mm", "cm", "m", "km", "mol", "mmol", "s", "ms", "min", "h", "j",
+    "kj", "n", "pa", "kpa", "w", "kw", "v", "hz", "\u{b0}c", "\u{b0}f",
+];
+
+/// A number as the reader sees it, with its unit.
+struct Measured {
+    /// For example `60%`, `$60.0 million` or `25 mL`.
+    shown: String,
+    unit: Option<String>,
+    values: Vec<String>,
+}
+
+impl Measured {
+    /// Whether `other` states the same amount. A percentage is never the same as another number,
+    /// and a number without a known unit may stand for the same number with one.
+    fn same_as(&self, other: &Self) -> bool {
+        let units = match (&self.unit, &other.unit) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            (Some(u), None) | (None, Some(u)) => u != PERCENT,
+        };
+        units && self.values.iter().any(|v| other.values.contains(v))
+    }
+}
+
+fn measured(text: &str) -> Vec<Measured> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<Measured> = Vec::new();
+    for (start, end) in number_spans(&chars) {
+        let raw: String = chars[start..end].iter().collect();
+        let value = canonical_figure(&raw);
+        let rest = &chars[end..];
+        let gap = usize::from(matches!(rest.first(), Some(' ' | '\u{a0}' | '\u{202f}')));
+        let word: String = rest[gap.min(rest.len())..]
+            .iter()
+            .take(12)
+            .take_while(|c| c.is_alphabetic() || **c == '%' || **c == '\u{b0}')
+            .collect();
+        let scale = scale_after(rest);
+        let currency = start
+            .checked_sub(1)
+            .map(|at| chars[at])
+            .filter(|c| CURRENCIES.contains(c));
+        let known_unit = UNITS.contains(&word.to_lowercase().as_str());
+        let unit = if scale == Some(-2) {
+            Some(PERCENT.to_owned())
+        } else if let Some(sign) = currency {
+            Some(sign.to_string())
+        } else {
+            known_unit.then(|| word.to_lowercase())
+        };
+        let mut shown: String = currency.into_iter().collect();
+        shown.push_str(&raw);
+        if scale.is_some() || known_unit {
+            shown.extend(&rest[..gap]);
+            shown.push_str(&word);
+        }
+        let mut values = vec![value.clone()];
+        // A percentage keeps its own number: 60% is not 0.6 of something else.
+        if let Some(places) = scale.filter(|p| *p > 0) {
+            let full = shifted(&value, places);
+            if unit.is_some() {
+                values = vec![full];
+            } else {
+                values.push(full);
+            }
+        }
+        out.push(Measured {
+            shown,
+            unit,
+            values,
+        });
+    }
+    let words = words_of(text);
+    out.extend(words.iter().enumerate().filter_map(|(i, w)| {
+        let value = number_word(w)?.to_string();
+        let percent = words
+            .get(i + 1)
+            .is_some_and(|n| n.starts_with("percent") || n.starts_with("prozent"));
+        Some(Measured {
+            shown: w.clone(),
+            unit: percent.then(|| PERCENT.to_owned()),
+            values: vec![value],
+        })
+    }));
+    out
+}
+
+/// Figures of `before` that `after` no longer states, as they were written. Small bare numbers
+/// are left out, because they mostly count or order things.
+pub(super) fn dropped_figures(before: &str, after: &str) -> Vec<String> {
+    let now = measured(after);
+    let mut out: Vec<String> = Vec::new();
+    for old in measured(before) {
+        let telling = old.shown.starts_with(|c: char| !c.is_alphabetic())
+            && (old.unit.is_some() || old.values[0].len() >= 2);
+        if telling && !now.iter().any(|new| old.same_as(new)) && !out.contains(&old.shown) {
+            out.push(old.shown);
+        }
+    }
+    out
 }
