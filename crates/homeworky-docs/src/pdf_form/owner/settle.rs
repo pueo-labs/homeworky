@@ -6,7 +6,7 @@
 
 use super::super::layout::{PageLayout, Rect};
 use super::super::matching::{is_answer_word, is_header_word, strip_letter};
-use super::{COLUMN, Map, NEAR, Numbers, PageMap, Seg, Spot, body};
+use super::{COLUMN, Map, NEAR, Numbers, PageMap, Seg, Spot, body, last_sentence};
 
 impl Map {
     /// Takes back every place on pages where questions and places do not pair up.
@@ -184,6 +184,15 @@ impl Map {
                     .on_page(page)
                     .any(|(_, a)| (a.y - s.y).abs() < 3.0 && s.x0 > a.x0)
         });
+        // The same in one piece with the question: "Ice is hot. True False".
+        let loose = self.on_page(page).any(|(index, _)| {
+            let own = map.segs.iter().filter(|s| s.owner == Some(index));
+            let text: Vec<&str> = own.map(|s| body(s).trim()).collect();
+            let text = text.join(" ");
+            let (tail, finished) = last_sentence(&text);
+            let choices = choices.get(index).copied().unwrap_or(false);
+            finished && !choices && !tail.is_empty() && !tail.starts_with(['(', '['])
+        });
         // Headings side by side, as in "Question   Answer", make the space on the right the place.
         let heads = |t: &Seg| t.y > first + 4.0 && t.anchor.is_none() && !is_header_word(&t.text);
         let table = map.segs.iter().filter(|s| heads(s)).any(|s| {
@@ -192,6 +201,7 @@ impl Map {
                 .any(|t| heads(t) && (t.y - s.y).abs() < 3.0 && t.x0 > s.x1 + NEAR)
         });
         !table
+            && !loose
             && free
             && !extra
             && self.on_page(page).all(|(index, a)| {

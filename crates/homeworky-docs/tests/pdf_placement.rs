@@ -1447,6 +1447,17 @@ fn lookalike_cases() -> Vec<Case> {
         0,
     ));
 
+    let circle = sums_with(90, |s, y, i| {
+        let text = format!("{}. Ice number {i} is hot.   True   False", i + 1);
+        s.text(72, y, 12, &text);
+    });
+    cases.push(case(
+        "words to circle after the question",
+        circle,
+        &[("Ice number 0 is hot. True False", "False", &[])],
+        0,
+    ));
+
     let mut s = Sheet::new();
     s.page()
         .text(72, 660, 12, "1. Write one half as a percent.")
