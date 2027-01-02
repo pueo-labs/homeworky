@@ -813,6 +813,7 @@ fn column_cases() -> Vec<Case> {
     ];
     for (name, heading, heading_x, x, field_x) in [
         ("points close to the question", "Points", 410, 300, 410),
+        ("a highest score as heading", "Out of 5", 302, 180, 300),
         (
             "wide teacher heading",
             "For teacher use only",

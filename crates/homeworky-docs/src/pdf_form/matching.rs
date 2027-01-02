@@ -214,7 +214,9 @@ const OTHER_PEOPLE: [&str; 15] = [
     "friend",
     "instructor",
 ];
-const NOT_ANSWERS: [&str; 26] = [
+const NOT_ANSWERS: [&str; 28] = [
+    "correct",
+    "earned",
     "punkte",
     "punkt",
     "pkt",

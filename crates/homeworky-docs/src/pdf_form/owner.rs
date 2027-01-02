@@ -479,7 +479,7 @@ impl Map {
         if map.foreign_heading(&area, question) {
             return Spot::Other;
         }
-        if gap > NEAR && map.column_heading(&area) {
+        if map.column_heading(&area, gap <= NEAR) {
             return Spot::Unclear;
         }
         if seg.owner.is_none() && is_answer_word(&seg.text) {
@@ -1010,7 +1010,7 @@ impl PageMap {
             let own = gap(area, s);
             // "For teacher use only" can cover more than the column right below it.
             (is_other_person(&s.text) && own < 120.0)
-                || (is_foreign(&s.text)
+                || ((is_foreign(&s.text) || is_score_note(&s.text))
                     && own < 20.0
                     && !self
                         .slots
@@ -1019,12 +1019,20 @@ impl PageMap {
         })
     }
 
-    /// Whether a narrow heading such as "Hours" stands over the column of `area`.
-    fn column_heading(&self, area: &Rect) -> bool {
-        self.headings(area)
+    /// Whether a narrow heading such as "Hours" stands over the column of `area`. With
+    /// `in_table`, only a heading that has another one left of it counts, and not a page title.
+    fn column_heading(&self, area: &Rect, in_table: bool) -> bool {
+        let nearest = self
+            .headings(area)
             .filter(|s| s.x0 >= area.x0 - 20.0 && s.x1 <= area.x1 + 40.0)
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-            .is_some_and(|s| !is_answer_word(&s.text))
+            .min_by(|a, b| a.y.total_cmp(&b.y));
+        nearest.is_some_and(|s| {
+            let row = || {
+                self.headings(area)
+                    .any(|o| (o.y - s.y).abs() < 3.0 && o.x1 < s.x0)
+            };
+            !is_answer_word(&s.text) && (!in_table || row())
+        })
     }
 
     /// Whether the row of `area` starts with text and ends with a blank.
