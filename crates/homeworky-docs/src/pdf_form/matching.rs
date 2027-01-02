@@ -214,7 +214,11 @@ const OTHER_PEOPLE: [&str; 15] = [
     "friend",
     "instructor",
 ];
-const NOT_ANSWERS: [&str; 22] = [
+const NOT_ANSWERS: [&str; 26] = [
+    "punkte",
+    "punkt",
+    "pkt",
+    "pkte",
     "score",
     "points",
     "point",
@@ -252,6 +256,80 @@ pub(super) fn is_foreign(text: &str) -> bool {
     let known =
         |w: &String| OTHER_PEOPLE.contains(&w.as_str()) || NOT_ANSWERS.contains(&w.as_str());
     (words.len() <= 6 && words.iter().any(known)) || words.last().is_some_and(known)
+}
+
+/// Whether the text after a blank says that a score goes there: `out of 4`, `of 2 correct`.
+pub(super) fn is_score_note(text: &str) -> bool {
+    let words = tokens(text);
+    let word = |at: usize| words.get(at).map(String::as_str);
+    let number = |at: usize| word(at).is_some_and(|w| w.parse::<u32>().is_ok());
+    (word(0) == Some("out") && word(1) == Some("of"))
+        || (matches!(word(0), Some("of" | "von" | "sur" | "de")) && number(1))
+}
+
+/// Whether a question asks for something to be drawn or marked and not written.
+pub(super) fn asks_for_drawing(question: &str) -> bool {
+    const VERBS: [&str; 16] = [
+        "draw",
+        "sketch",
+        "shade",
+        "color",
+        "colour",
+        "trace",
+        "plot",
+        "graph",
+        "label",
+        "circle",
+        "underline",
+        "illustrate",
+        "connect",
+        "highlight",
+        "cross",
+        "cut",
+    ];
+    question
+        .split(['.', '?', '!', ':', ')', '\n'])
+        .filter_map(|sentence| {
+            tokens(sentence)
+                .into_iter()
+                .find(|w| number_word(w).is_none())
+        })
+        .any(|first| VERBS.contains(&first.as_str()))
+}
+
+/// Whether a question is about a figure, so that an empty outline near it could be that figure.
+pub(super) fn is_about_a_figure(question: &str) -> bool {
+    const FIGURES: [&str; 26] = [
+        "rectangle",
+        "rectangles",
+        "square",
+        "squares",
+        "triangle",
+        "circle",
+        "diagram",
+        "figure",
+        "figures",
+        "picture",
+        "image",
+        "shape",
+        "shapes",
+        "bar",
+        "bars",
+        "graph",
+        "grid",
+        "chart",
+        "map",
+        "polygon",
+        "cube",
+        "rectangular",
+        "quadrilateral",
+        "drawing",
+        "rechteck",
+        "quadrat",
+    ];
+    tokens(question)
+        .iter()
+        .any(|w| FIGURES.contains(&w.as_str()))
 }
 
 /// Whether a field's name says that it is not for an answer.
@@ -599,12 +677,22 @@ pub(super) fn match_option(answer: &str, options: &[Vec<String>]) -> Option<Matc
     if whole.is_empty() {
         return None;
     }
-    if let Some(index) = only(&|t| plain(t) == whole || plain(strip_letter(t).1) == whole) {
-        return exact(index);
-    }
-    let (mut letter, rest) = strip_letter(answer);
+    let by_text = only(&|t| plain(t) == whole || plain(strip_letter(t).1) == whole);
+    let (mut letter, mut rest) = strip_letter(answer);
     if letter.is_none() && whole.chars().count() == 1 {
         letter = whole.chars().next().filter(char::is_ascii_alphabetic);
+        if letter.is_some() {
+            rest = "";
+        }
+    }
+    if let Some(index) = by_text {
+        // "A" can be the letter of one choice and the text of another.
+        let lettered = letter.and_then(|l| only(&|t| strip_letter(t).0 == Some(l)));
+        return if lettered.is_none_or(|l| l == index) {
+            exact(index)
+        } else {
+            None
+        };
     }
     if let Some(letter) = letter {
         let by_letter = only(&|t| {
@@ -622,7 +710,7 @@ pub(super) fn match_option(answer: &str, options: &[Vec<String>]) -> Option<Matc
                 .iter()
                 .any(|t| test(&plain(strip_letter(t).1)))
         };
-        if rest.is_empty() || rest.chars().eq(std::iter::once(letter)) || own(&|t| t == rest) {
+        if rest.is_empty() || own(&|t| t == rest) {
             return exact(index);
         }
         // The letter names one choice. If the words are not that choice, something is wrong.
@@ -758,6 +846,18 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn scores_and_drawings_are_recognized() {
+        use super::{asks_for_drawing, is_about_a_figure, is_score_note};
+        assert!(is_score_note("out of 4") && is_score_note("of 2 correct"));
+        assert!(!is_score_note("of the cells") && !is_score_note("degrees"));
+        assert!(asks_for_drawing("Draw the flag."));
+        assert!(asks_for_drawing("Look at it. Shade one half."));
+        assert!(!asks_for_drawing("What color is grass?"));
+        assert!(is_about_a_figure("What is the area of the rectangle?"));
+        assert!(!is_about_a_figure("What is 5 squared?"));
+    }
+
     fn clean(answer: &str, prompt: &str) -> String {
         clean_answers(&[(answer, prompt)], &[None]).remove(0)
     }
@@ -811,6 +911,13 @@ mod tests {
             hit(0, false)
         );
         assert_eq!(match_option("x", &options(&["x", "X"])), None);
+        // "A" is the letter of the first choice and the text of the second.
+        let blood = options(&["A) O", "B) A", "C) B", "D) AB"]);
+        assert_eq!(match_option("A", &blood), None);
+        assert_eq!(match_option("A) A", &blood), None);
+        assert_eq!(match_option("A) O", &blood), hit(0, false));
+        assert_eq!(match_option("B) A", &blood), hit(1, false));
+        assert_eq!(match_option("AB", &blood), hit(3, false));
         // A letter and words that disagree, and numbers that only start the same.
         assert_eq!(match_option("a) Paris", &paris), None);
         let numbers = options(&["2", "3", "5", "1"]);

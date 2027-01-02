@@ -22,7 +22,11 @@ const MAX_ALL_CONTENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ALL_OPERATIONS: usize = 1_000_000;
 const MAX_ALL_GLYPHS: usize = 600_000;
 const MAX_ALL_SHAPES: usize = 40_000;
-const MAX_TIME: Duration = Duration::from_secs(30);
+const MAX_TIME: Duration = Duration::from_secs(20);
+/// Most character widths kept for one font.
+const MAX_WIDTHS: usize = 200_000;
+/// What loading one font or form object costs, counted in operations.
+const LOAD_COST: usize = 200;
 const MAX_FORM_DEPTH: usize = 5;
 const MAX_STATE_DEPTH: usize = 256;
 const MAX_PARENTS: usize = 64;
@@ -376,22 +380,32 @@ impl<'a> Font<'a> {
                 .filter(|n| *n <= 0xFFFF)
         };
         let mut i = 0;
+        let mut left = MAX_WIDTHS;
         while i + 1 < entries.len() {
             let Some(start) = cid(&entries[i]) else { break };
-            if let Some(list) = array(doc, &entries[i + 1]) {
-                for (k, w) in list.iter().take(0x1_0000).enumerate() {
+            let list = array(doc, &entries[i + 1]);
+            let count = match (list, cid(&entries[i + 1])) {
+                (Some(list), _) => list.len(),
+                (None, Some(end)) => (end + 1).saturating_sub(start),
+                (None, None) => break,
+            };
+            // A few entries can ask for millions of widths.
+            let Some(rest) = left.checked_sub(count.max(1)) else {
+                self.known = false;
+                return;
+            };
+            left = rest;
+            if let Some(list) = list {
+                for (k, w) in list.iter().enumerate() {
                     self.cid_widths
                         .insert(start + k, number(doc, w).unwrap_or(0.0));
                 }
                 i += 2;
             } else {
-                let (Some(end), Some(w)) = (
-                    cid(&entries[i + 1]),
-                    entries.get(i + 2).and_then(|o| number(doc, o)),
-                ) else {
+                let Some(w) = entries.get(i + 2).and_then(|o| number(doc, o)) else {
                     break;
                 };
-                for code in start..=end {
+                for code in start..start + count {
                     self.cid_widths.insert(code, w);
                 }
                 i += 3;
@@ -552,7 +566,8 @@ impl<'a> Interpreter<'a, '_> {
             return;
         }
         for (step, op) in content.operations.iter().enumerate() {
-            if step % 1024 == 0 && self.budget.is_spent() {
+            // An unreliable page only gets answer pages, so the rest of it does not matter.
+            if !self.reliable || self.budget.spent || (step % 256 == 0 && self.budget.is_spent()) {
                 return;
             }
             if self.glyphs.len() > MAX_GLYPHS
@@ -664,7 +679,13 @@ impl<'a> Interpreter<'a, '_> {
         if let Some(index) = self.font_ids.get(&key) {
             return Some(*index);
         }
-        self.fonts.push(Font::load(self.doc, font));
+        if self.budget.is_spent() {
+            return None;
+        }
+        let loaded = Font::load(self.doc, font);
+        let cost = LOAD_COST + loaded.cid_widths.len() / 10;
+        self.budget.take(cost, |b| &mut b.operations);
+        self.fonts.push(loaded);
         self.font_ids.insert(key, self.fonts.len() - 1);
         Some(self.fonts.len() - 1)
     }
@@ -690,8 +711,15 @@ impl<'a> Interpreter<'a, '_> {
             self.picture(ctm);
             return;
         }
-        let bytes = stream.get_plain_content_with_limit(MAX_CONTENT_BYTES);
-        let (Ok(bytes), true) = (bytes, depth < MAX_FORM_DEPTH) else {
+        if depth >= MAX_FORM_DEPTH {
+            self.reliable = false;
+            return;
+        }
+        // Unpacking is the slow part, so it is paid for before it is done.
+        if self.budget.is_spent() || !self.budget.take(LOAD_COST, |b| &mut b.operations) {
+            return;
+        }
+        let Ok(bytes) = stream.get_plain_content_with_limit(MAX_CONTENT_BYTES) else {
             self.reliable = false;
             return;
         };

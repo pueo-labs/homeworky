@@ -153,8 +153,18 @@ pub(super) fn normalize(text: &str) -> String {
         match ch {
             '\r' | '\n' => out.push('\n'),
             '\u{2080}'..='\u{2089}' => {
-                let digit = u32::from(ch) - 0x2080;
-                out.push(char::from_digit(digit, 10).unwrap_or('0'));
+                let run: String = chars[i..].iter().copied().map_while(lowered).collect();
+                i += run.chars().count();
+                if in_formula(&chars, i - 1) {
+                    out.push_str(&run);
+                } else {
+                    // The lowered 2 in log of 8 to base 2 must not become part of a number.
+                    let _ = write!(out, "_{run}");
+                    if chars.get(i).is_some_and(|c| c.is_alphanumeric()) {
+                        out.push(' ');
+                    }
+                }
+                continue;
             }
             '\t' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => out.push(' '),
             '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FE0E}' | '\u{FE0F}' | '\u{FEFF}' => {}
@@ -167,6 +177,58 @@ pub(super) fn normalize(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+fn lowered(ch: char) -> Option<char> {
+    let digit = u32::from(ch).checked_sub(0x2080).filter(|d| *d < 10)?;
+    char::from_digit(digit, 10)
+}
+
+/// Whether the lowered digit at `at` is part of a chemical formula such as `H2SO4`, where a
+/// digit on the line means the same.
+fn in_formula(chars: &[char], at: usize) -> bool {
+    const ELEMENTS: [&str; 46] = [
+        "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S",
+        "Cl", "Ar", "K", "Ca", "Ti", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "As", "Se", "Br",
+        "Kr", "Rb", "Sr", "Ag", "Cd", "Sn", "Sb", "I", "Xe", "Cs", "Ba", "Pt", "Au", "Hg", "Pb",
+    ];
+    const ALONE: [&str; 9] = ["H2", "N2", "O2", "O3", "F2", "Cl2", "Br2", "I2", "S8"];
+    let part = |c: &char| c.is_ascii_alphabetic() || lowered(*c).is_some() || "()[]".contains(*c);
+    let from = chars[..at]
+        .iter()
+        .rposition(|c| !part(c))
+        .map_or(0, |p| p + 1);
+    let to = chars[at..]
+        .iter()
+        .position(|c| !part(c))
+        .map_or(chars.len(), |p| at + p);
+    let word = &chars[from..to];
+    let plain: String = word.iter().map(|c| lowered(*c).unwrap_or(*c)).collect();
+    if ALONE.contains(&plain.as_str()) {
+        return true;
+    }
+    let mut elements = 0;
+    let mut i = 0;
+    while i < word.len() {
+        if word[i].is_ascii_uppercase() {
+            let two: String = word[i..].iter().take(2).collect();
+            let len = if two.len() == 2 && ELEMENTS.contains(&two.as_str()) {
+                2
+            } else {
+                1
+            };
+            if len == 1 && !ELEMENTS.contains(&word[i].to_string().as_str()) {
+                return false;
+            }
+            elements += 1;
+            i += len;
+        } else if word[i].is_ascii_lowercase() {
+            return false;
+        } else {
+            i += 1;
+        }
+    }
+    elements >= 2
 }
 
 /// Distinct characters of `text` that the pen cannot draw.
@@ -370,6 +432,20 @@ impl PenFonts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lowered_digits_keep_their_meaning() {
+        for (text, drawn) in [
+            ("log\u{2082}8", "log_2 8"),
+            ("101\u{2082}", "101_2"),
+            ("x\u{2081} + x\u{2081}\u{2082}", "x_1 + x_12"),
+            ("H\u{2082}SO\u{2084}", "H2SO4"),
+            ("Ca(OH)\u{2082} + CO\u{2082}", "Ca(OH)2 + CO2"),
+            ("V\u{2081}", "V_1"),
+        ] {
+            assert_eq!(super::normalize(text), drawn);
+        }
+    }
+
     use super::{normalize, show, undrawable, width, wrap};
 
     #[test]

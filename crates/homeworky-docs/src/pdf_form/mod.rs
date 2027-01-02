@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use homeworky::json::{self, JsonValue};
-use homeworky::paths::write_atomic;
+use homeworky::paths::{MAX_TEXT_FILE_BYTES, read_bounded_text_file, write_atomic};
 use lopdf::xref::XrefRecovery;
 use lopdf::{Document, LoadOptions, ObjectId};
 
@@ -43,6 +43,8 @@ const MAX_ANSWERS: usize = 500;
 const MAX_ANSWER_CHARS: usize = 20_000;
 const TOO_COMPLICATED: &str = "This PDF is too complicated to fill in safely. Print or save just \
     the worksheet pages as a new PDF and attach that one.";
+/// The draft's answer list shortens very long answers to 600 characters and ends them in dots.
+const CUT_SHORT: usize = 590;
 /// Most boxes and blanks on one page.
 const MAX_PAGE_SLOTS: usize = 1_000;
 
@@ -136,7 +138,10 @@ impl PdfFillReport {
     /// Whether every answer is at its own place on the worksheet.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.written && self.on_answer_pages.is_empty() && self.not_placed.is_empty()
+        self.written
+            && self.answers_in_place() > 0
+            && self.on_answer_pages.is_empty()
+            && self.not_placed.is_empty()
     }
 
     /// Number of answers, not counting name and date, written on the worksheet itself.
@@ -152,6 +157,9 @@ impl PdfFillReport {
     #[must_use]
     pub fn summary(&self) -> String {
         let mut out = String::new();
+        if self.answers_in_place() == 0 {
+            out.push_str("No answers were written on the worksheet itself.\n\n");
+        }
         let _ = writeln!(
             out,
             "Written on the worksheet: {}",
@@ -264,11 +272,25 @@ struct Item {
 }
 
 /// What to call an answer: the printed question number when it is known. An answer without a
-/// printed question must not borrow the number of a different one.
-fn label_for(index: usize, matched: Option<usize>, anchors: &[Anchor]) -> String {
-    if let Some(anchor) = matched {
-        let part = anchors[anchor].part.map_or_else(String::new, String::from);
-        return format!("Question {}{part}", anchors[anchor].number);
+/// printed question must not borrow the number of a different one, and two questions with the
+/// same number also get their first words.
+fn label_for(index: usize, map: &Map, prompt: &str) -> String {
+    let anchors: &[Anchor] = &map.anchors;
+    if let Some(anchor) = map.matched[index] {
+        let (number, part) = (anchors[anchor].number, anchors[anchor].part);
+        let twins = map
+            .matched
+            .iter()
+            .flatten()
+            .filter(|a| anchors[**a].number == number && anchors[**a].part == part);
+        let mut label = format!("Question {number}");
+        label.extend(part);
+        if twins.count() > 1 {
+            let words: String = prompt.lines().next().unwrap_or_default().replace('_', "");
+            let words: String = words.trim().chars().take(40).collect();
+            let _ = write!(label, " (\"{}\")", words.trim_end());
+        }
+        return label;
     }
     let taken = anchors
         .iter()
@@ -360,6 +382,8 @@ pub fn fill_job_worksheet(
     answers: &PdfAnswers,
     only_if_in_place: bool,
 ) -> Result<Option<FilledWorksheet>, DocError> {
+    let restored = with_line_breaks(answers, output_dir);
+    let answers = &restored;
     let mut best: Option<(Vec<u8>, PdfFillReport)> = None;
     let mut problem = refuse("There is no PDF to fill in.");
     for source in sources {
@@ -402,29 +426,62 @@ pub fn fill_job_worksheet(
     }))
 }
 
-/// Builds the filled copy in memory.
-fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), DocError> {
-    let (mut doc, page_ids) = open_for_filling(src)?;
-    let form = fields::read_form(&doc, &page_ids);
-    check_form(&form)?;
-    let mut budget = Budget::new();
-    let mut layouts: Vec<Option<PageLayout>> = Vec::with_capacity(page_ids.len());
-    for id in &page_ids {
-        layouts.push(layout::read_page(&doc, *id, &mut budget));
+/// Puts back the line breaks that `answers.json` stores as " | ".
+///
+/// The draft next to it shows which ones are part of an answer, as in P(A | B). Without the
+/// draft nothing is changed.
+fn with_line_breaks(answers: &PdfAnswers, output_dir: &Path) -> PdfAnswers {
+    const MARK: &str = " | ";
+    let mut out = answers.clone();
+    let draft = output_dir.join("filled-draft.md");
+    let Ok(draft) = read_bounded_text_file(&draft, MAX_TEXT_FILE_BYTES) else {
+        return out;
+    };
+    let draft: BTreeSet<&str> = draft.lines().map(str::trim).collect();
+    for answer in &mut out.answers {
+        let pieces: Vec<&str> = answer.answer.split(MARK).collect();
+        let mut lines: Vec<String> = Vec::new();
+        for piece in &pieces {
+            match lines.last_mut() {
+                // A line of the draft ends here, so this was a line break.
+                Some(line) if !draft.contains(line.as_str()) => {
+                    line.push_str(MARK);
+                    line.push_str(piece);
+                }
+                _ => lines.push((*piece).to_owned()),
+            }
+        }
+        // Only a full match with the lines of the draft is certain.
+        if pieces.len() > 1 && lines.iter().all(|l| draft.contains(l.as_str())) {
+            answer.answer = lines.join("\n");
+        }
+    }
+    out
+}
+
+/// Reads the printed layout of every page, within a limit for the whole document.
+fn read_layouts(
+    doc: &Document,
+    page_ids: &[ObjectId],
+    budget: &mut Budget,
+) -> Result<Vec<Option<PageLayout>>, DocError> {
+    let mut layouts = Vec::with_capacity(page_ids.len());
+    for id in page_ids {
+        layouts.push(layout::read_page(doc, *id, budget));
         if budget.is_spent() {
             return Err(refuse(TOO_COMPLICATED));
         }
     }
-    let mut report = PdfFillReport {
-        fillable_form: form.fields.iter().any(is_answerable),
-        ..PdfFillReport::default()
-    };
-    let (slots, places) = if report.fillable_form {
-        field_slots(&form, page_ids.len())
-    } else {
-        let find = |l: &Option<PageLayout>| l.as_ref().map_or_else(Vec::new, place::find_slots);
-        (layouts.iter().map(find).collect(), BTreeMap::new())
-    };
+    Ok(layouts)
+}
+
+/// Connects the questions of the sheet with the places to write.
+fn map_sheet(
+    layouts: &mut [Option<PageLayout>],
+    slots: Vec<Vec<Slot>>,
+    prompts: &[String],
+    budget: &Budget,
+) -> Result<Map, DocError> {
     for (layout, slots) in layouts.iter_mut().zip(&slots) {
         // So many boxes are a drawing or a trap, not a worksheet.
         if let Some(layout) = layout.as_mut()
@@ -433,32 +490,53 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
             layout.reliable = false;
         }
     }
-    let prompts: Vec<String> = answers.answers.iter().map(|a| a.prompt.clone()).collect();
-    let map = Map::new(&layouts, slots, &prompts);
+    let map = Map::new(layouts, slots, prompts, budget);
     if budget.is_spent() {
         return Err(refuse(TOO_COMPLICATED));
     }
-    let (anchors, matched) = (&map.anchors, &map.matched);
+    Ok(map)
+}
+
+/// The printed blanks and boxes of each page that are not form fields.
+fn printed_slots(layouts: &[Option<PageLayout>], form: &Form) -> Vec<Vec<Slot>> {
+    let find = |(page, layout): (usize, &Option<PageLayout>)| {
+        let mut slots = layout.as_ref().map_or_else(Vec::new, place::find_slots);
+        let widgets = || form.fields.iter().flat_map(|f| &f.widgets);
+        slots.retain(|s| !widgets().any(|w| w.page == Some(page) && w.rect.overlaps(&s.rect)));
+        slots
+    };
+    layouts.iter().enumerate().map(find).collect()
+}
+
+/// Cleans up the answers and sorts out those that cannot be written at all.
+fn prepare_all(
+    answers: &PdfAnswers,
+    map: &Map,
+    report: &mut PdfFillReport,
+) -> (Vec<Item>, BTreeSet<usize>) {
     let raw: Vec<(&str, &str)> = answers
         .answers
         .iter()
         .map(|a| (a.answer.as_str(), a.prompt.as_str()))
         .collect();
-    let numbers: Vec<Option<u32>> = matched
+    let numbers: Vec<Option<u32>> = map
+        .matched
         .iter()
-        .map(|m| m.map(|a| anchors[a].number))
+        .map(|m| m.map(|a| map.anchors[a].number))
         .collect();
     let texts = matching::clean_answers(&raw, &numbers);
     let mut items: Vec<Item> = Vec::new();
     let mut blocked = BTreeSet::new();
     for (index, (answer, text)) in answers.answers.iter().zip(texts).enumerate() {
-        let item = prepare(label_for(index, matched[index], anchors), answer, text);
+        let item = prepare(label_for(index, map, &answer.prompt), answer, text);
         let problem = if index >= MAX_ANSWERS {
             Some("There are too many answers for one PDF.")
         } else if item.text.is_empty() {
             Some("The draft has no answer for it.")
         } else if item.text.chars().count() > MAX_ANSWER_CHARS {
             Some("The answer is too long for a PDF.")
+        } else if answer.answer.ends_with("...") && answer.answer.chars().count() >= CUT_SHORT {
+            Some("The saved answer was cut short. Copy it from the draft.")
         } else {
             None
         };
@@ -468,23 +546,67 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
         }
         items.push(item);
     }
+    (items, blocked)
+}
+
+/// Builds the filled copy in memory.
+fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), DocError> {
+    let (mut doc, page_ids) = open_for_filling(src)?;
+    let form = fields::read_form(&doc, &page_ids);
+    check_form(&form)?;
+    let mut budget = Budget::new();
+    let mut layouts = read_layouts(&doc, &page_ids, &mut budget)?;
+    let mut report = PdfFillReport {
+        fillable_form: form.fields.iter().any(is_answerable),
+        ..PdfFillReport::default()
+    };
+    let prompts: Vec<String> = answers.answers.iter().map(|a| a.prompt.clone()).collect();
+    let (slots, places) = field_slots(&form, page_ids.len());
+    let form_map = map_sheet(&mut layouts, slots, &prompts, &budget)?;
+    let sheet = Sheet {
+        map: &form_map,
+        places: &places,
+    };
+    // Some sheets have a box for the name only, and printed blanks for the answers.
+    let on_paper = form
+        .fields
+        .iter()
+        .filter(|f| is_answerable(f))
+        .all(|f| sheet.header_of(f).is_some());
+    let paper_map = if on_paper {
+        let slots = printed_slots(&layouts, &form);
+        Some(map_sheet(&mut layouts, slots, &prompts, &budget)?)
+    } else {
+        None
+    };
+    let (items, blocked) = prepare_all(
+        answers,
+        paper_map.as_ref().unwrap_or(&form_map),
+        &mut report,
+    );
+    if answers.answers.is_empty() {
+        report.not_placed.push(note(
+            "Answers",
+            "No questions were found for this worksheet, so no answers were placed.",
+        ));
+    }
 
     let fonts = PenFonts::add_to(&mut doc);
     let mut filler = Filler {
         answers,
         items: &items,
         blocked: &blocked,
-        map: &map,
-        places: &places,
+        sheet,
         prompts: &prompts,
         leftovers: Vec::new(),
         report: &mut report,
     };
     let mut headers_done = Vec::new();
     if filler.report.fillable_form {
-        filler.fill_fields(&mut doc, &fonts, &form, &mut headers_done);
-    } else {
-        let ink = filler.fill_flat(&mut layouts, &mut headers_done);
+        filler.fill_fields(&mut doc, &fonts, &form, on_paper, &mut headers_done);
+    }
+    if let Some(map) = &paper_map {
+        let ink = filler.fill_flat(&mut layouts, map, &mut headers_done);
         for ((id, layout), ink) in page_ids.iter().zip(&layouts).zip(ink) {
             if let Some(layout) = layout.as_ref().filter(|_| !ink.is_empty())
                 && !pages::add_ink(&mut doc, *id, layout, &fonts, &ink)
@@ -623,6 +745,7 @@ fn field_slots(form: &Form, pages: usize) -> (Vec<Vec<Slot>>, Places) {
             slots[page].push(Slot {
                 rect: widget.rect,
                 button: matches!(field.kind, Kind::Checkbox | Kind::Radio),
+                outline: false,
                 rows: Vec::new(),
             });
         }
@@ -662,12 +785,57 @@ enum Filled {
     No(String),
 }
 
+/// A form with what is printed around its boxes.
+#[derive(Clone, Copy)]
+struct Sheet<'a> {
+    map: &'a Map,
+    places: &'a Places,
+}
+
+impl Sheet<'_> {
+    /// Every visible box of a field, as page and slot.
+    fn slots_of(&self, field: &Field) -> Vec<(usize, usize)> {
+        (0..field.widgets.len())
+            .filter_map(|i| self.places.get(&(field.id, i)).copied())
+            .collect()
+    }
+
+    /// The header line a text field is printed at, if its name does not say otherwise.
+    fn header_of(&self, field: &Field) -> Option<Header> {
+        let slots = self.slots_of(field);
+        let (page, slot) = *slots.first()?;
+        let header = self.map.header(page, slot)?;
+        let same = slots
+            .iter()
+            .all(|(p, s)| self.map.header(*p, *s) == Some(header));
+        (field.kind == Kind::Text
+            && same
+            && matching::name_allows_header(&field.name, &field.tooltip, header))
+        .then_some(header)
+    }
+
+    /// What a text box or drop-down is for. All its boxes have to agree.
+    fn spot_of(&self, field: &Field) -> Spot {
+        let slots = self.slots_of(field);
+        let mut found = slots.iter().map(|(p, s)| self.map.locate(*p, *s));
+        let Some(first) = found.next() else {
+            return Spot::Unclear;
+        };
+        if found.any(|s| s != first) {
+            return Spot::Unclear;
+        }
+        if matching::is_foreign_name(&field.name) || matching::is_foreign(&field.tooltip) {
+            return Spot::Other;
+        }
+        first
+    }
+}
+
 struct Filler<'a> {
     answers: &'a PdfAnswers,
     items: &'a [Item],
     blocked: &'a BTreeSet<usize>,
-    map: &'a Map,
-    places: &'a Places,
+    sheet: Sheet<'a>,
     prompts: &'a [String],
     /// Answers for the answer pages, with the reason.
     leftovers: Vec<(usize, String)>,
@@ -695,10 +863,14 @@ impl Filler<'_> {
     fn fill_flat(
         &mut self,
         layouts: &mut [Option<PageLayout>],
+        map: &Map,
         headers_done: &mut Vec<Header>,
     ) -> Vec<String> {
-        let mut board = Board::new(layouts, self.map);
+        let mut board = Board::new(layouts, map);
         for (header, label) in [(Header::Name, "Name"), (Header::Date, "Date")] {
+            if headers_done.contains(&header) {
+                continue;
+            }
             let Some(text) = self.header_text(header).map(pen::normalize) else {
                 continue;
             };
@@ -709,9 +881,9 @@ impl Filler<'_> {
         }
         for index in self.waiting() {
             let item = &self.items[index];
-            let outcome = match self.map.matched[index] {
+            let outcome = match map.matched[index] {
                 _ if item.undrawable.is_some() => Outcome::Unclear,
-                Some(anchor) => board.answer(anchor, &item.drawn),
+                Some(anchor) => board.answer(anchor, &item.prompt, &item.drawn),
                 None => Outcome::Unclear,
             };
             let reason = match outcome {
@@ -721,6 +893,9 @@ impl Filler<'_> {
                 }
                 Outcome::NoRoom => "The answer does not fit in the space on the worksheet.",
                 Outcome::NoBlank => "The worksheet has no clear blank for it.",
+                Outcome::Drawing => {
+                    "The place on the worksheet is a figure or is meant for a drawing."
+                }
                 Outcome::Unclear => "It was not clear where on the worksheet it belongs.",
             };
             self.leftovers.push((index, reason.to_owned()));
@@ -728,52 +903,15 @@ impl Filler<'_> {
         board.ink
     }
 
-    /// Every visible box of a field, as page and slot.
-    fn slots_of(&self, field: &Field) -> Vec<(usize, usize)> {
-        (0..field.widgets.len())
-            .filter_map(|i| self.places.get(&(field.id, i)).copied())
-            .collect()
-    }
-
-    /// The header line a text field is printed at, if its name does not say otherwise.
-    fn header_of(&self, field: &Field) -> Option<Header> {
-        let slots = self.slots_of(field);
-        let (page, slot) = *slots.first()?;
-        let header = self.map.header(page, slot)?;
-        let same = slots
-            .iter()
-            .all(|(p, s)| self.map.header(*p, *s) == Some(header));
-        (field.kind == Kind::Text
-            && same
-            && matching::name_allows_header(&field.name, &field.tooltip, header))
-        .then_some(header)
-    }
-
-    /// What a text box or drop-down is for. All its boxes have to agree.
-    fn spot_of(&self, field: &Field) -> Spot {
-        let slots = self.slots_of(field);
-        let mut spots = slots.iter().map(|(p, s)| self.map.locate(*p, *s));
-        let Some(first) = spots.next() else {
-            return Spot::Unclear;
-        };
-        if spots.any(|s| s != first) {
-            return Spot::Unclear;
-        }
-        if matching::is_foreign_name(&field.name) || matching::is_foreign(&field.tooltip) {
-            return Spot::Other;
-        }
-        first
-    }
-
     /// The answer whose whole question is the field's own description. This only counts on a
     /// page without numbered questions, and when the print nearby does not say otherwise.
     fn described(&self, field: &Field) -> Option<usize> {
         let tip = matching::compact(&field.tooltip);
-        let [(page, slot)] = self.slots_of(field)[..] else {
+        let [(page, slot)] = self.sheet.slots_of(field)[..] else {
             return None;
         };
         if tip.chars().count() < 6
-            || self.map.has_questions(page)
+            || self.sheet.map.has_questions(page)
             || matching::is_foreign_name(&field.name)
             || matching::looks_like_header(&field.name)
         {
@@ -784,58 +922,60 @@ impl Filler<'_> {
         let (Some(index), None) = (hits.next(), hits.next()) else {
             return None;
         };
-        let near = self.map.nearby_text(page, slot).unwrap_or_default();
+        let near = self.sheet.map.nearby_text(page, slot).unwrap_or_default();
         let near = matching::compact(&near);
         let named = matching::number_in_name(&field.name)
             .is_none_or(|(n, _)| usize::try_from(n) == Ok(index + 1));
         (named && (near == tip || matching::is_answer_word(&near))).then_some(index)
     }
 
-    /// Collects the boxes that belong to each question.
-    fn question_boxes<'f>(&self, form: &'f Form) -> BTreeMap<usize, QuestionBoxes<'f>> {
-        let mut found: BTreeMap<usize, QuestionBoxes<'f>> = BTreeMap::new();
-        let answer_for = |anchor: usize| self.map.matched.iter().position(|m| *m == Some(anchor));
-        let agrees = |field: &Field, anchor: usize| {
+    /// The answer that belongs to a printed question.
+    fn answer_for(&self, anchor: usize) -> Option<usize> {
+        let matched = &self.sheet.map.matched;
+        matched.iter().position(|m| *m == Some(anchor))
+    }
+
+    /// Why a field at the question `anchor` may not be written to, if so.
+    fn objection(&self, field: &Field, anchor: Option<usize>) -> Option<String> {
+        let fits = anchor.is_none_or(|anchor| {
             owner::names_agree(
                 &field.name,
                 &field.tooltip,
-                &self.map.anchors[anchor],
+                &self.sheet.map.anchors[anchor],
                 self.prompts,
-                answer_for(anchor),
+                self.answer_for(anchor),
             )
-        };
-        let blocked = |field: &Field| {
-            if field.read_only() {
-                Some("The form does not allow changes to its box.".to_owned())
-            } else if field.already_answered() {
-                Some("Its box was already filled in.".to_owned())
-            } else {
-                None
-            }
-        };
-        let conflict = |field: &Field| {
-            format!(
+        });
+        if field.read_only() {
+            Some("The form does not allow changes to its box.".to_owned())
+        } else if field.already_answered() {
+            Some("Its box was already filled in.".to_owned())
+        } else if fits {
+            None
+        } else {
+            Some(format!(
                 "The form calls its box \"{}\", which does not fit the question printed there.",
                 field.name.chars().take(60).collect::<String>()
-            )
-        };
+            ))
+        }
+    }
+
+    /// Collects the boxes that belong to each question.
+    fn question_boxes<'f>(&self, form: &'f Form) -> BTreeMap<usize, QuestionBoxes<'f>> {
+        let mut found: BTreeMap<usize, QuestionBoxes<'f>> = BTreeMap::new();
         for field in &form.fields {
             if !matches!(field.kind, Kind::Text | Kind::Choice) || !is_answerable(field) {
                 continue;
             }
-            let (index, key) = match self.spot_of(field) {
+            let (index, key, anchor) = match self.sheet.spot_of(field) {
                 Spot::Question { anchor, key } => {
-                    let Some(index) = answer_for(anchor) else {
+                    let Some(index) = self.answer_for(anchor) else {
                         continue;
                     };
-                    let entry = found.entry(index).or_default();
-                    if !agrees(field, anchor) {
-                        entry.conflict = Some(conflict(field));
-                    }
-                    (index, key)
+                    (index, key, Some(anchor))
                 }
                 Spot::Unclear => match self.described(field) {
-                    Some(index) => (index, None),
+                    Some(index) => (index, None, None),
                     None => continue,
                 },
                 Spot::Other => continue,
@@ -846,19 +986,35 @@ impl Filler<'_> {
                 // Viewers show the same value in every field of one name.
                 entry.conflict = Some("The form uses the same box name more than once.".into());
             }
-            if let Some(reason) = blocked(field) {
+            // A box named `q1b` that is printed at part a).
+            let named = matching::number_in_name(&field.name).and_then(|(_, part)| part);
+            let printed = key.as_ref().filter(|k| k.text.len() == 1);
+            if let (Some(named), Some(printed)) = (named, printed)
+                && !printed.text.starts_with(named)
+            {
+                entry.conflict = Some("The names of its boxes do not fit their labels.".into());
+            }
+            if let Some(reason) = self.objection(field, anchor) {
                 entry.conflict = Some(reason);
             }
             entry.boxes.push(Candidate { field, key });
         }
+        self.question_buttons(form, &mut found);
+        found
+    }
+
+    /// Adds the checkboxes and radio buttons that belong to each question.
+    fn question_buttons<'f>(&self, form: &'f Form, found: &mut BTreeMap<usize, QuestionBoxes<'f>>) {
         let pages = form
             .fields
             .iter()
             .flat_map(|f| &f.widgets)
             .filter_map(|w| w.page)
             .collect::<BTreeSet<_>>();
-        let runs: BTreeMap<usize, Vec<Run>> =
-            pages.into_iter().map(|p| (p, self.map.runs(p))).collect();
+        let runs: BTreeMap<usize, Vec<Run>> = pages
+            .into_iter()
+            .map(|p| (p, self.sheet.map.runs(p)))
+            .collect();
         for field in &form.fields {
             if !matches!(field.kind, Kind::Checkbox | Kind::Radio) || !is_answerable(field) {
                 continue;
@@ -867,6 +1023,7 @@ impl Filler<'_> {
             let mut buttons = Vec::new();
             for widget in 0..field.widgets.len() {
                 let run = self
+                    .sheet
                     .places
                     .get(&(field.id, widget))
                     .and_then(|(page, slot)| {
@@ -883,23 +1040,18 @@ impl Filler<'_> {
                 });
             }
             let mut known = owners.iter().copied().flatten();
-            let Some(index) = known.next().and_then(answer_for) else {
+            let Some(index) = known.next().and_then(|a| self.answer_for(a)) else {
                 continue;
             };
             let entry = found.entry(index).or_default();
             if owners.len() > 1 {
                 entry.conflict =
                     Some("It was not clear which question its buttons belong to.".into());
-            } else if let Some(anchor) = owners.first().copied().flatten()
-                && !agrees(field, anchor)
-            {
-                entry.conflict = Some(conflict(field));
-            } else if let Some(reason) = blocked(field) {
+            } else if let Some(reason) = self.objection(field, owners.first().copied().flatten()) {
                 entry.conflict = Some(reason);
             }
             entry.buttons.extend(buttons);
         }
-        found
     }
 
     fn fill_fields(
@@ -907,6 +1059,7 @@ impl Filler<'_> {
         doc: &mut Document,
         fonts: &PenFonts,
         form: &Form,
+        headers_only: bool,
         headers_done: &mut Vec<Header>,
     ) {
         let mut writer = Writer { doc, fonts };
@@ -936,9 +1089,13 @@ impl Filler<'_> {
                 &mut failed,
             );
         }
-        let boxes = self.question_boxes(form);
+        let (boxes, waiting) = if headers_only {
+            (BTreeMap::new(), Vec::new())
+        } else {
+            (self.question_boxes(form), self.waiting())
+        };
         let none = QuestionBoxes::default();
-        for index in self.waiting() {
+        for index in waiting {
             let places = boxes.get(&index).unwrap_or(&none);
             let item = &self.items[index];
             match fill_answer(&mut writer, item, places, &mut touched) {
@@ -990,7 +1147,7 @@ impl Filler<'_> {
         let fields: Vec<&Field> = form
             .fields
             .iter()
-            .filter(|f| self.header_of(f) == Some(header))
+            .filter(|f| self.sheet.header_of(f) == Some(header))
             .collect();
         let page_of = |f: &Field| f.widgets.first().and_then(|w| w.page);
         for field in &fields {

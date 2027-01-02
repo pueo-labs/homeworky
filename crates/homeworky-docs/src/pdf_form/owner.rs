@@ -4,10 +4,10 @@
 //! page. A place belongs to a question only when the print around it says so and nothing near it
 //! says otherwise. Everything else is [`Spot::Other`] or [`Spot::Unclear`].
 
-use super::layout::{Line, PageLayout, Rect};
+use super::layout::{Budget, Line, PageLayout, Rect};
 use super::matching::{
     self, Header, Label, compact, header_label, is_answer_word, is_foreign, is_other_person,
-    question_label, same_question, strip_letter,
+    is_score_note, question_label, same_question, strip_letter,
 };
 
 /// Widest gap between a question and a box on the same row.
@@ -38,6 +38,8 @@ pub(super) struct Slot {
     pub(super) rect: Rect,
     /// A checkbox or radio button.
     pub(super) button: bool,
+    /// An outline drawn on the page, which could also be part of a figure.
+    pub(super) outline: bool,
     /// Writing lines of a slot without a form field.
     pub(super) rows: Vec<Blank>,
 }
@@ -117,6 +119,12 @@ struct PageMap {
     segs: Vec<Seg>,
     slots: Vec<Slot>,
     numbers: Numbers,
+    /// Text that is neither a question nor the label of a place.
+    headings: Vec<usize>,
+    /// For each piece of text, whether it is on the row of a button.
+    at_button: Vec<bool>,
+    /// What each place is for. Worked out once, as every answer looks at all of them.
+    found: Vec<(Spot, Option<Header>)>,
 }
 
 /// Checkboxes or radio buttons side by side, with the text printed for each.
@@ -144,6 +152,7 @@ impl Map {
         layouts: &[Option<PageLayout>],
         slots: Vec<Vec<Slot>>,
         prompts: &[String],
+        budget: &Budget,
     ) -> Self {
         let mut map = Self {
             pages: Vec::new(),
@@ -162,6 +171,9 @@ impl Map {
                 segs,
                 slots,
                 numbers: Numbers::BeforeBlank,
+                headings: Vec::new(),
+                at_button: Vec::new(),
+                found: Vec::new(),
             }));
         }
         map.matched = match_anchors(&map.anchors, prompts);
@@ -170,6 +182,16 @@ impl Map {
             let numbers = map.numbers(page);
             if let Some(p) = map.pages[page].as_mut() {
                 p.numbers = numbers;
+                p.note_texts();
+            }
+            let found = map.pages[page].as_ref().map(|p| {
+                let all = 0..p.slots.len();
+                let what = |i| (map.locate_in(p, page, i, 0), map.header_in(p, page, i));
+                // The caller refuses the file once the budget is spent.
+                all.take_while(|_| !budget.is_spent()).map(what).collect()
+            });
+            if let (Some(p), Some(found)) = (map.pages[page].as_mut(), found) {
+                p.found = found;
             }
         }
         map
@@ -241,6 +263,9 @@ impl Map {
             let line = map.segs[first].line;
             let mut row = (y, map.segs[first].size, map.segs[first].x0);
             let mut text = map.segs[first].text.clone();
+            let mut row_line = line;
+            let mut letters = 'a'..='h';
+            let mut letter = letters.next();
             let mut row_end = map.segs[first].x1;
             for at in first + 1..map.segs.len() {
                 let seg = &map.segs[at];
@@ -263,6 +288,12 @@ impl Map {
                     break;
                 }
                 let gap = row.0 - seg.y;
+                if seg.line == row_line {
+                    row_end = row_end.max(seg.x1);
+                    text.clone_from(&seg.text);
+                    map.segs[at].owner = Some(index);
+                    continue;
+                }
                 let wrapped = gap <= seg.size * 1.6
                     && row_end - row.2 > 220.0
                     && !text.trim_end().ends_with(['.', '?', '!', ':'])
@@ -270,9 +301,16 @@ impl Map {
                     && !seg.text.trim_end().ends_with(':');
                 let printed = prompt.is_some_and(|p| in_prompt(p, &seg.text));
                 let near = gap <= seg.size * 2.6 || gap < 3.0;
-                if !(near && (printed || (prompt.is_some() && wrapped))) {
+                // Parts a), b), c) in order below a question belong to it.
+                let part = strip_letter(&seg.text).0.filter(|l| Some(*l) == letter);
+                let listed = prompt.is_some() && part.is_some() && gap <= seg.size * 4.0;
+                if !(listed || (near && (printed || (prompt.is_some() && wrapped)))) {
                     break;
                 }
+                if part.is_some() {
+                    letter = letters.next();
+                }
+                row_line = seg.line;
                 if gap > 3.0 {
                     row = (seg.y, seg.size, seg.x0);
                     row_end = seg.x1;
@@ -363,7 +401,8 @@ impl Map {
         self.pages
             .get(page)
             .and_then(Option::as_ref)
-            .map_or(Spot::Unclear, |map| self.locate_in(map, page, index, 0))
+            .and_then(|map| map.found.get(index))
+            .map_or(Spot::Unclear, |(spot, _)| spot.clone())
     }
 
     fn locate_in(&self, map: &PageMap, page: usize, index: usize, depth: usize) -> Spot {
@@ -376,6 +415,14 @@ impl Map {
         let left = map
             .left(index)
             .filter(|(s, gap)| *gap <= ROW_GAP && !self.column_between(page, s.x1, area.x0));
+        // One box beside several questions could be for any of them.
+        let beside = map.segs.iter().filter(|s| {
+            s.anchor.is_some() && s.x1 <= area.x0 + 3.0 && s.y > area.y0 - 3.0 && s.y < area.y1
+        });
+        let start = left.map_or(f64::NEG_INFINITY, |(s, _)| s.x0 - COLUMN);
+        if beside.filter(|s| s.x0 > start).count() > 1 {
+            return Spot::Unclear;
+        }
         match map.numbers {
             Numbers::Mixed => return Spot::Unclear,
             Numbers::AfterBlank => {
@@ -405,22 +452,39 @@ impl Map {
                 && seg.text.trim_end().ends_with(':')
                 && !seg.text.starts_with('/')
                 && (!is_foreign(first_word) || first_word.ends_with(':'));
+            let in_sentence = seg.owner.is_some() && seg.text.split_whitespace().count() > 2;
+            if is_score_note(&seg.text) {
+                return Spot::Unclear;
+            }
             if foreign && !for_next {
-                return if next { Spot::Unclear } else { Spot::Other };
+                return if next || in_sentence {
+                    Spot::Unclear
+                } else {
+                    Spot::Other
+                };
             }
             if !for_next && seg.owner.is_none() {
                 return Spot::Unclear;
             }
         }
         let Some((seg, gap)) = left else {
-            return self.from_above(map, page, index, depth);
+            let start = self.anchors.iter().filter(|a| a.page == page);
+            let start = start.map(|a| a.x0).fold(f64::INFINITY, f64::min);
+            if map.foreign_heading(&area, start) {
+                return Spot::Other;
+            }
+            return self.place_below(map, page, index, depth);
         };
+        let question = seg.owner.map_or(seg.x0, |o| self.anchors[o].x0);
+        if map.foreign_heading(&area, question) {
+            return Spot::Other;
+        }
         if gap > NEAR && map.column_heading(&area) {
             return Spot::Unclear;
         }
         if seg.owner.is_none() && is_answer_word(&seg.text) {
             // "Answer:" belongs to the question right above it.
-            return match self.from_above(map, page, index, depth) {
+            return match self.place_below(map, page, index, depth) {
                 Spot::Question { anchor, .. } => Spot::Question { anchor, key: None },
                 other => other,
             };
@@ -429,7 +493,7 @@ impl Map {
     }
 
     /// The question printed directly above a slot.
-    fn from_above(&self, map: &PageMap, page: usize, index: usize, depth: usize) -> Spot {
+    fn place_below(&self, map: &PageMap, page: usize, index: usize, depth: usize) -> Spot {
         let area = map.slots[index].rect;
         let span = (area.x0 - 30.0, area.x1);
         let texts = map.row_above(area.y1, span);
@@ -445,7 +509,16 @@ impl Map {
                     && s.rect.x0 < span.1
                     && s.rect.x1 > span.0
             })
-            .min_by(|(_, a), (_, b)| a.rect.y0.total_cmp(&b.rect.y0));
+            .min_by(|(_, a), (_, b)| {
+                // Of two places side by side, the one right above this one counts.
+                let aside = |s: &Slot| (s.rect.x0 - area.x0).abs();
+                let level = a.rect.y0 - b.rect.y0;
+                if level.abs() > 3.0 {
+                    level.total_cmp(&0.0)
+                } else {
+                    aside(a).total_cmp(&aside(b))
+                }
+            });
         if let Some((above, slot)) = between {
             // Two places with nothing printed between them: both or neither.
             return match self.locate_in(map, page, above, depth + 1) {
@@ -481,7 +554,10 @@ impl Map {
 
     /// Whether slot `index` is the place for the student's name or the date.
     pub(super) fn header(&self, page: usize, index: usize) -> Option<Header> {
-        let map = self.pages.get(page)?.as_ref()?;
+        self.pages.get(page)?.as_ref()?.found.get(index)?.1
+    }
+
+    fn header_in(&self, map: &PageMap, page: usize, index: usize) -> Option<Header> {
         let area = map.slots[index].rect;
         let first = self
             .anchors
@@ -598,6 +674,7 @@ impl Map {
                 runs.push(run);
             }
         }
+        map.label_stacks(&mut runs);
         runs
     }
 
@@ -650,13 +727,13 @@ impl Map {
         let lead_label = lead.and_then(|(s, _)| {
             let seg = &map.segs[s];
             let text = body(seg);
-            let text = if seg.owner.is_some() {
+            let text = if seg.owner.is_some() && strip_letter(text).0.is_none() {
                 last_sentence(text).0
             } else {
                 text
             };
             let text = text.trim();
-            (!text.is_empty() && !(seg.owner.is_some() && text.ends_with(':')))
+            (!text.is_empty() && (seg.owner.is_none() || !text.ends_with(':')))
                 .then(|| text.to_owned())
         });
         let trail_label = trail.map(|(s, _)| map.segs[s].text.clone());
@@ -687,7 +764,7 @@ impl Map {
                 lead.map_or(from.x0, |(s, _)| map.segs[s].x0) - 30.0,
                 trail.map_or(to.x1, |(s, _)| map.segs[s].x1),
             );
-            owner = self.run_owner(map, &from, span, earlier, used);
+            owner = run_owner(map, &from, span, earlier, used);
         }
         let number = earlier.len();
         used.extend(
@@ -705,42 +782,41 @@ impl Map {
             owner,
         }
     }
+}
 
-    /// The question above a row of buttons, or the one the row above it belongs to.
-    fn run_owner(
-        &self,
-        map: &PageMap,
-        first: &Rect,
-        span: (f64, f64),
-        earlier: &[Run],
-        used: &[(usize, usize)],
-    ) -> Option<usize> {
-        let top = first.y1.max(first.y0 + 8.0);
-        let above = map.row_above_index(top, span);
-        let run_of = |seg: usize| used.iter().find(|(s, _)| *s == seg).map(|(_, r)| *r);
-        let seg = &map.segs[*above.first()?];
-        if let Some(run) = above.iter().find_map(|s| run_of(*s)) {
-            let run = &earlier[run];
-            let start = &map.slots[run.slots[0]].rect;
-            let next = (start.x0 - first.x0).abs() < 8.0 && start.y0 - first.y0 <= 34.0;
-            return run.owner.filter(|_| next);
-        }
-        if above.iter().any(|s| map.segs[*s].owner != seg.owner) || is_foreign(&seg.text) {
-            return None;
-        }
-        if strip_letter(body(seg)).0.is_some() && seg.anchor.is_none() {
-            return None;
-        }
-        let up = (seg.rect().y0 - top).max(0.0);
-        let beside_button = |s: &Seg| map.slots.iter().any(|b| b.button && s.on_row(&b.rect));
-        let down = map
-            .segs
-            .iter()
-            .filter(|s| s.y < first.y0 && s.x0 < span.1 && s.x1 > span.0 && !beside_button(s))
-            .map(|s| first.y0 - s.rect().y1)
-            .fold(f64::INFINITY, f64::min);
-        seg.owner.filter(|_| up <= DROP && up < down)
+/// The question above a row of buttons, or the one the row above it belongs to.
+fn run_owner(
+    map: &PageMap,
+    first: &Rect,
+    span: (f64, f64),
+    earlier: &[Run],
+    used: &[(usize, usize)],
+) -> Option<usize> {
+    let top = first.y1.max(first.y0 + 8.0);
+    let above = map.row_above_index(top, span);
+    let run_of = |seg: usize| used.iter().find(|(s, _)| *s == seg).map(|(_, r)| *r);
+    let seg = &map.segs[*above.first()?];
+    if let Some(run) = above.iter().find_map(|s| run_of(*s)) {
+        let run = &earlier[run];
+        let start = &map.slots[run.slots[0]].rect;
+        let next = (start.x0 - first.x0).abs() < 8.0 && start.y0 - first.y0 <= 34.0;
+        return run.owner.filter(|_| next);
     }
+    if above.iter().any(|s| map.segs[*s].owner != seg.owner) || is_foreign(&seg.text) {
+        return None;
+    }
+    if strip_letter(body(seg)).0.is_some() && seg.anchor.is_none() {
+        return None;
+    }
+    let up = (seg.rect().y0 - top).max(0.0);
+    let down = map
+        .segs
+        .iter()
+        .zip(&map.at_button)
+        .filter(|(s, at_button)| s.y < first.y0 && s.x0 < span.1 && s.x1 > span.0 && !**at_button)
+        .map(|(s, _)| first.y0 - s.rect().y1)
+        .fold(f64::INFINITY, f64::min);
+    seg.owner.filter(|_| up <= DROP && up < down)
 }
 
 impl PageMap {
@@ -847,13 +923,108 @@ impl PageMap {
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether a narrow heading such as "Points" stands over the column of `area`.
+    /// Finds labels printed below their buttons: a question, then a button, its label, the next
+    /// button, its label and so on. The question right above the first button and the label
+    /// right below the last one leave no other way to read it.
+    fn label_stacks(&self, runs: &mut [Run]) {
+        let place = |run: &Run| {
+            let bare = run
+                .labels
+                .as_ref()
+                .is_some_and(|l| l.len() == 1 && l[0].is_empty());
+            bare.then(|| self.slots[run.slots[0]].rect)
+        };
+        // The one piece of text between two heights in the column of a button.
+        let only_text = |area: &Rect, from: f64, to: f64| {
+            let mut found = self
+                .segs
+                .iter()
+                .filter(|s| s.y < from && s.y > to && s.x0 > area.x0 - 8.0 && s.x0 < area.x1 + 8.0);
+            let first = found.next().filter(|s| s.anchor.is_none())?;
+            found.next().is_none().then(|| first.text.trim().to_owned())
+        };
+        let mut start = 0;
+        while start < runs.len() {
+            let mut labels: Vec<String> = Vec::new();
+            let first = place(&runs[start]);
+            let owner = first.and_then(|area| {
+                let above = self.row_above(area.y1, (area.x0 - 30.0, area.x1));
+                above.first()?.anchor
+            });
+            let mut here = first.filter(|_| owner.is_some());
+            while let Some(area) = here {
+                let next = runs.get(start + labels.len() + 1).and_then(place);
+                let next = next.filter(|n| {
+                    (n.x0 - area.x0).abs() < 3.0 && area.y0 - n.y1 < area.height() * 3.0
+                });
+                let floor = next.map_or(area.y0 - area.height() * 2.0, |n| n.y0);
+                let Some(text) = only_text(&area, area.y0 + 1.0, floor) else {
+                    labels.clear();
+                    break;
+                };
+                labels.push(text);
+                here = next;
+            }
+            let count = labels.len();
+            if count > 1 {
+                for (run, label) in runs[start..].iter_mut().zip(labels) {
+                    run.labels = Some(vec![label]);
+                    run.owner = owner;
+                }
+            }
+            start += count.max(1);
+        }
+    }
+
+    fn note_texts(&mut self) {
+        let labels_a_place = |s: &Seg| {
+            self.slots.iter().any(|slot| {
+                let gap = slot.rect.x0 - s.x1;
+                s.on_row(&slot.rect) && gap > -3.0 && gap < NEAR * 1.5
+            })
+        };
+        let at_button = |s: &Seg| self.slots.iter().any(|b| b.button && s.on_row(&b.rect));
+        let headings = (0..self.segs.len()).filter(|i| {
+            let s = &self.segs[*i];
+            s.owner.is_none() && s.anchor.is_none() && !labels_a_place(s)
+        });
+        let headings = headings.collect();
+        self.at_button = self.segs.iter().map(at_button).collect();
+        self.headings = headings;
+    }
+
+    /// Text above `area` that is neither a question nor the label of another place.
+    fn headings<'a>(&'a self, area: &'a Rect) -> impl Iterator<Item = &'a Seg> {
+        let all = self.headings.iter().map(|i| &self.segs[*i]);
+        all.filter(|s| s.y > area.y1)
+    }
+
+    /// Whether a heading over the column of `area`, right of where the questions start, says
+    /// that the column is for points or for the teacher.
+    fn foreign_heading(&self, area: &Rect, question: f64) -> bool {
+        let gap = |r: &Rect, s: &Seg| (r.x0 - s.x1).max(s.x0 - r.x1).max(0.0);
+        self.headings(area).any(|s| {
+            if s.x0 <= question + 20.0 {
+                return false;
+            }
+            let own = gap(area, s);
+            // "For teacher use only" can cover more than the column right below it.
+            (is_other_person(&s.text) && own < 120.0)
+                || (is_foreign(&s.text)
+                    && own < 20.0
+                    && !self
+                        .slots
+                        .iter()
+                        .any(|o| rows_match(&o.rect, area) && gap(&o.rect, s) < own))
+        })
+    }
+
+    /// Whether a narrow heading such as "Hours" stands over the column of `area`.
     fn column_heading(&self, area: &Rect) -> bool {
-        self.segs
-            .iter()
-            .filter(|s| s.y > area.y1 && s.x0 >= area.x0 - 20.0 && s.x1 <= area.x1 + 40.0)
+        self.headings(area)
+            .filter(|s| s.x0 >= area.x0 - 20.0 && s.x1 <= area.x1 + 40.0)
             .min_by(|a, b| a.y.total_cmp(&b.y))
-            .is_some_and(|s| s.owner.is_none() && !is_answer_word(&s.text))
+            .is_some_and(|s| !is_answer_word(&s.text))
     }
 
     /// Whether the row of `area` starts with text and ends with a blank.
@@ -973,18 +1144,37 @@ fn segments(layout: &PageLayout, slots: &[Slot]) -> Vec<Seg> {
     segs
 }
 
+/// How many cells from `from` on form a printed blank such as `____` or `........`.
+pub(super) fn blank_run(line: &Line, from: usize) -> usize {
+    let kind = |text: &str| match text.chars().next() {
+        Some('_') if text.chars().all(|c| c == '_') => Some('_'),
+        Some('.' | '\u{2026}') if text.chars().all(|c| matches!(c, '.' | '\u{2026}')) => Some('.'),
+        _ => None,
+    };
+    let cells = &line.cells[from..];
+    let Some(mark) = cells.first().and_then(|c| kind(&c.text)) else {
+        return 0;
+    };
+    let run = cells
+        .iter()
+        .take_while(|c| kind(&c.text) == Some(mark))
+        .count();
+    let width = cells[run - 1].x1 - cells[0].x0;
+    let long = if mark == '_' {
+        run >= 3 || width >= 20.0
+    } else {
+        // Three dots are just an ellipsis.
+        width >= 24.0
+    };
+    if long { run } else { 0 }
+}
+
 fn cut_line(line: &Line, index: usize, row: &[&Rect], segs: &mut Vec<Seg>) {
     let mut open: Option<Seg> = None;
-    let marks = |from: usize| {
-        line.cells[from..]
-            .iter()
-            .take_while(|c| !c.text.is_empty() && c.text.chars().all(|ch| ch == '_'))
-            .count()
-    };
     let mut at = 0;
     while at < line.cells.len() {
-        let run = marks(at);
-        if run >= 3 || (run > 0 && line.cells[at + run - 1].x1 - line.cells[at].x0 >= 20.0) {
+        let run = blank_run(line, at);
+        if run > 0 {
             segs.extend(open.take());
             at += run;
             continue;
@@ -1062,6 +1252,14 @@ fn match_anchors(anchors: &[Anchor], prompts: &[String]) -> Vec<Option<usize>> {
             (label.map(|l| l.number), compact(&first[at..]))
         })
         .collect();
+    // The same questions in the same order, which also settles repeated ones.
+    let in_order = wanted.len() == anchors.len()
+        && wanted.iter().zip(anchors).all(|((number, text), a)| {
+            number.is_none_or(|n| n == a.number) && same_question(&a.text, text)
+        });
+    if in_order {
+        return (0..anchors.len()).map(Some).collect();
+    }
     let mut found: Vec<Option<usize>> = (0..prompts.len())
         .map(|index| {
             let (number, text) = &wanted[index];

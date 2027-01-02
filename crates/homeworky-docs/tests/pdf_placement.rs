@@ -862,9 +862,9 @@ fn sample_cases() -> Vec<Case> {
                 ),
                 ("Write the number after 9.", "10", &[[100, 330, 180, 380]]),
                 ("Fill in: 2, 4, ____, 8, ____", "6, 12", &[]),
-                ("Draw your family.", "Draw everyone", &[[72, 60, 540, 180]]),
+                ("Draw your family.", "Draw everyone", &[]),
             ],
-            4,
+            3,
         )
         .name_at(&[[125, 678, 275, 700]])
         .date_at(&[[330, 678, 440, 700]]),

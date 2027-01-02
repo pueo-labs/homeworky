@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 
 use super::layout::{Line, PageLayout, Rect};
-use super::matching::{Header, match_option, split_labeled};
-use super::owner::{Blank, Key, Map, Slot, Spot};
+use super::matching::{Header, asks_for_drawing, is_about_a_figure, match_option, split_labeled};
+use super::owner::{Blank, Key, Map, Slot, Spot, blank_run};
 use super::pen;
 
 /// Smallest text size used on a page.
@@ -19,6 +19,8 @@ pub(super) enum Outcome {
     NoRoom,
     NoBlank,
     Unclear,
+    /// The place could be a figure, or is meant for a drawing.
+    Drawing,
 }
 
 /// Writes on a copy of the pages, keeping track of the space already used.
@@ -51,7 +53,7 @@ impl<'a> Board<'a> {
     }
 
     /// Tries to put one answer at its question.
-    pub(super) fn answer(&mut self, index: usize, text: &str) -> Outcome {
+    pub(super) fn answer(&mut self, index: usize, prompt: &str, text: &str) -> Outcome {
         let map = self.map;
         let anchor = &map.anchors[index];
         let page = anchor.page;
@@ -65,6 +67,10 @@ impl<'a> Board<'a> {
                 mine.push(slot);
                 keys.push(key);
             }
+        }
+        let drawing = asks_for_drawing(prompt);
+        if mine.iter().any(|s| s.outline) && (drawing || is_about_a_figure(prompt)) {
+            return Outcome::Drawing;
         }
         if !mine.is_empty() {
             let Some(parts) = parts_for(text, &keys) else {
@@ -111,6 +117,9 @@ impl<'a> Board<'a> {
         // While the owner of any blank on the page is unknown, it could be this question's.
         if (0..slots.len()).any(unclear) {
             return Outcome::Unclear;
+        }
+        if drawing {
+            return Outcome::Drawing;
         }
         let end = anchor.end;
         self.free_space(page, &region, end, text)
@@ -221,8 +230,16 @@ impl<'a> Board<'a> {
     }
 }
 
-fn is_blank_mark(text: &str) -> bool {
-    text == "_"
+/// Whether the cell at `index` is part of a printed blank.
+fn is_blank_mark(line: &Line, index: usize) -> bool {
+    let text = |i: usize| line.cells.get(i).map(|c| c.text.as_str());
+    match text(index) {
+        Some("_" | "\u{2026}") => true,
+        Some(".") => {
+            text(index + 1) == Some(".") || index.checked_sub(1).and_then(text) == Some(".")
+        }
+        _ => false,
+    }
 }
 
 /// Whether nothing is printed inside `area`.
@@ -238,9 +255,9 @@ fn is_free(layout: &PageLayout, area: &Rect) -> bool {
         && !layout.rules.iter().any(|r| r.overlaps(area))
         && !layout.lines.iter().any(|line| {
             line.rect().overlaps(area)
-                && line.cells.iter().any(|c| {
+                && line.cells.iter().enumerate().any(|(i, c)| {
                     !c.text.trim().is_empty()
-                        && !is_blank_mark(&c.text)
+                        && !is_blank_mark(line, i)
                         && c.x0 < area.x1
                         && area.x0 < c.x1
                 })
@@ -252,38 +269,29 @@ fn is_covered(layout: &PageLayout, area: &Rect) -> bool {
     layout.obstacles.iter().any(|o| o.overlaps(area))
 }
 
-/// Runs of at least three underscores in a line.
+/// Printed blanks in a line.
 fn text_blanks(line: &Line) -> Vec<Blank> {
     let mut blanks = Vec::new();
-    let mut start = None;
-    for index in 0..=line.cells.len() {
-        let marked = line
-            .cells
-            .get(index)
-            .is_some_and(|c| !c.text.is_empty() && c.text.chars().all(|ch| ch == '_'));
-        match (marked, start) {
-            (true, None) => start = Some(index),
-            (false, Some(from)) => {
-                let run = &line.cells[from..index];
-                let (x0, x1) = (run[0].x0, run[run.len() - 1].x1);
-                if run.len() >= 3 || x1 - x0 >= 20.0 {
-                    let others = line
-                        .cells
-                        .iter()
-                        .enumerate()
-                        .any(|(i, c)| !(from..index).contains(&i) && !c.text.trim().is_empty());
-                    blanks.push(Blank {
-                        x0,
-                        x1,
-                        y: line.y + 1.0,
-                        size: line.size,
-                        alone: !others,
-                    });
-                }
-                start = None;
-            }
-            _ => {}
+    let mut at = 0;
+    while at < line.cells.len() {
+        let run = blank_run(line, at);
+        if run == 0 {
+            at += 1;
+            continue;
         }
+        let others = line
+            .cells
+            .iter()
+            .enumerate()
+            .any(|(i, c)| !(at..at + run).contains(&i) && !c.text.trim().is_empty());
+        blanks.push(Blank {
+            x0: line.cells[at].x0,
+            x1: line.cells[at + run - 1].x1,
+            y: line.y + 1.0,
+            size: line.size,
+            alone: !others,
+        });
+        at += run;
     }
     blanks
 }
@@ -375,6 +383,7 @@ pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
             slots.push(Slot {
                 rect: area,
                 button: false,
+                outline: false,
                 rows: vec![blank],
             });
         }
@@ -389,6 +398,7 @@ pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
             slots.push(Slot {
                 rect: *area,
                 button: false,
+                outline: true,
                 rows,
             });
         }

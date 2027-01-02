@@ -269,8 +269,12 @@ fn flat_worksheet_gets_answers_at_its_blanks() {
     let (doc, report, text) = fill("kindergarten", kindergarten(), &answers(&COUNTING));
     assert!(!report.fillable_form);
     // Nothing says which of the two blanks takes 6 and which takes 10.
-    assert_eq!(labels(&report.on_answer_pages), ["Question 4"]);
-    assert_eq!(report.answers_in_place(), 4);
+    // Words do not belong in the box for a drawing.
+    assert_eq!(
+        labels(&report.on_answer_pages),
+        ["Question 4", "Question 5"]
+    );
+    assert_eq!(report.answers_in_place(), 3);
     assert!(!report.is_complete(), "{report:?}");
     assert!(report.placed.contains(&"Name".to_owned()));
     assert!(report.placed.contains(&"Date".to_owned()));
