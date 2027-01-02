@@ -1,0 +1,6 @@
+Patterns
+
+1. red, blue, red, blue, ____   red   blue
+2. 2, 4, 6, ____
+3. What number comes next? 1, 2, 3, ____
+4. Which one does not belong?   apple   pear   shoe   plum

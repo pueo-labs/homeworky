@@ -479,7 +479,8 @@ fn rows(desk: &ChildDesk) -> Vec<ChildRow> {
             if card.above != above {
                 row.above = card.above.as_str().into();
             }
-            if told != story && !told.is_empty() {
+            // A question that waits always shows its story, since it may be the wrong one.
+            if (told != story || row.state == 1) && !told.is_empty() {
                 row.story = told.into();
                 story = told;
             }

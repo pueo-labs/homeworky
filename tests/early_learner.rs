@@ -528,6 +528,11 @@ fn lost(text: &str) -> Vec<String> {
             Some(_) => line.replace('\u{25cb}', ""),
             None => line.to_owned(),
         })
+        // The app shows a story under its own word "Story:".
+        .map(|line| {
+            line.strip_prefix("Story:")
+                .map_or(line.clone(), str::to_owned)
+        })
         .flat_map(|line| pieces(&line))
         // Places for a name or a date, and "Question" before a number.
         .filter(|w| {
@@ -587,7 +592,7 @@ fn nothing_on_the_page_is_lost() {
 
 /// Worksheets in the styles teachers use, as `(name, text)`. The ones with a letter in front
 /// come from an independent check: `a` are ordinary, `p` and `q` are made to mislead.
-/// `u` were written after the rules, and read once before any change.
+/// `t` to `y` were written after the rules, and read once before any change.
 fn sheets() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/early_sheets");
     let mut out: Vec<(String, String)> = fs::read_dir(dir)
@@ -601,7 +606,7 @@ fn sheets() -> Vec<(String, String)> {
         })
         .collect();
     out.sort();
-    assert_eq!(out.len(), 107);
+    assert_eq!(out.len(), 159);
     out
 }
 

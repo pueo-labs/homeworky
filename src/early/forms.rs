@@ -670,12 +670,19 @@ const EXPLAINS: &str = "\
 
 /// Parts of a story.
 const ABOUT_STORY: &str = "\
-    story end beginning author title passage poem";
+    story end beginning author passage poem";
 
 /// Names with a capital letter that are no person.
 const CALENDAR: &str = "\
     i monday tuesday wednesday thursday friday saturday sunday january february march april \
     may june july august september october november december";
+
+/// Verbs for what always is so.
+const ALWAYS: &str = "\
+    is are am do does can has have will would should could may isnt isn't arent aren't dont don't \
+    doesnt doesn't cant can't rhyme rhymes start starts begin begins end ends come comes mean \
+    means go goes make makes live lives eat eats fly flies swim swims need needs grow grows say \
+    says sound sounds belong belongs give gives lay lays keep keeps name names";
 
 /// Whether everyone and everything a question points at is known: from the story, or because
 /// there is only one in the world. "Where is the cat?" needs a story or a picture.
@@ -699,8 +706,18 @@ fn is_known(text: &str, story: Option<&str>) -> bool {
     if told.is_none() && !asks_child && lower.iter().any(|w| PAST.contains(&w.as_str())) {
         return false;
     }
-    // "Circle the fruits" means the choices.
     let picks = lower.first().is_some_and(|w| PICKING.contains(&w.as_str()));
+    // "What happened first?" and "Who got the cake?" ask about something that was told. What
+    // needs no story says so with a verb for what always is: "Which word rhymes with cat?"
+    if told.is_none()
+        && !asks_child
+        && !picks
+        && text.trim_end().ends_with('?')
+        && !lower.iter().any(|w| listed(ALWAYS, w))
+    {
+        return false;
+    }
+    // "Circle the fruits" means the choices.
     let choices = lower.iter().position(|w| w == "the").filter(|_| picks);
     lower.iter().enumerate().all(|(i, word)| {
         let name = i > 0
@@ -1688,6 +1705,31 @@ fn choose(
     // "Circle it." and "2 points" stand beside the choices and are none.
     if options.iter().any(|o| is_no_choice(o)) {
         return Err(UNKNOWN);
+    }
+    // "Which one is bigger?   A   B" means two things on the paper.
+    let letters = options
+        .iter()
+        .all(|o| o.chars().count() == 1 && o.starts_with(char::is_alphabetic));
+    let about_letters = [
+        "letter",
+        "letters",
+        "vowel",
+        "vowels",
+        "consonant",
+        "consonants",
+        "sound",
+    ];
+    if letters && !has_word(&tokens(lead), &about_letters) {
+        return Err(PICTURE);
+    }
+    // "The first one" and "the one on the left" are places on the paper.
+    let place = "the~ first|second|third|last|left|right|top|bottom|middle one~";
+    let places = [place, "the one on|at the left|right|top|bottom"];
+    if options
+        .iter()
+        .all(|o| fits_any(&places, &tokens(o)).is_some())
+    {
+        return Err(PICTURE);
     }
     let mut asked: Vec<String> = Vec::new();
     let (mut one, mut all) = (false, false);

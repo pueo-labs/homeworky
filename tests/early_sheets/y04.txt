@@ -1,0 +1,7 @@
+Number Sense
+
+1. Which number is between 5 and 7?   4   6   8
+2. Which number is one more than 9?   8   10
+3. Which numbers are even?   2   3   4   5
+4. Which is the biggest number?   12   21   9
+5. What number is ten less than 30?   20   40

@@ -163,6 +163,20 @@ fn choices_keep_their_words_together() {
 
 #[test]
 fn a_question_about_a_story_needs_that_story() {
+    // The last question stands under the second story and is about the first one.
+    let two = "Read the story.\n\nAna has a red hat. Leo has a blue hat.\n\n1. Who has a red hat?\n\nRead the story.\n\nLeo lost his hat. Ana found it under the bed.\n\n2. Where was the hat?\n3. Who has a red hat?\n";
+    assert_eq!(
+        shown(two),
+        ["1: Who has a red hat?", "2: Where was the hat?"]
+    );
+    // What the grown-up may agree to comes with the story that the child would get.
+    let waits = read_worksheet(two).cards.pop().expect("card");
+    let offer = waits.proposal.expect("one tap away");
+    assert!(offer.story.expect("story").starts_with("Leo lost"));
+    // The child gets the story without its title.
+    nothing_shown(
+        "Read the story.\n\nNina has a pet bird named Kiwi. Nina feeds Kiwi seeds every day.\n\n1. Why is the title a good title?\n",
+    );
     // The box of the story, and the box on the paper.
     let box_story = "Read the story.\n\nBen found a frog by the pond. He put it in a box. The frog was sad.\n\n";
     assert_eq!(
@@ -271,6 +285,10 @@ fn a_question_about_something_only_the_page_shows_is_not_asked() {
         "Is the pig in the mud?   yes   no",
         "What did Tom lose?",
         "What is Tom doing?",
+        "What happened first?   the rain   the sun",
+        "Which one is bigger?   A   B",
+        "Which one is red?   the first one   the second one",
+        "Who got the cake?",
     ] {
         nothing_shown(&format!("1. {question}\n"));
     }
@@ -280,6 +298,7 @@ fn a_question_about_something_only_the_page_shows_is_not_asked() {
         "Is the sun hot?   yes   no",
         "What do bees make?",
         "What did you like today?",
+        "Which letter is a vowel?   b   e   t",
     ] {
         assert_eq!(shown(&format!("1. {question}\n")).len(), 1, "{question}");
     }

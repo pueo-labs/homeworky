@@ -818,6 +818,97 @@ x 3 grown-up This one needs a pencil, crayons or scissors. Please do it on paper
 ? 2 say :: Who Am I?
 ? 1-2 number 10 = 4 :: 2 + 2 = ? circle[2, 2]-0 frame
 
+## t01
+
+! Use the answer from above and add 2.
+? 1 number 10 = 5 :: 3 + 2 = ? circle[3, 2]-0 frame
+x 2 grown-up This one needs the picture on the paper, and I cannot see it. Please do it together. :: 4 + 4 = ____ / Use the answer from above and add 2.
+? 3 number 10 = 6 :: 5 + 1 = ? circle[5, 1]-0 frame
+
+## t02
+
+! Write your answers in Roman numerals.
+? 1 number 10 = 5 :: 2 + 3 = ? circle[2, 3]-0 frame
+? 2 number 10 = 5 :: 1 + 4 = ? circle[1, 4]-0 frame
+
+## t03
+
+- 1 one [dog|lion|cat] :: Which animal is NOT a pet?
+? 2 one [cow|fish] :: Which animal lives on a farm, but not in water?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Circle two animals that fly.   bird   bat   cow
+
+## t04
+
+- 1 one [red|blue] :: What color is Ana's hat? {story of 38}
+- 2 one [on the bed|under the bed] :: Where was the hat? {story of 45}
+? 3 say :: Who has a red hat? {story of 45}
+
+## t05
+
+- 1 number 10 = 4 :: How many apples? apple[4]-0
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How many are red? 🍎🍎🍏
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Count by twos: 2, 4, 6, ___
+x 4 grown-up This one needs the question before it. Please do them together, or write it out in full. :: ★★★★ Take away 2. How many stars? ___
+
+## t06
+
+- 1 number 99 = - :: Tim has 6 cars. He has 2 more than Sam. How many cars does Sam have?
+- 2 number 99 = - :: Mia had some cookies. She ate 3. Now she has 4. How many did she have at first?
+- 3 number 99 = - :: Jo has 5 pens and 3 cups. How many pens does Jo have?
+- 4 number 99 = - :: There are 8 birds. 3 fly away and 2 come back. How many birds are there?
+- 5 number 99 = - :: Lily has 4 cats. Tom has 9 cats. How many more cats does Tom have?
+
+## t07
+
+- 1 one [hat|dog|sun] :: Which word rhymes with cat?
+- 2 one [hat|cat|sun] :: Which word does not rhyme?
+- 3 some [ball|bat|cup] :: Which words start with b?
+? 4 one [small|tall] :: What is the opposite of big?
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Put the words in order: dog the runs
+x 6 grown-up I could not turn this into a question to tap. Please ask it yourself. :: ball   bat   cup
+
+## t08
+
+! Name: Lily    Date: May 3
+! Subtract. Show your work.
+? 1 number 10 = 5 :: 9 - 4 = ? circle[9]-4
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 7 - 2 = ___ Explain.
+? 3 number 10 = 5 :: 8 - ? = 3
+x 4 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 6 - 2 + 1 = ____
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 3 + 4 = 5 + ____
+x 6 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 12 - 5 > ____
+
+## t09
+
+? 1 one [hot|cold] :: Is the sun hot or cold?
+? 2 one [Yes|No] :: Is this a triangle?
+? 3 one [Yes|No] :: Did the girl find her shoe?
+- 4 one [Yes|No] :: Can a dog and a cat both run?
+
+## t10
+
+! Bonus
+! Skip number 2.
+? 1 number 10 = 4 :: 2 + 2 = ? circle[2, 2]-0 frame
+? 2 number 10 = 4 :: 3 + 1 = ? circle[3, 1]-0 frame
+? 3 number 10 = 10 :: 5 + 5 = ? circle[5, 5]-0 frame
+
+## t11
+
+! Match each word to its picture.
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: cat
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: dog
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 2 + 2 =    3    4    5
+x 4 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Cats say   moo   meow
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: The opposite of up is ___.   down   left
+
+## t12
+
+! The picture shows a plant.
+? 1 one [water|candy] :: What do plants need to grow?
+? 2 one [leaf|root] :: Which part is green?
+? 3 say :: What is number 2 called?
+
 ## u01
 
 - 1 number 10 = 6 :: 9 - 3 = ? circle[9]-3
@@ -940,4 +1031,322 @@ x 3 grown-up I could not turn this into a question to tap. Please ask it yoursel
 ! Now read this one. / Snow falls down on the town.
 ? 1 one [Tom|the rain|a cat] :: Who wants to play? {story of 70}
 ? 2 one [play|rain|Tom] :: Which word rhymes with day? {story of 70}
-? 3 one [leaves|snow|rain] :: What falls down?
+? 3 one [leaves|snow|rain] :: What falls down? {story of 70}
+
+## v01
+
+! Pam's Cake
+! Pam made a cake for Grandpa. She put five candles on it.
+? 1 one [yellow|green] :: What color was the kite? {story of 101}
+? 2 one [in a tree|in a pond] :: Where did the kite fall? {story of 101}
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How many candles did she use? ___
+? 4 say :: Who got the cake? {story of 101}
+
+## v02
+
+! Word bank: cat, sun, red
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: The ___ is hot.
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: My ___ says meow.
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: The apple is ___.
+
+## v03
+
+x 1 grown-up This one needs the picture on the paper, and I cannot see it. Please do it together. :: Look at the clock. What time is it? ___
+- 2 one [penny|nickel|dime] :: Which coin is worth 5 cents?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How long is the pencil? ___ inches
+- 4 one [Tuesday|Sunday] :: What day comes after Monday?
+
+## v04
+
+! Do the opposite.
+- 1 number 10 = 2 :: 1 + 1 = ? circle[1, 1]-0 frame
+- 2 number 10 = 3 :: 2 + 1 = ? circle[2, 1]-0 frame
+? 1-2 number 10 = 3 :: 4 - 1 = ? circle[4]-1
+? 2-2 number 10 = 1 :: 3 - 2 = ? circle[3]-2
+? 1-3 number 10 = 7 :: 5 + 2 = ? circle[5, 2]-0 frame
+
+## v05
+
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: The sun came up. (2) The bird sang. (3) Nia woke up.
+? 1-2 one [Nia woke up|The sun came up] :: What happened first?
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Who sang?
+
+## v06
+
+! 4 balloons popped. / How many balloons are left? ___
+? 1 number 99 = - :: Kai had 10 balloons. 4 balloons popped. How many balloons are left?
+x 2 grown-up This one needs the question before it. Please do them together, or write it out in full. :: Use your answer. If 2 more pop, how many are left? ___
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Kai has 3 balls and Bo has 3 balls. Who has more?   Kai   Bo   same
+
+## v07
+
+! Answer in a full sentence.
+? 1 one [Yes|No] :: Is a bird an animal?
+? 2 one [Yes|No] :: Is ice hot?
+? 3 say :: What do you eat for breakfast?
+? 4 say :: What is your favorite color?
+
+## v08
+
+! Circle the living things.
+! Cross out the one that does not belong.
+? 1 some [tree|rock|dog|chair] :: Tap the living things.
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: apple   banana   shoe
+? 3 one [water|sky] :: A fish lives in the ___.
+
+## v09
+
+! Challenge: 4. How do you think the yard looked?
+? 1 one [cat|dog] :: Max is a ... {story of 62}
+? 2 one [in the yard|at the beach] :: Where did Max dig? {story of 62}
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Would you like a dog like Max? Tell why. {story of 62}
+x 4 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Challenge: 4. How do you think the yard looked?
+
+## v10
+
+! Fill in the bubble next to the right answer.
+! O 8 / O 9 / O 10
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 7 + 2 = / O 8 / O 9 / O 10
+? 2 one [O g|O p|O i] :: What is the first letter in the word pig?
+? 3 one [7|3|9] :: Which number is the smallest?
+? 4 one [feather|brick] :: Which is heavier, a feather or a brick?
+
+## w01
+
+- 1 one [3|4] :: How many corners does a square have?
+- 2 one [circle|square|triangle] :: Which shape has no corners?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Which shape comes next? circle, square, circle, ___
+x 4 grown-up This one needs the picture on the paper, and I cannot see it. Please do it together. :: Which one is bigger?   A   B
+
+## w02
+
+! Read the sentence. Then answer the question.
+! The fat cat sat on a mat.
+! The dog ran to the park.
+? 1 one [on a mat|on a bed] :: Where did the cat sit?
+? 2 one [to the park|home] :: Where did the dog run?
+? 3 one [at the park|on a mat] :: Where is the cat?
+
+## w03
+
+? 1 one [a raincoat|a swimsuit] :: What do you wear when it rains?
+? 2 say :: What is the weather like today?
+- 3 one [winter|summer] :: Which season is the coldest?
+? 4 one [summer|winter] :: What comes after spring?
+
+## w04
+
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 2 + 3 = 6   True or False?
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 4 + 4 = 8   True   False
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Is 5 + 1 the same as 1 + 5?   yes   no
+x 4 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Which sum is equal to 10? / 5 + 5 / 6 + 3
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 3 + 3 = ____ + 2
+
+## w05
+
+- 1 one [a lion|a bear] :: What did Bo see? {story of 77}
+- 2 number 99 = - :: How many monkeys did Bo see? {story of 77}
+- 3 number 99 = - :: How many animals did Bo see? {story of 77}
+- 4 one [Yes|No] :: Did Bo see a bear? {story of 77}
+
+## w06
+
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How many days are in a week? ___
+? 2 one [5|10] :: How many pennies make a nickel?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Do you eat breakfast in the morning or at night?
+- 4 say :: What do you do after school?
+
+## w07
+
+! Instructions: Answer the questions. Do only the odd ones.
+? 1 one [moo|baa] :: What sound does a cow make?
+? 2 one [moo|baa] :: What sound does a sheep make?
+
+## w08
+
+! ABC Practice
+? 1 one [A|C|D] :: Which letter comes after B?
+? 2 one [b|e|t] :: Which letter is a vowel?
+? 3 one [sock|ball|fish] :: Which word begins with the same sound as sun?
+? 4 say :: What letter does your name start with?
+? 5 some [a|b|c|d] :: Tap the letters in your name.
+
+## w09
+
+! Add the numbers. Color each answer.
+? 1 number 10 = 8 :: 6 + 2 = ? circle[6, 2]-0 frame
+? 2 number 10 = 9 :: 1 + 8 = ? circle[1, 8]-0 frame
+? 3 number 10 = 6 :: 3 + 3 = ? circle[3, 3]-0 frame
+
+## w10
+
+- 1 number 99 = - :: Sara has 3 red pencils and 2 blue pencils. She gives all the blue pencils to Ben. How many pencils does Sara have now?
+- 2 number 99 = - :: A cat has 4 legs. How many legs do 2 cats have?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Ann is 7. Her brother is 2 years older. How old is her brother? ___
+- 4 number 99 = - :: There were 9 ducks. Some swam away. 5 are left. How many swam away?
+- 5 number 99 = - :: Dan has 2 dogs and 3 cats and a fish. How many pets does Dan have?
+
+## x01
+
+- 1 number 99 = - :: There are 4 hens and 5 chicks. How many birds are there in all?
+- 2 number 99 = - :: 3 cows are in the barn. 2 cows are outside. How many cows are there?
+- 3 number 99 = - :: Meg has 10 eggs. She drops some. She has 6 eggs left. How many did she drop?
+? 4 one [2|4] :: How many legs does a hen have?
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Which is more, 6 or 9?
+
+## x02
+
+- 1 one [True|False] :: Plants need light.
+- 2 one [True|False] :: All plants are trees.
+? 3 one [True|False] :: This plant has five leaves.
+? 4 one [True|False] :: Roots grow under the ground.
+? 5 one [True|False] :: The plant on the left is taller.
+
+## x03
+
+- 1 one [a cat|a bird|a girl] :: Who is Kiwi? {story of 94}
+- 2 one [seeds|fish] :: What does Kiwi eat? {story of 94}
+- 3 say :: What color is Nina's pet? {story of 94}
+- 4 say :: What can Kiwi do? {story of 94}
+- 5 one [Yes|No] :: Do you have a pet? {story of 94}
+? 6 say :: Why is the title a good title? {story of 94}
+
+## x04
+
+! Opposites
+! Circle the opposite.
+? 1 some [hot|cold|warm] :: Tap the opposite.
+? 2 some [big|small|tall] :: Tap the opposite.
+? 3 one [slow|quick] :: What is the opposite of fast?
+? 4 one [in|out] :: What is the opposite of it?
+
+## x05
+
+- 1 number 99 = - :: Jen has 6 stickers. She gives 2 to Max and 1 to Ali. How many stickers does Jen have left?
+- 2 number 99 = - :: 5 kids are on the bus. At the next stop 3 kids get on. How many kids are on the bus now?
+- 3 number 99 = - :: Lou reads 3 pages on Monday and twice as many on Tuesday. How many pages does he read on Tuesday?
+- 4 number 99 = - :: Eva wants 8 beads. She has 5. How many more does she need?
+
+## x06
+
+- 1 one [banana|bread] :: Which food is a fruit?
+x 2 grown-up This one needs the picture on the paper, and I cannot see it. Please do it together. :: Which one is red? / the first one / the second one
+- 3 one [milk|rice|corn] :: Which of these is a drink?
+? 4 one [milk|rice] :: Which picture shows a drink?
+- 5 some [carrot|peas|cake] :: Which foods are vegetables?
+
+## x07
+
+! Circle the answers that are less than 3.
+? 1 number 10 = 5 :: 8 - 3 = ? circle[8]-3
+? 2 number 10 = 0 :: 6 - 6 = ? circle[6]-6
+? 3 number 10 = 8 :: 9 - 1 = ? circle[9]-1
+? 4 number 10 = 2 :: 7 - 5 = ? circle[7]-5
+
+## x08
+
+? 1 one [the sun|the moon] :: What do we call the star in our sky?
+? 2 one [Earth|Mars] :: Which planet do we live on?
+? 3 one [stars|fish] :: What did the astronaut see?
+? 4 one [a star|a cloud] :: What is above the rocket?
+
+## x09
+
+- 1 number 10 = 9 :: 5 + 4 = ? circle[5, 4]-0 frame
+- 2 number 10 = 2 :: 8 - 6 = ? circle[8]-6
+- 3 number 10 = 3 :: 10 - ? = 7
+x 4 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 2 + 2 + 2 = ____
+- 5 number 10 = 7 :: 4 + 3 = ? circle[4, 3]-0 frame
+x 6 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 9 = 5 + ____
+x 7 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 7 + 2 = 9. So 9 - 2 = ___
+
+## x10
+
+! Feelings
+? 1 one [happy|sad|tired] :: How do you feel today?
+? 2 say :: What makes you laugh?
+? 3 one [happy|sad] :: How does the boy feel?
+? 4 say :: What can you do when a friend is sad?
+? 5 say :: How would you feel if you lost your toy?
+
+## y01
+
+! Family
+? 1 say :: Who lives in your house?
+? 2 one [Yes|No] :: Is your mother older than you?
+? 3 say :: What is the baby's name?
+? 4 one [bike|cup|sock] :: Which one of these can you ride?
+? 5 say :: Who is the tallest in your family?
+
+## y02
+
+! Patterns
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: red, blue, red, blue, ___   red   blue
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 2, 4, 6, ____
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: What number comes next? 1, 2, 3, ___
+? 4 one [apple|pear|shoe|plum] :: Which one does not belong?
+
+## y03
+
+- 1 one [in a hive|in a nest] :: Where do bees live? {story of 92}
+- 2 one [milk|honey] :: What do bees make? {story of 92}
+? 3 one [bees|flowers] :: The passage is mostly about ... {story of 92}
+- 4 one [True|False] :: Bees get food from flowers. {story of 92}
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Look at paragraph 2. What does it say? {story of 92}
+
+## y04
+
+! Number Sense
+? 1 one [4|6|8] :: Which number is between 5 and 7?
+? 2 one [8|10] :: Which number is one more than 9?
+? 3 some [2|3|4|5] :: Which numbers are even?
+? 4 one [12|21|9] :: Which is the biggest number?
+? 5 one [20|40] :: What number is ten less than 30?
+
+## y05
+
+! Listen to your teacher read each sentence. Circle the word you hear.
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: cat   can   cap
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: pig   pin   pit
+? 3 one [pig|pin|pit] :: Which word is an animal?
+
+## y06
+
+- 1 number 99 = - :: Mom has 3 apples. Dad has 4 apples. They eat 2 apples. How many apples are left?
+? 2 number 99 = - :: 7 frogs sit on a log. 3 frogs hop off. How many frogs are on the log now?
+x 3 grown-up I can only ask questions in English for now. Please ask this one yourself. :: Zed has 9 toys. Uma has 6 toys. Who has more toys?   Zed   Uma
+- 4 number 99 = - :: Ty had 5 pens. Now he has 8. How many pens did he get?
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: There are 6 cups. Half of them are red. How many cups are red? ___
+
+## y07
+
+! Test Yourself
+! Do not use a pencil. Answer out loud.
+? 1 number 10 = 5 :: 1 + 4 = ? circle[1, 4]-0 frame
+? 2 say :: What is your name?
+
+## y08
+
+- 1 one [True|False] :: Snow falls in winter.
+x 2 grown-up This one asks about a story or a picture, and I cannot tell which one. Please look. :: It is always hot in winter. True or False
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Can you swim in the snow? ___
+- 4 one [Yes|No] :: Do leaves fall in fall?
+
+## y09
+
+! Sam's Day
+! Sam gets up at 7. He eats an egg. He goes to school on the bus.
+? 1 one [6|7|8] :: What time does Sam get up?
+? 2 one [by bus|by car] :: How does Sam get to school?
+? 3 one [an egg|a pie] :: What does Sam eat?
+
+## y10
+
+! Compare
+! Use >, < or =.
+! Circle the bigger number.
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 5 ___ 3
+x 2 grown-up I could not turn this into a question to tap. Please ask it yourself. :: 2 ___ 8
+? 3 one [15|51] :: Tap the bigger number.
+? 4 one [9|6] :: Tap the bigger number.
+? 5 one [bus|bike] :: Which is longer, a bus or a bike?

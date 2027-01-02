@@ -714,6 +714,34 @@ impl Walk<'_> {
     }
 }
 
+/// Whether a question has a word that is not in its own story but in another one on the page:
+/// "Who has a red hat?" after the second story, when only the first one tells of red things.
+fn fits_another_story(question: &str, own: &str, stories: &[String]) -> bool {
+    const SMALL: [&str; 44] = [
+        "a", "an", "the", "is", "are", "was", "were", "am", "be", "has", "have", "had", "do",
+        "does", "did", "can", "will", "in", "on", "at", "of", "to", "for", "from", "with", "by",
+        "and", "or", "not", "he", "she", "it", "they", "his", "her", "their", "its", "who", "what",
+        "where", "when", "why", "how", "story",
+    ];
+    let words = |t: &str| -> Vec<String> {
+        t.to_lowercase()
+            .replace("'s", "")
+            .replace("\u{2019}s", "")
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !SMALL.contains(w))
+            .map(str::to_owned)
+            .collect()
+    };
+    let own_words = words(own);
+    let mut missing = words(question);
+    missing.retain(|w| !own_words.contains(w));
+    !missing.is_empty()
+        && stories
+            .iter()
+            .filter(|s| s.as_str() != own)
+            .any(|s| words(s).iter().any(|w| missing.contains(w)))
+}
+
 fn tidy_story(text: &str) -> String {
     text.trim().trim_matches('"').trim().to_owned()
 }
@@ -1044,6 +1072,12 @@ impl Page {
             if card.answer.is_none() {
                 card.story.clone_from(&around.story);
             }
+            if let Some(offer) = &mut card.proposal
+                && offer.answer.is_none()
+                && offer.story.is_none()
+            {
+                offer.story.clone_from(&around.story);
+            }
             if block.unnumbered && !for_grown_up(card) {
                 *card = proposed(card, NO_NUMBER);
             }
@@ -1103,7 +1137,11 @@ impl Page {
             let no_story = section.kinds.contains(&Direction::Read)
                 && around.story.is_none()
                 && card.answer.is_none();
-            out.push(if no_story {
+            let other_story = around
+                .story
+                .as_deref()
+                .is_some_and(|own| fits_another_story(&card.show, own, &self.stories));
+            out.push(if no_story || other_story {
                 proposed(&card, NO_STORY)
             } else {
                 under(&section.kinds, &card).unwrap_or_else(|| proposed(&card, NOT_TOGETHER))

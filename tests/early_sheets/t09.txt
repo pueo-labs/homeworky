@@ -1,0 +1,6 @@
+Yes or No?
+
+1. Is the sun hot or cold?
+2. Is this a triangle?   yes   no
+3. Did the girl find her shoe?   yes   no
+4. Can a dog and a cat both run?   yes   no
