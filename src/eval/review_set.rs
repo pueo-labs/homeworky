@@ -28,7 +28,7 @@ struct Plant {
 
 struct Case {
     example: String,
-    draft: &'static str,
+    draft: String,
     plants: Vec<Plant>,
 }
 
@@ -59,7 +59,8 @@ fn load(part: &str) -> Result<Vec<Case>, String> {
         };
         cases.push(Case {
             example: example.to_owned(),
-            draft,
+            // A Windows checkout has CRLF, and the planted edits span lines.
+            draft: draft.replace("\r\n", "\n"),
             plants: c
                 .get_array("plants")
                 .unwrap_or(&[])
@@ -73,6 +74,19 @@ fn load(part: &str) -> Result<Vec<Case>, String> {
                 })
                 .collect(),
         });
+    }
+    for c in &cases {
+        // An edit that changes nothing would pass for an error the reviewer missed.
+        if let Some(p) = c
+            .plants
+            .iter()
+            .find(|p| c.draft.matches(&p.find).count() != 1)
+        {
+            return Err(format!(
+                "example {}: cannot plant the {} error",
+                c.example, p.kind
+            ));
+        }
     }
     if cases.is_empty() {
         return Err(format!(
@@ -131,7 +145,7 @@ pub fn run_review_set(
         for k in 0..=case.plants.len() {
             let plant = k.checked_sub(1).map(|p| &case.plants[p]);
             let draft = plant.map_or_else(
-                || case.draft.to_owned(),
+                || case.draft.clone(),
                 |p| case.draft.replacen(&p.find, &p.replace, 1),
             );
             let job = format!("r{}-{k}", case.example);

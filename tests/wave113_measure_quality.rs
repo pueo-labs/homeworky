@@ -444,7 +444,8 @@ fn saved_replies_are_checked_again_without_a_model() {
     let layout = DataDir::new(&dir.0).job("r14-0").unwrap();
     let reqs =
         homeworky::schema::Requirements::read_from_file(&layout.requirements_path()).unwrap();
-    assert!(read_saved_review(&layout, &reqs, DRAFT).is_some());
+    let draft = DRAFT.replace("\r\n", "\n");
+    assert!(read_saved_review(&layout, &reqs, &draft).is_some());
     assert!(read_saved_review(&layout, &reqs, "another draft").is_none());
 }
 
