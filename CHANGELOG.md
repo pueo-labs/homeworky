@@ -4,6 +4,37 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+- Fix the name, course and date appearing twice at the top of some drafts.
+
+## [0.21.0] - 2027-01-02
+
+### Changed
+
+- Ordinary homework is now written as one draft and then checked. Long work and work with supplied readings still go through every stage, and `--mode classic` always does. In a small blind reading the old default wrote the weakest drafts and took three to four times as long ([results and limits](docs/eval/wave113-quality-measurement.md)).
+- The handoff opens with "Check these first": sources, numbers and quotations that are not in your materials, sums that do not work out, and gaps to fill in. The same list shows in the desktop and terminal apps, `status` and MCP.
+- The rubric scoreboard is now called "requirement keyword coverage", which is what it measures.
+- The desktop window works down to 480 pixels wide, and "Export .docx" is now "Export File".
+
+### Added
+
+- Talk instead of typing: a Talk button for assignments, answers, changes and quizzes, and `homeworky listen`. Speech becomes text on your computer with whisper.cpp, and recordings are deleted.
+- `homeworky figure` and `figure` blocks in drafts: 17 kinds of exact graphs, number lines, shapes and diagrams with alt text, in Word exports too. A label that contradicts the drawing is refused.
+- Readable formulas in the desktop and terminal apps, spoken formulas in read-aloud, and native Word equations. `check --formulas` and a Math check in the handoff work calculations out again.
+- `--mode fast`, and `--review` in every mode. `eval --score`, `--compare`, `--rescore` and `--review-set` measure drafts.
+
+### Fixed
+
+- Local models that think before they answer could use up their whole output limit and hand back an empty draft. Hidden thinking is now off unless you choose `--think on`, and an empty reply is asked for again with more room. This also applies in the desktop app.
+- Attached readings never reached drafts written on the short path.
+- The writer could invent a textbook or a study. One cause: "(Licence 1)" in a title was read as a citation, which then asked for a list of works cited. Writers now leave "[add your source]" instead.
+- A Word or OpenDocument worksheet could get another question's answer in a box when the draft skipped a question. Now the export is the whole draft instead, so nothing looks finished that is not.
+- Drafts cut off at the output limit are continued, or clearly marked "Unfinished draft".
+- Agent mode could lose, repeat or overwrite text while revising, such as writing Trial 2 over Trial 1. An edit now changes only the text it names, and refused requests and dropped figures are listed.
+- "Chapter 12, pages 40 to 55" was read as a 12-page assignment.
+- The reviewer raised many false alarms. Findings that are provably wrong are dropped and counted.
+- Word export crashed on text starting with a letter such as É, and wrote files that broke the Word format in places.
+- Text for read-aloud no longer appears in the system's process list.
+
 ## [0.20.0] - 2027-01-01
 
 - Fix agent mode, the fast path and outline perspectives working from a short excerpt instead of the assignment. Documents and tables embedded in an assignment now reach the model, and QA sees them too. This affected every agent run since 0.9.0.
