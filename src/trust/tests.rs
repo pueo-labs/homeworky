@@ -641,6 +641,10 @@ fn an_assigned_work_is_known_by_its_author_or_its_marked_title() {
         assert_eq!(sources(task, entry), Vec::<String>::new(), "{task}");
     }
     assert_eq!(sources("Write about an animal farm.", entry).len(), 1);
+    // Nor does `Green roofs cool a city` name an author called Green.
+    let green = "## References\n\nGreen, T. (2019). Cool cities. Harbor Press.\n";
+    let task = "Green roofs cool a city. Explain how a green roof works.";
+    assert_eq!(sources(task, green).len(), 1);
     // A subject written like a title is still a subject.
     let named_after = "## References\n\nMarlowe, T. (2018). French Revolution. Harbor Press.\n";
     assert_eq!(
