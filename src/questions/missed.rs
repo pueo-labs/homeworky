@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use super::marks::{self, Kind, plain_text};
 use super::{
     Found, Group, asks, has_question_sign, inline_marks, is_answer_line, is_directions,
-    is_heading_like, is_plain_word, is_rubric, line_mark, tables, unnumbered,
+    is_heading_like, is_plain_word, is_rubric, line_mark, split_rows, tables, unnumbered,
 };
 use crate::helpers::fold_latin_diacritics;
 
@@ -16,6 +16,9 @@ use crate::helpers::fold_latin_diacritics;
 const COMPARED: usize = 24;
 /// Blanks without a question that are still no reason for doubt, such as `Total: ____`.
 const STRAY_BLANKS: usize = 1;
+
+/// Words in the name of a field with a colon, such as `Lab partner's name:`.
+const MAX_FIELD_WORDS: usize = 4;
 
 /// What the finder read, whether it is a question or not.
 pub(super) struct Seen {
@@ -73,7 +76,8 @@ pub(super) fn any(lines: &[String], seen: &Seen) -> bool {
     let mut in_table = false;
     // The words of the sheet are searched once for each question, so their number is bounded.
     let mut looked = 0;
-    for line in lines {
+    let raw: Vec<&str> = lines.iter().map(String::as_str).collect();
+    for (line, split) in raw.iter().zip(split_rows(&raw)) {
         let name = fold_latin_diacritics(line);
         let name = name.trim().trim_matches(['#', '*', ':', ' ']);
         let pieces = tables::cells(line);
@@ -91,7 +95,8 @@ pub(super) fn any(lines: &[String], seen: &Seen) -> bool {
         if grading || is_directions(name) {
             continue;
         }
-        for piece in pieces.unwrap_or_else(|| vec![line.trim()]) {
+        for piece in pieces.unwrap_or(split) {
+            let piece = piece.trim();
             if piece.is_empty() {
                 continue;
             }
@@ -151,8 +156,11 @@ fn question(text: &str, in_table: bool, seen: &Seen) -> Missed {
     }
     let rest = marks::letter(text).map_or(text, |(_, len)| &text[len..]);
     let rest = unnumbered::without_slots(rest);
-    let own = words(rest.split("__").next().unwrap_or_default());
-    let blank = rest.contains("___") && own.chars().count() > 5;
+    let before = rest.split("__").next().unwrap_or_default().trim();
+    let own = words(before);
+    // `Collected by: ____` is a field at the top of the sheet.
+    let field = before.ends_with(':') && before.split_whitespace().count() <= MAX_FIELD_WORDS;
+    let blank = rest.contains("___") && own.chars().count() > 5 && !field;
     if blank && !is_answer_line(rest) && !unnumbered::is_slot(rest) && !seen.words.contains(&own) {
         Missed::Blank
     } else {

@@ -706,8 +706,9 @@ fn read_label(sheet: &Sheet, line: &str) -> Option<Label> {
 /// Reads a number and maybe a letter. `loose` allows `4 -` and a number alone on its line, which
 /// are labels only in a heading.
 fn numbered(sheet: &Sheet, text: &str, loose: bool) -> Option<(String, Option<String>, String)> {
-    // `2ii)`, `2(ii)` and `2 ii.`
+    // `2ii)`, `2(ii)` and `Question 2ii:`
     if sheet.roman {
+        let text = marks::after_question_word(text);
         let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         let number = text[..digits].trim_start_matches('0');
         let after = text[digits..].trim_start_matches(['.', ')', ' ']);

@@ -160,6 +160,16 @@ pub(crate) fn letter(text: &str) -> Option<(char, usize)> {
     fits.then(|| (sub, text.len() - rest.len() + spaces(rest)))
 }
 
+/// The text after a word such as `Question`.
+pub(crate) fn after_question_word(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_alphabetic()).unwrap_or(0);
+    if QUESTION_WORDS.contains(&fold_latin_diacritics(&text[..end]).as_str()) {
+        text[end..].trim_start()
+    } else {
+        text
+    }
+}
+
 /// Small Roman numerals that number the parts of a question, in order.
 const ROMAN: &[&str] = &[
     "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii",
@@ -175,7 +185,7 @@ pub(crate) fn roman(text: &str) -> Option<(usize, usize)> {
     let close = body[end..].chars().next()?;
     let rest = &body[end + close.len_utf8()..];
     let fits = close == ')'
-        || close == '.'
+        || matches!(close, '.' | ':')
             && inner.is_none()
             && (rest.is_empty() || rest.starts_with(char::is_whitespace));
     fits.then(|| (at, text.len() - rest.len() + spaces(rest)))

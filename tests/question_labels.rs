@@ -362,6 +362,7 @@ fn parts_with_roman_numerals_are_questions() {
     for draft in [
         "1. A\n2i. 40\n2ii. 26\n2iii. 4\n3. B\n",
         "1. A\n2.\n   i) 40\n   ii) 26\n   iii) 4\n3. B\n",
+        "**Question 1:** A\n**Question 2i:** 40\n**Question 2ii:** 26\n**Question 2iii:** 4\n**Question 3:** B\n",
         "**1.** A\n\n**2(i)** 40\n\n**2(ii)** 26\n\n**2(iii)** 4\n\n**3.** B\n",
     ] {
         let done = deliver(sheet, draft);
@@ -459,6 +460,8 @@ fn a_sheet_with_questions_that_were_not_found_says_so() {
         "Worksheet\nDirections\n1. Read each problem.\n2. Write the answer.\n3. Check.\nProblems\n1. 45 + 38 = ____\n2. 90 - 27 = ____\n",
         "Worksheet\n1. What is a cell?\nAnswer: ____\n2. What is ice?\nAnswer: ____\n3. What is fog?\nAnswer: ____\n",
         "Write a 500 word essay on rivers.\n1. Read the chapter.\n2. State a thesis.\n",
+        "Lab worksheet\nCollected by: ____\nSite of the sample: ____\n1. What is a cell? ____\n2. What is ice? ____\n",
+        "Worksheet\n1. 3 x 4 = ____     2. 6 x 7 = ____     3. 8 x 2 = ____\n4. 5 x 9 = ____     5. 7 x 7 = ____     6. 4 x 8 = ____\n",
     ] {
         assert!(!more(sheet), "{sheet}");
     }
