@@ -14,6 +14,10 @@ use crate::FormField;
 const MAX_FIELDS: usize = 4_000;
 const MAX_DEPTH: usize = 32;
 const MAX_OPTIONS: usize = 1_000;
+const MAX_NAME_CHARS: usize = 1_000;
+const MAX_VALUE_CHARS: usize = 20_000;
+/// Most text all fields together may hold.
+const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// Smallest text size used to make an answer fit its box.
 pub(super) const MIN_TEXT_SIZE: f64 = 7.0;
 const DEFAULT_TEXT_SIZE: f64 = 12.0;
@@ -132,6 +136,15 @@ impl Field {
     }
 }
 
+/// The first `limit` characters of a text. Boxes inherit the texts of their parents, so a long
+/// one would be copied thousands of times.
+fn short(mut text: String, limit: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(limit) {
+        text.truncate(end);
+    }
+    text
+}
+
 /// Everything known about a document's form.
 #[derive(Default)]
 pub(super) struct Form {
@@ -213,21 +226,22 @@ impl Inherited {
                 out.name.push('.');
             }
             out.name.push_str(part.trim());
+            out.name = short(out.name, MAX_NAME_CHARS);
         }
         if let Some(t) = text(b"TU") {
-            out.tooltip = t;
+            out.tooltip = short(t, MAX_NAME_CHARS);
         }
         if let Some(t) = text(b"FT") {
-            out.field_type = t.into_bytes();
+            out.field_type = short(t, 8).into_bytes();
         }
         if let Some(v) = text(b"V") {
-            out.value = v;
+            out.value = short(v, MAX_VALUE_CHARS);
         }
         if let Some(v) = text(b"DV") {
-            out.default_value = v;
+            out.default_value = short(v, MAX_VALUE_CHARS);
         }
         if let Some(v) = text(b"DA") {
-            out.appearance = v;
+            out.appearance = short(v, MAX_NAME_CHARS);
         }
         out.flags = integer(b"Ff").unwrap_or(out.flags);
         out.align = integer(b"Q").unwrap_or(out.align);
@@ -264,6 +278,8 @@ struct Walker<'a> {
     /// The page that lists each annotation, with the part of it that is visible.
     annotation_pages: BTreeMap<ObjectId, (usize, Rect)>,
     visited: HashSet<ObjectId>,
+    /// Size of the texts of all fields so far.
+    text_bytes: usize,
     form: Form,
 }
 
@@ -273,6 +289,7 @@ pub(super) fn read_form(doc: &Document, page_ids: &[ObjectId]) -> Form {
         doc,
         annotation_pages: BTreeMap::new(),
         visited: HashSet::new(),
+        text_bytes: 0,
         form: Form::default(),
     };
     let Ok(catalog) = doc.catalog() else {
@@ -336,6 +353,9 @@ pub(super) fn read_form(doc: &Document, page_ids: &[ObjectId]) -> Form {
 
 impl Walker<'_> {
     fn visit(&mut self, id: ObjectId, parent: &Inherited, depth: usize) {
+        if self.form.too_many {
+            return;
+        }
         if depth > MAX_DEPTH || self.form.fields.len() >= MAX_FIELDS {
             self.form.too_many = true;
             return;
@@ -370,6 +390,12 @@ impl Walker<'_> {
             .take(MAX_FIELDS)
             .filter_map(|w| self.widget(w))
             .collect();
+        let options: usize = own.options.iter().map(|(a, b)| a.len() + b.len()).sum();
+        self.text_bytes += own.name.len() + own.tooltip.len() + own.value.len() + options;
+        if self.text_bytes > MAX_TEXT_BYTES {
+            self.form.too_many = true;
+            return;
+        }
         let kind = own.kind(&widgets);
         if kind == Kind::Signature {
             self.form.signed |= node.get_deref(b"V", self.doc).is_ok_and(|v| !v.is_null());

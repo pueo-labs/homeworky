@@ -729,6 +729,40 @@ fn many_heavy_pages_end_in_a_clear_refusal() {
 }
 
 #[test]
+fn a_long_name_shared_by_many_boxes_stays_small() {
+    let mut s = Sheet::new();
+    s.page().text(72, 700, 12, "1. Name a mammal.");
+    let parent = s.doc.new_object_id();
+    let long = || Object::string_literal("A".repeat(300_000));
+    let kids: Vec<Object> = (0..300)
+        .map(|i| {
+            let name = Object::string_literal(format!("a{i}"));
+            s.widget(
+                [90, 670, 200, 690],
+                dictionary! { "T" => name, "Parent" => parent },
+            )
+            .into()
+        })
+        .collect();
+    s.doc.objects.insert(
+        parent,
+        dictionary! { "T" => long(), "TU" => long(), "V" => long(), "FT" => "Tx", "Kids" => kids }
+            .into(),
+    );
+    s.fields.push(parent.into());
+    let dir = Folder::new();
+    let src = dir.0.join("a.pdf");
+    s.save(&src);
+    let found = extract_pdf(&src).expect("extract").form_fields;
+    assert_eq!(found.len(), 300);
+    let size: usize = found
+        .iter()
+        .map(|f| f.name.len() + f.current_value.len() + f.label.as_ref().map_or(0, String::len))
+        .sum();
+    assert!(size < 8_000_000, "{size}");
+}
+
+#[test]
 fn nested_field_names_are_listed_on_intake() {
     let dir = Folder::new();
     let src = dir.0.join("a.pdf");
