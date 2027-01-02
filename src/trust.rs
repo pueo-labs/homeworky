@@ -27,15 +27,36 @@ const MAX_EXCERPT: usize = 240;
 /// More figures than this become one item, so that a long calculation cannot bury a source.
 const MAX_SINGLE_FIGURES: usize = 3;
 const MAX_STATEMENTS: usize = 400;
+/// Most places quoted in one item. The saved report holds all of them.
+const MAX_QUOTED: usize = 5;
+/// Items of one kind shown before the other kinds had their turn.
+const MAX_OF_A_KIND: usize = 2;
 
 /// Instruction for every prompt that writes or rewrites a draft. Kept short for small windows.
-pub(crate) const SOURCE_RULE: &str = "Never invent a source, author, year, study or quotation: name only those in the assignment or the supplied sources. Add no reference list and no citations unless the assignment asks for them. Where a source is needed and none was supplied, write [add your source].";
+/// With supplied readings the draft has to cite them, so only the first rule applies.
+pub(crate) const fn source_rule(has_readings: bool) -> &'static str {
+    if has_readings {
+        "Never invent a source, author, year, study or quotation: name only those in the assignment or the supplied sources. Where a source is needed and none fits, write [add your source]."
+    } else {
+        "Never invent a source, author, year, study or quotation: name only those in the assignment. Add no reference list and no citations unless the assignment asks for them. Where a source is needed, write [add your source]."
+    }
+}
+
+/// Whether the student supplied anything besides the assignment itself.
+pub(crate) fn has_readings(layout: &JobLayout) -> bool {
+    crate::sources::read_source_records(&layout.sources_path()).is_ok_and(|all| {
+        all.iter()
+            .any(|s| s.kind != SourceKind::ModelResearch && s.route != "assignment-brief")
+    })
+}
 
 /// What kind of problem an item is, most serious first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConcernKind {
     /// The draft stops early or answers were cut off.
     Unfinished,
+    /// A problem that an earlier step found and could not solve.
+    Problem,
     /// A source that is in none of the materials.
     Source,
     /// A quotation that is in none of the materials.
@@ -46,18 +67,22 @@ pub enum ConcernKind {
     Calculation,
     /// A measured figure found nowhere and not worked out.
     Figure,
+    /// A person or work that may be a source or may be what the text is about.
+    Name,
     /// A gap the student has to fill in.
     Placeholder,
 }
 
 impl ConcernKind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::Unfinished,
+        Self::Problem,
         Self::Source,
         Self::Quotation,
         Self::Contradiction,
         Self::Calculation,
         Self::Figure,
+        Self::Name,
         Self::Placeholder,
     ];
 
@@ -66,11 +91,13 @@ impl ConcernKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unfinished => "unfinished",
+            Self::Problem => "problem",
             Self::Source => "source",
             Self::Quotation => "quotation",
             Self::Contradiction => "contradiction",
             Self::Calculation => "calculation",
             Self::Figure => "figure",
+            Self::Name => "name",
             Self::Placeholder => "placeholder",
         }
     }
@@ -78,11 +105,13 @@ impl ConcernKind {
     const fn label(self) -> &'static str {
         match self {
             Self::Unfinished => "Not finished",
+            Self::Problem => "Open problem",
             Self::Source => "Source",
             Self::Quotation => "Quotation",
             Self::Contradiction => "Different number",
             Self::Calculation => "Calculation",
             Self::Figure => "Number",
+            Self::Name => "Names",
             Self::Placeholder => "To fill in",
         }
     }
@@ -93,33 +122,58 @@ impl ConcernKind {
 pub struct Concern {
     /// What kind of problem it is.
     pub kind: ConcernKind,
-    /// Words of the draft. Empty when the item is about the draft as a whole.
-    pub excerpt: String,
+    /// Words of the draft, one entry for each place. Empty when the item is about the whole draft.
+    pub excerpts: Vec<String>,
     /// What to do about it.
     pub advice: String,
 }
 
 impl Concern {
-    fn new(kind: ConcernKind, excerpt: &str, advice: impl Into<String>) -> Self {
+    fn new(kind: ConcernKind, excerpt: &str, advice: &str) -> Self {
+        Self::grouped(kind, std::iter::once(excerpt), advice)
+    }
+
+    fn grouped<'a>(
+        kind: ConcernKind,
+        excerpts: impl IntoIterator<Item = &'a str>,
+        advice: &str,
+    ) -> Self {
         Self {
             kind,
-            excerpt: bounded_unicode_excerpt(excerpt, MAX_EXCERPT),
-            advice: advice.into(),
+            excerpts: excerpts
+                .into_iter()
+                .map(|e| bounded_unicode_excerpt(&printable(e), MAX_EXCERPT))
+                .filter(|e| !e.is_empty())
+                .collect(),
+            advice: printable(advice),
         }
+    }
+
+    /// All the words of the draft in one text.
+    #[must_use]
+    pub fn excerpt(&self) -> String {
+        self.excerpts.join("; ")
     }
 
     /// One plain line, the same on every surface.
     #[must_use]
     pub fn line(&self) -> String {
-        if self.excerpt.is_empty() {
-            return format!("{}: {}", self.kind.label(), self.advice);
+        self.render(|words| format!("\"{words}\""))
+    }
+
+    fn render(&self, quote: impl Fn(&str) -> String) -> String {
+        let mut out = format!("{}: ", self.kind.label());
+        for (n, words) in self.excerpts.iter().take(MAX_QUOTED).enumerate() {
+            let _ = write!(out, "{}{}", if n > 0 { ", " } else { "" }, quote(words));
         }
-        format!(
-            "{}: \"{}\" {}",
-            self.kind.label(),
-            self.excerpt,
-            self.advice
-        )
+        if self.excerpts.len() > MAX_QUOTED {
+            let _ = write!(out, " and {} more", self.excerpts.len() - MAX_QUOTED);
+        }
+        if !self.excerpts.is_empty() {
+            out.push_str(if self.excerpts.len() > 1 { ". " } else { " " });
+        }
+        out.push_str(&self.advice);
+        out
     }
 }
 
@@ -134,6 +188,8 @@ pub struct TrustReport {
     pub not_compared: Vec<String>,
     /// Whether the assignment text was there to compare with.
     pub compared: bool,
+    /// Whether quotations were compared too. In a story they are speech.
+    pub quotations_compared: bool,
 }
 
 /// What the draft is compared with.
@@ -206,13 +262,15 @@ pub(crate) fn check_and_trace(
 ) -> (TrustReport, Traced) {
     let mut report = TrustReport {
         compared: !materials.assignment.trim().is_empty(),
+        quotations_compared: !materials.assignment.trim().is_empty()
+            && !asks_for_a_story(&materials.assignment),
         ..TrustReport::default()
     };
     if let Some(note) = unfinished {
         let note = note.trim_start_matches("> ").replace("**", "");
         report
             .concerns
-            .push(Concern::new(ConcernKind::Unfinished, "", note));
+            .push(Concern::new(ConcernKind::Unfinished, "", &note));
     }
     let parts = references::split_references(draft);
     check_sources(materials, draft, &parts, &mut report);
@@ -221,12 +279,12 @@ pub(crate) fn check_and_trace(
     } else {
         Trace::default()
     };
-    check_trace(materials, draft, &trace, &mut report);
+    check_trace(draft, &trace, &mut report);
     let gaps = references::placeholders(draft);
     if !gaps.is_empty() {
-        report.concerns.push(Concern::new(
+        report.concerns.push(Concern::grouped(
             ConcernKind::Placeholder,
-            &gaps.join(" "),
+            gaps.iter().map(String::as_str),
             "The draft leaves this for you to fill in.",
         ));
     }
@@ -269,43 +327,91 @@ fn check_sources(
     let texts = std::iter::once(materials.assignment.as_str())
         .chain(materials.readings.iter().map(String::as_str));
     let known = references::Known::new(texts, materials.reading_ids.iter().cloned());
-    for source in references::unknown_sources(&known, parts) {
-        report.concerns.push(Concern::new(
+    let unknown = references::unknown_sources(&known, parts);
+    let list = |may_be_topic: bool| {
+        unknown
+            .iter()
+            .filter(move |s| s.may_be_topic == may_be_topic)
+            .map(|s| s.excerpt.as_str())
+    };
+    match list(false).count() {
+        0 => {}
+        1 => report.concerns.push(Concern::grouped(
             ConcernKind::Source,
-            &source.excerpt,
+            list(false),
             "This source is not in your materials. Check that it exists, or remove it.",
+        )),
+        _ => report.concerns.push(Concern::grouped(
+            ConcernKind::Source,
+            list(false),
+            "These sources are not in your materials. Check that each one exists, or remove it.",
+        )),
+    }
+    if list(true).next().is_some() {
+        report.concerns.push(Concern::grouped(
+            ConcernKind::Name,
+            list(true),
+            "Not in your materials. If this is meant as a source, check that it exists. If it is part of what the text describes, leave it.",
         ));
     }
 }
 
-/// Whether the assignment asks for a story, where quotation marks hold invented speech.
+/// Whether the assignment asks the student to write a story, where quotation marks hold speech.
+/// `Write about the theme of a story` does not.
 fn asks_for_a_story(assignment: &str) -> bool {
+    const WRITE: &[&str] = &[
+        "write", "create", "compose", "escrib", "redact", "ecri", "redige", "schreib",
+    ];
     const STORY: &[&str] = &[
-        "short story",
-        "a story",
-        "your story",
+        "story",
         "dialogue",
-        "a narrative",
+        "narrative",
         "skit",
-        "a scene",
-        "a script",
-        "un cuento",
-        "una historia corta",
-        "un relato",
+        "cuento",
+        "relato",
         "dialogo",
-        "un recit",
-        "un conte",
-        "une histoire",
-        "eine geschichte",
+        "recit",
+        "conte",
+        "geschichte",
         "kurzgeschichte",
-        "einen dialog",
-        "\u{7269}\u{8a9e}\u{3092}",
-        "\u{4f1a}\u{8a71}\u{6587}",
-        "\u{c774}\u{c57c}\u{ae30}\u{b97c}",
-        "\u{b300}\u{d654}\u{bb38}",
+        "dialog",
+    ];
+    const ARTICLES: &[&str] = &[
+        "a", "an", "your", "own", "the", "un", "una", "une", "eine", "einen", "ein",
+    ];
+    const STORY_CJK: &[&str] = &[
+        "\u{7269}\u{8a9e}\u{3092}\u{66f8}",
+        "\u{4f1a}\u{8a71}\u{6587}\u{3092}\u{66f8}",
+        "\u{c774}\u{c57c}\u{ae30}\u{b97c} \u{c4f0}",
+        "\u{b300}\u{d654}\u{bb38}\u{c744} \u{c4f0}",
     ];
     let low = crate::helpers::fold_latin_diacritics(assignment);
-    STORY.iter().any(|w| low.contains(w))
+    if STORY_CJK.iter().any(|w| low.contains(w)) {
+        return true;
+    }
+    low.split(['.', ';', ':', '\n', '!', '?']).any(|clause| {
+        let words: Vec<&str> = clause
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        words.iter().enumerate().any(|(i, w)| {
+            // `write a funny short story`: the thing to write comes before any preposition.
+            WRITE.iter().any(|v| w.starts_with(v))
+                && words[i + 1..]
+                    .iter()
+                    .take(6)
+                    .take_while(|w| {
+                        w.len() > 3 || ARTICLES.contains(w) || w.bytes().all(|b| b.is_ascii_digit())
+                    })
+                    .take_while(|w| {
+                        !matches!(
+                            **w,
+                            "about" | "from" | "analysis" | "essay" | "sobre" | "with" | "report"
+                        )
+                    })
+                    .any(|w| STORY.contains(w))
+        })
+    })
 }
 
 /// Corner brackets in Japanese also mark emphasis and thoughts, so a quotation needs a word near it
@@ -346,10 +452,10 @@ fn is_attributed(draft: &str, quote: &str) -> bool {
     CUES.iter().any(|c| lead.contains(c) || tail.contains(c))
 }
 
-fn check_trace(materials: &Materials, draft: &str, trace: &Trace, report: &mut TrustReport) {
-    let story = asks_for_a_story(&materials.assignment);
-    let quotes = trace.quotes.iter();
-    for quote in quotes.filter(|q| !story && is_attributed(draft, q)) {
+fn check_trace(draft: &str, trace: &Trace, report: &mut TrustReport) {
+    let quotes = trace.quotes.iter().filter(|_| report.quotations_compared);
+    let quotes: Vec<&String> = quotes.filter(|q| is_attributed(draft, q)).collect();
+    for quote in quotes {
         report.concerns.push(Concern::new(
             ConcernKind::Quotation,
             quote,
@@ -373,7 +479,7 @@ fn check_trace(materials: &Materials, draft: &str, trace: &Trace, report: &mut T
         report.concerns.push(Concern::new(
             ConcernKind::Contradiction,
             &figure.excerpt,
-            format!(
+            &format!(
                 "The draft says {}. The assignment says {}.",
                 figure.label,
                 figure.instead.as_deref().unwrap_or_default()
@@ -383,16 +489,11 @@ fn check_trace(materials: &Materials, draft: &str, trace: &Trace, report: &mut T
     if unknown.is_empty() {
         return;
     }
-    if unknown.len() > MAX_SINGLE_FIGURES || !trace.has_given_figures {
-        let labels: Vec<&str> = unknown.iter().map(|f| f.label.as_str()).collect();
-        report.concerns.push(Concern::new(
+    if unknown.len() > MAX_SINGLE_FIGURES {
+        report.concerns.push(Concern::grouped(
             ConcernKind::Figure,
-            &labels.join("; "),
-            if trace.has_given_figures {
-                "These numbers are not in your materials, and the program could not work them out from there. Check where they come from."
-            } else {
-                "Your materials give no numbers, so these come from somewhere else. Look each one up."
-            },
+            unknown.iter().map(|f| f.label.as_str()),
+            "These numbers are not in your materials, and the program could not work them out from there. Check where they come from.",
         ));
         return;
     }
@@ -400,7 +501,7 @@ fn check_trace(materials: &Materials, draft: &str, trace: &Trace, report: &mut T
         report.concerns.push(Concern::new(
             ConcernKind::Figure,
             &figure.excerpt,
-            format!(
+            &format!(
                 "The number {} is not in your materials, and the program could not work it out from there. Check where it comes from.",
                 figure.label
             ),
@@ -411,26 +512,92 @@ fn check_trace(materials: &Materials, draft: &str, trace: &Trace, report: &mut T
 const NOT_JUDGED: &str = "The program cannot tell whether an argument is good, whether facts from outside your materials are true, or whether a date or a plain count is right. Read those parts yourself.";
 
 impl TrustReport {
-    /// The list as plain lines, or the one sentence that says nothing was found.
+    /// The items to show, or the one sentence that says nothing was found.
+    #[must_use]
+    pub fn items(&self) -> Vec<String> {
+        self.rendered(Concern::line)
+    }
+
+    /// What the program did not judge. Shown under the items everywhere.
+    #[must_use]
+    pub fn note(&self) -> String {
+        if !self.compared {
+            return String::new();
+        }
+        let mut out = NOT_JUDGED.to_owned();
+        if !self.quotations_compared {
+            out.push_str(" The assignment asks for a story, so words in quotation marks were not compared with anything.");
+        }
+        out
+    }
+
+    /// The items and the note as plain lines for the command line and the apps.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
-        if self.concerns.is_empty() {
-            return vec![if self.compared {
-                "The program compared the sources, quotations and numbers in this draft with your materials and found nothing to point out.".to_owned()
-            } else {
-                "The program had no assignment text to compare this draft with, so it checked nothing. Check every source, quotation and number yourself.".to_owned()
-            }];
+        let mut out = self.items();
+        out.extend(Some(self.note()).filter(|n| !n.is_empty()));
+        out
+    }
+
+    /// Adds problems that an earlier step reports about this draft, so that they open the list.
+    pub fn add_problems<S: AsRef<str>>(&mut self, problems: impl IntoIterator<Item = S>) {
+        for problem in problems {
+            let item = Concern::new(ConcernKind::Problem, "", problem.as_ref());
+            if !item.advice.is_empty() && !self.concerns.contains(&item) {
+                self.concerns.push(item);
+            }
         }
-        let mut out: Vec<String> = self
-            .concerns
-            .iter()
-            .take(MAX_SHOWN)
-            .map(Concern::line)
-            .collect();
-        if self.concerns.len() > MAX_SHOWN {
+        self.concerns.sort_by_key(|c| c.kind);
+    }
+
+    /// Whether the list already names this calculation, however it is spaced or typeset.
+    #[must_use]
+    pub fn lists_calculation(&self, equation: &str) -> bool {
+        let bare = |t: &str| -> String {
+            crate::quality::plain_math(t)
+                .chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '$' | '*' | '`' | '\u{d7}'))
+                .collect()
+        };
+        let wanted = bare(equation);
+        !wanted.is_empty()
+            && self
+                .concerns
+                .iter()
+                .filter(|c| c.kind == ConcernKind::Calculation)
+                .any(|c| c.excerpts.iter().any(|e| bare(e) == wanted))
+    }
+
+    fn rendered(&self, show: impl Fn(&Concern) -> String) -> Vec<String> {
+        if self.concerns.is_empty() {
+            return vec![
+                match (self.compared, self.quotations_compared) {
+                    (false, _) => "The program had no assignment text to compare this draft with, so it checked nothing. Check every source, quotation and number yourself.",
+                    (true, true) => "The program compared the sources, quotations and numbers in this draft with your materials and found nothing to point out.",
+                    (true, false) => "The program compared the sources and numbers in this draft with your materials and found nothing to point out.",
+                }
+                .to_owned(),
+            ];
+        }
+        // Each kind gets its turn before one of them fills the list.
+        let mut turn = Vec::new();
+        let mut later = Vec::new();
+        for (n, c) in self.concerns.iter().enumerate() {
+            let before = self.concerns[..n].iter().filter(|o| o.kind == c.kind);
+            if before.count() < MAX_OF_A_KIND {
+                turn.push(n);
+            } else {
+                later.push(n);
+            }
+        }
+        turn.extend(later);
+        turn.truncate(MAX_SHOWN);
+        turn.sort_unstable();
+        let mut out: Vec<String> = turn.iter().map(|n| show(&self.concerns[*n])).collect();
+        if self.concerns.len() > out.len() {
             out.push(format!(
                 "{} more are in `notes/trust-check.json` in the work folder of this job.",
-                self.concerns.len() - MAX_SHOWN
+                self.concerns.len() - out.len()
             ));
         }
         out
@@ -440,21 +607,49 @@ impl TrustReport {
     #[must_use]
     pub fn to_markdown(&self, job_id: &str) -> String {
         let mut out = String::from("## Check these first\n");
+        // Words of the draft go into code spans, where nothing in them is markup.
+        let items = self.rendered(|c| {
+            Concern {
+                advice: without_markup(&c.advice),
+                ..c.clone()
+            }
+            .render(|words| format!("`{}`", words.replace('`', "'")))
+        });
         if self.concerns.is_empty() {
-            let _ = writeln!(out, "{}", self.lines().join(" "));
+            let _ = writeln!(out, "{}", items.join(" "));
         } else {
-            for (n, line) in self.lines().iter().enumerate() {
-                let _ = writeln!(out, "{}. {}", n + 1, plain_markdown(line));
+            for (n, line) in items.iter().enumerate() {
+                let _ = writeln!(out, "{}. {line}", n + 1);
             }
         }
         if self.compared {
-            let _ = writeln!(out, "\n{NOT_JUDGED}");
+            let _ = writeln!(out, "\n{}", self.note());
         }
+        let count = |n: usize| {
+            if n == 1 {
+                "1 statement".to_owned()
+            } else {
+                format!("{n} statements")
+            }
+        };
         if !self.matched.is_empty() {
             let _ = writeln!(
                 out,
-                "\nIn {} statement(s), every number and quotation is in your materials or was recalculated. They are listed in `work/{job_id}/notes/trust-check.json`.",
-                self.matched.len()
+                "\nIn {}, every number and quotation is in your materials or was recalculated.",
+                count(self.matched.len())
+            );
+        }
+        if !self.not_compared.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nIn {}, there was no number or quotation to compare.",
+                count(self.not_compared.len())
+            );
+        }
+        if !self.matched.is_empty() || !self.not_compared.is_empty() {
+            let _ = writeln!(
+                out,
+                "\nThey are listed in `work/{job_id}/notes/trust-check.json`."
             );
         }
         out
@@ -516,7 +711,8 @@ impl TrustReport {
             .map(|c| {
                 JsonValue::Object(vec![
                     ("kind".into(), JsonValue::string(c.kind.as_str())),
-                    ("excerpt".into(), JsonValue::string(&c.excerpt)),
+                    ("excerpt".into(), JsonValue::string(c.excerpt())),
+                    ("excerpts".into(), list(&c.excerpts)),
                     ("advice".into(), JsonValue::string(&c.advice)),
                 ])
             })
@@ -524,6 +720,10 @@ impl TrustReport {
         JsonValue::Object(vec![
             ("schema".into(), JsonValue::string(TRUST_SCHEMA)),
             ("compared".into(), JsonValue::Bool(self.compared)),
+            (
+                "quotations_compared".into(),
+                JsonValue::Bool(self.quotations_compared),
+            ),
             ("check_first".into(), JsonValue::Array(concerns)),
             ("matched_statements".into(), list(&self.matched)),
             ("statements_not_compared".into(), list(&self.not_compared)),
@@ -566,7 +766,12 @@ impl TrustReport {
                 let kind = c.get_str("kind")?;
                 Some(Concern {
                     kind: ConcernKind::ALL.into_iter().find(|k| k.as_str() == kind)?,
-                    excerpt: c.get_str("excerpt")?.to_owned(),
+                    excerpts: c
+                        .get_array("excerpts")?
+                        .iter()
+                        .filter_map(JsonValue::as_str)
+                        .map(str::to_owned)
+                        .collect(),
                     advice: c.get_str("advice")?.to_owned(),
                 })
             })
@@ -576,18 +781,30 @@ impl TrustReport {
             matched: list("matched_statements"),
             not_compared: list("statements_not_compared"),
             compared: root.get_bool("compared").unwrap_or(false),
+            quotations_compared: root.get_bool("quotations_compared").unwrap_or(false),
         })
     }
 }
 
-/// Draft text made safe to show inside a Markdown list, without changing its words.
-fn plain_markdown(line: &str) -> String {
-    crate::quality::plain_math(line)
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+/// One line of text without control characters, formulas in plain letters.
+fn printable(text: &str) -> String {
+    crate::quality::plain_math(text)
+        .chars()
+        // Direction marks could make a line read differently from what it says.
+        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Advice can hold a figure of the draft or a message of another step.
+fn without_markup(advice: &str) -> String {
+    if advice.contains("](") || advice.contains(['<', '>', '*', '`', '_']) {
+        return format!("`{}`", advice.replace('`', "'"));
+    }
+    advice.to_owned()
 }
 
 #[cfg(test)]

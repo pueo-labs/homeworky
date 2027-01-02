@@ -4,7 +4,7 @@
 //! front of a parent: figures with a currency, percent sign or unit, and values that contradict a
 //! pair stated in the assignment.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::text::{Norm, Number, numbers, scale_after, unit_after};
 use super::{Draft, MAX_NUMBERS, QualityReport, Support, check_quotes, close, find_support};
@@ -33,8 +33,6 @@ pub(crate) struct Trace {
     pub quotes: Vec<String>,
     /// Calculations whose two sides disagree.
     pub equations_wrong: Vec<String>,
-    /// Whether the materials hold any measured figure to compare with.
-    pub has_given_figures: bool,
     /// Every number without support, years and bare counts included.
     open: Vec<Number>,
 }
@@ -67,12 +65,7 @@ pub(crate) fn trace_draft(assignment: &str, sources: &[String], body: &str) -> T
     let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
     let found = find_support(assignment, sources, &draft);
     let text = Text::new(body, &draft.norm, &draft.numbers);
-    let mut out = Trace {
-        has_given_figures: std::iter::once(assignment)
-            .chain(sources.iter().map(String::as_str))
-            .any(has_figures),
-        ..Trace::default()
-    };
+    let mut out = Trace { ..Trace::default() };
     let task = Norm::new(assignment);
     let task_nums = numbers(&task);
     let task_text = Text::new(assignment, &task, &task_nums);
@@ -113,54 +106,142 @@ pub(crate) fn trace_draft(assignment: &str, sources: &[String], body: &str) -> T
         .filter(|e| !e.holds)
         .take(MAX_FIGURES)
     {
-        let line = draft.norm.slice(e.left.0, e.right.1);
+        let line = text.slice(e.left.0, e.right.1);
         out.equations_wrong.push(line.trim().to_owned());
     }
     let mut report = QualityReport::default();
     check_quotes(assignment, sources, body, &mut report);
+    let marked = super::quotations(body);
+    for quote in loose_quotations(body) {
+        // A block quote may hold quotation marks of its own, which are compared already.
+        if !marked.iter().any(|m| quote.contains(m.as_str())) {
+            let quoted = format!("\u{201c}{quote}\u{201d}");
+            check_quotes(assignment, sources, &quoted, &mut report);
+        }
+    }
     out.quotes = report.quotes_missing;
     out
 }
 
-/// Stands in for a dollar sign, which [`Norm`] removes because it also delimits formulas.
-const DOLLAR: char = '\u{a4}';
+/// Quotations without double quotation marks: block quotes, and words in single quotation marks.
+fn loose_quotations(body: &str) -> Vec<String> {
+    const MIN_WORDS: usize = 4;
+    const MIN_BLOCK: usize = 6;
+    let mut out = Vec::new();
+    let mut block = String::new();
+    for line in body.lines().chain(Some("")) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix('>') {
+            let rest = rest.trim();
+            // The last line often names the author.
+            if !rest.starts_with(['-', '\u{2013}', '\u{2014}']) {
+                block.push_str(rest);
+                block.push(' ');
+            }
+            continue;
+        }
+        let quote = std::mem::take(&mut block);
+        // `> **Note:** ...` is a remark.
+        if quote.split_whitespace().count() >= MIN_BLOCK && !quote.starts_with("**") {
+            out.push(quote.trim().to_owned());
+        }
+        let mut open = None;
+        let chars: Vec<(usize, char)> = t.char_indices().collect();
+        for (k, (i, c)) in chars.iter().enumerate() {
+            let before = k.checked_sub(1).map_or(' ', |p| chars[p].1);
+            let after = chars.get(k + 1).map_or(' ', |n| n.1);
+            if matches!(c, '\'' | '\u{2018}')
+                && !before.is_alphanumeric()
+                && after.is_alphanumeric()
+            {
+                open = Some(i + c.len_utf8());
+            } else if matches!(c, '\'' | '\u{2019}')
+                && !after.is_alphanumeric()
+                && let Some(from) = open
+            {
+                // `the students' work` ends a word, not a quotation: the next mark decides.
+                let inner = &t[from..*i];
+                if inner.split_whitespace().count() >= MIN_WORDS {
+                    out.push(inner.to_owned());
+                }
+                open = None;
+            }
+        }
+    }
+    out
+}
 
-/// A normalized text that still knows which numbers are amounts in dollars.
+/// Currency signs, which [`Norm`] removes because a dollar sign also delimits formulas, and what
+/// stands in for each of them while the numbers are found.
+const SIGNS: &[(char, char)] = &[
+    ('$', '\u{e000}'),
+    ('\u{20ac}', '\u{e001}'),
+    ('\u{a3}', '\u{e002}'),
+    ('\u{a5}', '\u{e003}'),
+    ('\u{20a9}', '\u{e004}'),
+];
+
+/// A normalized text that still knows which numbers are amounts of money.
 struct Text<'a> {
     norm: &'a Norm,
-    /// Where those numbers start.
-    dollars: HashSet<usize>,
+    /// The sign of each amount, by the position in front of which or after which it stands.
+    before: HashMap<usize, char>,
+    after: HashMap<usize, char>,
 }
 
 impl<'a> Text<'a> {
     fn new(raw: &str, norm: &'a Norm, nums: &[Number]) -> Self {
-        let marked = Norm::new(&mark_dollars(raw));
+        let marked = Norm::new(&mark_money(raw));
         let same = numbers(&marked);
-        let dollars = if same.len() == nums.len() {
-            nums.iter()
-                .zip(&same)
-                .filter(|(_, m)| m.start > 0 && marked.low[m.start - 1] == DOLLAR)
-                .map(|(n, _)| n.start)
-                .collect()
-        } else {
-            HashSet::new()
+        let mut out = Self {
+            norm,
+            before: HashMap::new(),
+            after: HashMap::new(),
         };
-        Self { norm, dollars }
+        if same.len() != nums.len() {
+            return out;
+        }
+        let sign = |c: Option<&char>| {
+            SIGNS
+                .iter()
+                .find(|(_, mark)| c == Some(mark))
+                .map(|(sign, _)| *sign)
+        };
+        for (n, m) in nums.iter().zip(&same) {
+            if let Some(c) = sign(m.start.checked_sub(1).and_then(|i| marked.low.get(i))) {
+                out.before.insert(n.start, c);
+            } else if let Some(c) = sign(marked.low[m.end..].iter().find(|c| **c != ' ')) {
+                out.after.insert(n.end, c);
+            }
+        }
+        out
     }
 
-    /// The text of a range with its dollar signs.
+    fn sign(&self, n: &Number) -> Option<char> {
+        let signs = self.before.get(&n.start).or(self.after.get(&n.end));
+        signs.copied()
+    }
+
+    /// The text of a range with its currency signs.
     fn slice(&self, from: usize, to: usize) -> String {
-        (from..to.min(self.norm.cased.len()))
-            .flat_map(|i| {
-                let sign = self.dollars.contains(&i).then_some('$');
-                sign.into_iter().chain([self.norm.cased[i]])
-            })
-            .collect()
+        let mut out = String::new();
+        for i in from..=to.min(self.norm.cased.len()) {
+            if let Some(c) = self.after.get(&i).filter(|_| i > from) {
+                out.push(' ');
+                out.push(*c);
+            }
+            if i < to.min(self.norm.cased.len()) {
+                out.extend(self.before.get(&i));
+                out.push(self.norm.cased[i]);
+            }
+        }
+        out
     }
 }
 
-/// Replaces the dollar signs of prices. Those around a formula such as `$0.5 x$` stay.
-fn mark_dollars(raw: &str) -> String {
+/// Replaces the currency signs of prices. Dollar signs around a formula such as `$0.5 x$` stay.
+fn mark_money(raw: &str) -> String {
+    let mark = |c: char| SIGNS.iter().find(|(s, _)| *s == c).map_or(c, |(_, m)| *m);
     let mut out = String::with_capacity(raw.len());
     for line in raw.split_inclusive('\n') {
         let chars: Vec<char> = line.chars().collect();
@@ -169,7 +250,7 @@ fn mark_dollars(raw: &str) -> String {
             let at = |k: usize| chars.get(k).copied().unwrap_or(' ');
             let before = if i == 0 { ' ' } else { at(i - 1) };
             if *c != '$' || before == '\\' && !at(i + 1).is_ascii_digit() {
-                out.push(*c);
+                out.push(mark(*c));
                 continue;
             }
             let next = (i + 1..chars.len()).find(|k| chars[*k] == '$');
@@ -179,7 +260,7 @@ fn mark_dollars(raw: &str) -> String {
                 if before == '\\' {
                     out.pop();
                 }
-                out.push(DOLLAR);
+                out.push(mark('$'));
             } else {
                 in_formula = !in_formula;
                 out.push('$');
@@ -188,8 +269,6 @@ fn mark_dollars(raw: &str) -> String {
     }
     out
 }
-
-const CURRENCY: &[char] = &['\u{20ac}', '\u{a3}', '\u{a5}', '\u{20a9}'];
 
 /// Units that [`unit_after`] does not convert but that still make a number a measurement.
 const UNITS: &[&str] = &[
@@ -279,28 +358,18 @@ fn word_after(low: &[char], end: usize) -> String {
         .iter()
         .skip_while(|c| **c == ' ')
         .take(14)
-        .take_while(|c| c.is_alphabetic() || matches!(c, '/' | '\u{b0}' | '\u{20ac}' | '\u{a3}'))
+        .take_while(|c| c.is_alphabetic() || matches!(c, '/' | '\u{b0}'))
         .collect()
 }
 
 /// The currency or unit that belongs to a number.
 fn unit_of(text: &Text, n: &Number) -> Option<String> {
-    if text.dollars.contains(&n.start) {
-        return Some("$".to_owned());
+    if let Some(sign) = text.sign(n) {
+        return Some(sign.to_string());
     }
     let text = text.norm;
-    let before = text.low[..n.start]
-        .iter()
-        .rev()
-        .find(|c| **c != ' ' && **c != '-');
-    if let Some(sign) = before.filter(|c| CURRENCY.contains(c)) {
-        return Some(sign.to_string());
-    }
     let (_, end) = scale_after(text, n.end);
     let word = word_after(&text.low, end);
-    if let Some(sign) = word.chars().next().filter(|c| CURRENCY.contains(c)) {
-        return Some(sign.to_string());
-    }
     let known = unit_after(&text.low, end).is_some()
         || UNITS.contains(&word.as_str())
         || CJK_UNITS.iter().any(|u| word.starts_with(u));
@@ -309,15 +378,6 @@ fn unit_of(text: &Text, n: &Number) -> Option<String> {
 
 fn measured(text: &Text, n: &Number) -> bool {
     n.percent || unit_of(text, n).is_some()
-}
-
-/// Whether a text states a measured figure.
-fn has_figures(raw: &str) -> bool {
-    let raw = super::without_rubric(raw);
-    let norm = Norm::new(&raw);
-    let nums = numbers(&norm);
-    let text = Text::new(&raw, &norm, &nums);
-    nums.iter().any(|n| !n.label && measured(&text, n))
 }
 
 /// Conversions, angles and constants that nobody cites.
@@ -351,7 +411,7 @@ fn well_known(text: &Text, n: &Number) -> bool {
     let constant = !n.percent && n.values().any(|(v, _)| ANY.iter().any(|a| close(*a, v)));
     // Powers of ten that large or small are constants such as the speed of light.
     let physical = n.scaled() && n.values().all(|(v, _)| v.abs() > 1e18 || v.abs() < 1e-12);
-    let priced = unit_of(text, n).is_some_and(|u| u == "$" || u.starts_with(CURRENCY));
+    let priced = text.sign(n).is_some();
     confidence || (constant || physical) && !priced
 }
 
@@ -370,7 +430,7 @@ fn label(text: &Text, n: &Number) -> String {
         };
     }
     let mut start = n.start;
-    while start > 0 && (CURRENCY.contains(&low[start - 1]) || n.negative && low[start - 1] == '-') {
+    while start > 0 && (n.negative && low[start - 1] == '-') {
         start -= 1;
     }
     text.slice(start, end).trim().to_owned()

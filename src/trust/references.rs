@@ -1,9 +1,10 @@
 //! Finds sources that a draft names but that the student's materials do not.
 //!
 //! Three places are read: the list of references, citations in the text such as `(Smith, 2019)`,
-//! and attributions such as "according to a 2023 study". A source is known when the assignment or
-//! a supplied reading names its title, its author or its address. Nothing is looked up anywhere, so
-//! an unknown source may well exist.
+//! and attributions such as "according to a 2023 study". A source is known when its author, its
+//! address or its whole title, written as a title, is in the assignment or a supplied reading. A
+//! title that only shares words with the topic is not known. Nothing is looked up anywhere, so an
+//! unknown source may well exist.
 
 use std::collections::HashSet;
 
@@ -23,36 +24,24 @@ const LAST_YEAR: u32 = 2099;
 pub struct UnknownSource {
     /// The exact words of the draft.
     pub excerpt: String,
+    /// Whether it may just as well be a person or work the text is about, as in `Einstein (1905)`.
+    pub may_be_topic: bool,
 }
 
-/// Names of a reference list, without accents.
-const LIST_TITLES: &[&str] = &[
-    "references",
+/// Words that make a heading the heading of a reference list, without accents.
+const LIST_WORDS: &[&str] = &[
     "reference",
-    "reference list",
+    "references",
     "bibliography",
-    "works cited",
-    "work cited",
     "sources",
     "source",
-    "sources cited",
-    "sources consulted",
-    "further reading",
     "citations",
-    "references bibliographiques",
-    "reference bibliographique",
     "bibliographie",
-    "sources bibliographiques",
-    "ouvrages cites",
-    "ouvrages consultes",
-    "referencias",
     "referencia",
-    "referencias bibliograficas",
+    "referencias",
     "bibliografia",
     "fuentes",
     "fuente",
-    "fuentes consultadas",
-    "obras citadas",
     "literatur",
     "literaturverzeichnis",
     "quellen",
@@ -64,11 +53,61 @@ const LIST_TITLES: &[&str] = &[
     "\u{53c2}\u{8003}\u{8cc7}\u{6599}",
     "\u{51fa}\u{5178}",
     "\u{cc38}\u{ace0}\u{bb38}\u{d5cc}",
-    "\u{cc38}\u{ace0} \u{bb38}\u{d5cc}",
     "\u{cc38}\u{ace0}\u{c790}\u{b8cc}",
-    "\u{cc38}\u{ace0} \u{c790}\u{b8cc}",
     "\u{cd9c}\u{cc98}",
+    "works",
+    "work",
+    "ouvrages",
+    "obras",
+    "further",
 ];
+/// Words that may stand beside them. Anything else, as in `Sources of error`, makes it a topic.
+const LIST_FILLERS: &[&str] = &[
+    "and",
+    "et",
+    "y",
+    "und",
+    "list",
+    "cited",
+    "consulted",
+    "cites",
+    "consultes",
+    "citadas",
+    "consultadas",
+    "bibliographiques",
+    "bibliographique",
+    "bibliograficas",
+    "reading",
+    "apa",
+    "mla",
+    "chicago",
+    "used",
+];
+
+/// Whether a heading or label opens a list of references.
+fn is_list_title(title: &str) -> bool {
+    let bare = title.split(['(', '\u{ff08}']).next().unwrap_or_default();
+    let all = words(bare);
+    let lists = |w: &String| LIST_WORDS.contains(&w.as_str());
+    let alone = matches!(
+        all.as_slice(),
+        [one] if matches!(one.as_str(), "works" | "work" | "ouvrages" | "obras" | "further")
+    );
+    !alone
+        && (all.iter().any(lists)
+            && all
+                .iter()
+                .all(|w| lists(w) || LIST_FILLERS.contains(&w.as_str()))
+            || LIST_WORDS.contains(&all.concat().as_str()))
+}
+
+/// Whether the same heading may also introduce something else, such as sources of energy.
+fn is_ambiguous_title(title: &str) -> bool {
+    matches!(
+        words(title).as_slice(),
+        [one] if matches!(one.as_str(), "source" | "sources" | "fuente" | "fuentes" | "quelle" | "quellen")
+    )
+}
 
 /// Words that say an entry is the student's own material.
 const OWN_MATERIAL: &[&str] = &[
@@ -479,6 +518,12 @@ const PUBLISHED_BY: &[&[&str]] = &[
     &["publicado", "en"],
     &["realizado", "por"],
     &["veroffentlicht", "in"],
+    &["at"],
+    &["of"],
+    &["de"],
+    &["du"],
+    &["der"],
+    &["von"],
 ];
 
 /// Lowercase without accents or ligatures.
@@ -510,13 +555,16 @@ fn is_content(word: &str) -> bool {
 
 /// Text the student supplied, prepared for lookups.
 pub(super) struct Known {
+    text: String,
     squashed: String,
     words: HashSet<String>,
     /// Words written with a capital, which a surname has to match.
     capitals: HashSet<String>,
+    /// Words written without one. They are ordinary words even where a title capitalizes them.
+    lowers: HashSet<String>,
     years: HashSet<u32>,
     /// Works the materials name: titles in italics or quotation marks and bracketed document names.
-    names: Vec<String>,
+    names: HashSet<String>,
     /// Numbers of the supplied readings, without the assignment's own.
     source_ids: HashSet<String>,
 }
@@ -537,21 +585,36 @@ impl Known {
         }
         let names = all
             .lines()
-            .flat_map(|line| marked_spans(line).chain(bracketed(line)))
-            .map(|s| squash(strip_year(s)))
+            .flat_map(|line| {
+                // Bold marks a key word or a heading, not a title.
+                let plain = line.replace("**", "\u{1}");
+                let titles: Vec<String> = marked_spans(&plain)
+                    .chain(bracketed(&plain))
+                    .map(|s| squash(strip_year(s)))
+                    .collect();
+                titles
+            })
             .filter(|s| s.chars().count() >= 4)
             .collect();
+        let split = || {
+            all.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+        };
         Self {
             squashed: squash(&all),
             words: words(&all).into_iter().collect(),
-            capitals: all
-                .split(|c: char| !c.is_alphanumeric())
+            capitals: split()
                 .filter(|w| w.starts_with(char::is_uppercase))
+                .map(fold)
+                .collect(),
+            lowers: split()
+                .filter(|w| w.starts_with(char::is_lowercase))
                 .map(fold)
                 .collect(),
             years: years(&all).map(|y| y.0).collect(),
             names,
             source_ids: source_ids.into_iter().collect(),
+            text: all,
         }
     }
 
@@ -571,16 +634,78 @@ impl Known {
             .any(|id| self.source_ids.contains(id))
     }
 
-    /// Whether the materials name the author, so that a year added to the name is no surprise.
+    /// Whether the materials name the author: every name has a capital there and none of them is
+    /// also an ordinary word, as `green` is in a task about green roofs.
     fn holds_author(&self, name: &str) -> bool {
         let first: Vec<String> = words(name)
             .into_iter()
             .filter(|w| !CONNECTORS.contains(&w.as_str()) && w.chars().count() >= 2)
             .collect();
-        // Every name has to be there. One common surname could belong to anybody.
+        // `City Data Brief` is the name of a document when the assignment writes it just so.
+        let name = name.trim();
+        if name.split_whitespace().count() >= 3
+            && name
+                .split_whitespace()
+                .all(|w| w.starts_with(char::is_uppercase))
+            && self.text.contains(name)
+        {
+            return true;
+        }
         !first.is_empty()
             && first.iter().all(|w| {
-                self.capitals.contains(w) || w.chars().any(is_cjk) && self.squashed.contains(w)
+                self.capitals.contains(w) && !self.lowers.contains(w)
+                    || w.chars().any(is_cjk) && self.squashed.contains(w)
+            })
+    }
+
+    /// Whether the materials give this author with another year, such as `Foner (1988)`.
+    fn has_other_year(&self, name: &str, year: u32) -> bool {
+        let Some(surname) = words(name).into_iter().rfind(|w| w.chars().count() >= 2) else {
+            return false;
+        };
+        let given: Vec<u32> = self
+            .text
+            .lines()
+            .flat_map(|line| {
+                bracketed(line).filter_map(|inner| {
+                    let at = inner.as_ptr() as usize - line.as_ptr() as usize;
+                    let alone = inner.trim().len() == 4;
+                    let (y, _) = years(inner).next()?;
+                    let near: Vec<String> = words(line.get(..at)?);
+                    let near = &near[near.len().saturating_sub(8)..];
+                    let named = alone && near.contains(&surname)
+                        || author_year(inner).is_some_and(|c| words(c.name).contains(&surname));
+                    named.then_some(y)
+                })
+            })
+            .collect();
+        !given.is_empty() && !given.contains(&year)
+    }
+
+    /// Whether the materials name this work: as a marked title, or as it stands in a task about a
+    /// novel, play or other book.
+    fn holds_title(&self, title: &str) -> bool {
+        const BOOKS: &[&str] = &[
+            "novel", "book", "play", "poem", "literary", "novela", "libro", "roman", "livre",
+            "buch", "gedicht", "obra",
+        ];
+        let title = title.trim().trim_matches(['*', '_', '"', ',', '.']);
+        let main = title.split(':').next().unwrap_or(title);
+        let content = words(main).iter().filter(|w| is_content(w)).count();
+        let marked = |t: &str| self.names.contains(&squash(t));
+        if marked(title) || content > 0 && marked(main) {
+            return true;
+        }
+        // `an essay on the French Revolution` names a subject, `a novel such as Animal Farm` a book.
+        content > 0
+            && main.starts_with(char::is_uppercase)
+            && main.contains(' ')
+            && BOOKS.iter().any(|b| self.words.contains(*b))
+            && self.text.match_indices(main).any(|(i, _)| {
+                let before = fold(self.text[..i].trim_end());
+                !["the", "la", "le", "der", "die", "das", "el"]
+                    .iter()
+                    .any(|a| before.ends_with(&format!(" {a}")))
             })
     }
 
@@ -593,41 +718,18 @@ impl Known {
         if !addresses.is_empty() {
             return addresses.iter().all(|a| self.holds(a));
         }
-        let flat = squash(entry);
-        if self
-            .names
-            .iter()
-            .any(|n| n.chars().count() >= 8 && flat.contains(n))
-        {
+        let author = entry
+            .split(['.', '(', '\u{ff08}', '*', '"', '\u{201c}', '\u{300e}', ':'])
+            .next()
+            .unwrap_or_default();
+        let surname = strip_year(author.split(',').next().unwrap_or(author));
+        if self.holds_author(surname) || self.names.contains(&squash(strip_year(author))) {
             return true;
         }
-        let author = entry.split(['.', ',', '(']).next().unwrap_or_default();
-        // A document the assignment supplies under its own name, such as `City Data Brief`.
-        if words(author).len() >= 3 && self.holds(author) {
-            return true;
-        }
-        let titled = |title: &str| {
-            let content = words(title).iter().filter(|w| is_content(w)).count();
-            let long = title.chars().filter(|c| is_cjk(*c)).count() >= 4;
-            match content {
-                0 => false,
-                // One word such as "Chemistry" names a subject as often as a book.
-                1 if !long => {
-                    self.names.contains(&squash(title))
-                        || self.holds(title) && self.holds_author(author)
-                }
-                _ => self.holds(title),
-            }
-        };
-        let marked: Vec<&str> = marked_spans(entry).collect();
-        if marked.iter().any(|t| titled(t)) {
-            return true;
-        }
-        marked.is_empty()
-            && entry
-                .split(['.', ':', '(', ')'])
-                .filter(|part| words(part).iter().filter(|w| is_content(w)).count() >= 2)
-                .any(titled)
+        marked_spans(entry).any(|t| self.holds_title(t))
+            || entry
+                .split(['.', '(', ')', '\u{ff08}', '\u{ff09}'])
+                .any(|t| self.holds_title(t))
     }
 }
 
@@ -813,6 +915,8 @@ fn bare_heading(line: &str) -> &str {
 pub(super) struct Parts {
     pub text: String,
     pub entries: Vec<String>,
+    /// Entries under a heading such as `Sources`, which may also list sources of energy.
+    unsure: Vec<String>,
 }
 
 pub(super) fn split_references(draft: &str) -> Parts {
@@ -820,26 +924,37 @@ pub(super) fn split_references(draft: &str) -> Parts {
     let mut parts = Parts {
         text: String::new(),
         entries: Vec::new(),
+        unsure: Vec::new(),
     };
     let mut in_list = false;
+    let mut unsure = false;
     let mut joins = false;
-    for line in unfenced(&draft) {
+    let mut fenced = false;
+    for line in draft.lines() {
         let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
         let marked =
             t.starts_with('#') || t.starts_with("**") && t.trim_end_matches(':').ends_with("**");
         let title = bare_heading(t);
-        if LIST_TITLES.contains(&fold(title).as_str()) {
+        if is_list_title(title) {
             in_list = true;
+            unsure = is_ambiguous_title(title);
             joins = false;
             continue;
         }
         if in_list && (marked || t.starts_with("---") || t.starts_with("_Draft to consider")) {
             in_list = false;
         }
+        if !in_list && fenced {
+            continue;
+        }
         if !in_list {
             // A list on one line, such as `Source: World Bank (2023)`.
             let own_line = title.split_once([':', '\u{ff1a}']).filter(|(label, rest)| {
-                LIST_TITLES.contains(&fold(label.trim_end_matches('*').trim()).as_str())
+                is_list_title(label.trim_end_matches('*').trim())
                     && !rest.trim_matches(['*', ' ']).is_empty()
             });
             if let Some((_, rest)) = own_line {
@@ -874,18 +989,23 @@ pub(super) fn split_references(draft: &str) -> Parts {
             }
             _ => parts.entries.push(entry.to_owned()),
         }
+        if unsure && let Some(last) = parts.entries.last() {
+            parts.unsure.retain(|e| !last.starts_with(e.as_str()));
+            parts.unsure.push(last.clone());
+        }
         joins = true;
     }
     parts
 }
 
 /// Whether a line of a reference list names a work at all.
-fn names_a_work(entry: &str) -> bool {
-    let low = fold(entry);
-    if OWN_MATERIAL.iter().any(|w| low.contains(w)) && addresses(entry).next().is_none() {
+fn names_a_work(entry: &str, unsure: bool) -> bool {
+    let named = words(entry);
+    // `Data provided in the assignment`, but not a title that holds the word.
+    let lead = named.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+    if OWN_MATERIAL.iter().any(|w| lead.contains(w)) && addresses(entry).next().is_none() {
         return false;
     }
-    let named = words(entry);
     let author_first = {
         let mut chars = entry.chars();
         let surname: String = chars.by_ref().take_while(|c| *c != ',').collect();
@@ -894,6 +1014,17 @@ fn names_a_work(entry: &str) -> bool {
             && surname.starts_with(char::is_uppercase)
             && rest.starts_with(char::is_uppercase)
     };
+    if unsure {
+        // An author or organization in front of a year or a title.
+        let lead = entry
+            .split(['(', '\u{ff08}', '.', '*', '"', '\u{201c}', '\u{300e}'])
+            .next()
+            .unwrap_or_default();
+        let dated = years(entry).any(|(y, _)| y >= 1400);
+        return addresses(entry).next().is_some()
+            || is_author(lead)
+                && (dated || marked_spans(&entry.replace("**", " ")).next().is_some());
+    }
     named.len() >= 2
         && (years(entry).any(|(y, _)| y >= 1400)
             || addresses(entry).next().is_some()
@@ -982,15 +1113,38 @@ fn is_author(name: &str) -> bool {
         && words(name).iter().any(|w| w.chars().count() >= 2)
 }
 
-/// Author and year of one part of a bracket, such as `Smith, 2019, p. 4`.
-fn author_year(part: &str) -> Option<(&str, u32)> {
+/// An author with a year or a page, as in `Smith, 2019, p. 4`, `Kessler 2016` or `Marlowe 42`.
+struct Citation<'a> {
+    name: &'a str,
+    /// `None` when only a page is given.
+    year: Option<u32>,
+    /// Whether the form leaves little doubt: a comma after one surname, several authors, or a page
+    /// after the year.
+    clear: bool,
+}
+
+fn author_year(part: &str) -> Option<Citation<'_>> {
     let mut part = part.trim();
     for lead in [
         "see ", "e.g., ", "e.g. ", "cf. ", "voir ", "vgl. ", "siehe ", "ver ",
     ] {
         part = part.strip_prefix(lead).unwrap_or(part);
     }
-    let (year, at) = years(part).find(|(y, _)| (FIRST_CITED_YEAR..=LAST_YEAR).contains(y))?;
+    let Some((year, at)) = years(part).find(|(y, _)| (FIRST_CITED_YEAR..=LAST_YEAR).contains(y))
+    else {
+        let (name, page) = part.rsplit_once(' ')?;
+        let pages: Vec<&str> = page.split(['-', '\u{2013}']).collect();
+        let fits = pages.len() <= 2
+            && pages
+                .iter()
+                .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+        let one = !name.contains(' ') && !crate::helpers::is_numbered_thing(name);
+        return (fits && one && is_author(name)).then_some(Citation {
+            name,
+            year: None,
+            clear: false,
+        });
+    };
     let tail = part[at + 4..].trim_start_matches(|c: char| c.is_ascii_lowercase());
     let page = tail.trim_start_matches([',', ' ', ':']);
     let pages = ["p.", "pp.", "s.", "para", "ch", "cap", "sec"];
@@ -1006,9 +1160,12 @@ fn author_year(part: &str) -> Option<(&str, u32)> {
     let several = [" & ", " and ", " et ", " y ", " und "]
         .iter()
         .any(|c| name.contains(c));
-    // `(Rio 2016)` is an event as often as `(Smith 2016)` is a citation.
-    let shaped = comma || several || !page.is_empty();
-    (tail_fits && shaped && is_author(name)).then_some((name, year))
+    let clear = several || !page.is_empty() || comma && !name.contains(' ');
+    (tail_fits && is_author(name)).then_some(Citation {
+        name,
+        year: Some(year),
+        clear,
+    })
 }
 
 /// A sentence or line, cut where a full stop ends it.
@@ -1129,51 +1286,99 @@ struct Finder<'a> {
 
 impl Finder<'_> {
     fn add(&mut self, sentence: &str, at: usize) {
-        let excerpt = shorten(sentence, at);
+        self.push(shorten(sentence, at), false);
+    }
+
+    fn push(&mut self, excerpt: String, may_be_topic: bool) {
         if self.found.len() < MAX_FOUND && !self.found.iter().any(|f| f.excerpt == excerpt) {
-            self.found.push(UnknownSource { excerpt });
+            self.found.push(UnknownSource {
+                excerpt,
+                may_be_topic,
+            });
         }
     }
 
     /// Whether the draft's own reference list has this author and year. The entry itself is then
     /// listed or known, so the citation adds nothing.
-    fn in_list(&self, name: &str, year: u32) -> bool {
+    fn in_list(&self, name: &str, year: Option<u32>) -> bool {
         let Some(first) = words(name).into_iter().find(|w| w.chars().count() >= 2) else {
             return false;
         };
         self.entries.iter().any(|e| {
-            words(e).contains(&first) && years(e).any(|(y, _)| y == year)
-                || squash(e).contains(&squash(name)) && years(e).any(|(y, _)| y == year)
+            (words(e).contains(&first) || squash(e).contains(&squash(name)))
+                && year.is_none_or(|year| years(e).any(|(y, _)| y == year))
         })
     }
 
-    /// Whether the draft uses a one-word name as a place or topic of its own.
-    fn is_topic(&self, name: &str) -> bool {
-        !name.contains(' ')
-            && !name.chars().any(is_cjk)
-            && self.text.match_indices(name).any(|(i, _)| {
-                let after = self.text[i + name.len()..].trim_start_matches(['\'', '\u{2019}', 's']);
-                let next = after.split_whitespace().next().unwrap_or_default();
-                let cites = next.starts_with('(') && next.contains(|c: char| c.is_ascii_digit())
-                    || REPORTING.contains(
-                        &fold(next.trim_matches(|c: char| !c.is_alphanumeric())).as_str(),
-                    );
-                let bracket = self.text[..i].trim_end().ends_with(['(', ';'])
-                    || after.starts_with(", 1")
-                    || after.starts_with(", 2")
-                    || after.starts_with(" et ")
-                    || after.starts_with(" and ")
-                    || after.starts_with(" &");
-                !cites && !bracket
-            })
+    /// Whether the draft uses the name as a place, `in Berlin`, or numbers it, `Apollo 11`.
+    fn is_place_or_series(&self, name: &str) -> bool {
+        const PLACES: &[&str] = &[
+            "in", "at", "near", "to", "from", "en", "a", "desde", "nach", "aus", "bei",
+        ];
+        self.text.match_indices(name).any(|(i, _)| {
+            let after = &self.text[i + name.len()..];
+            let bracket =
+                self.text[..i].ends_with(['(', ' ']) && self.text[..i].trim_end().ends_with('(');
+            let before = self.text[..i]
+                .split_whitespace()
+                .next_back()
+                .unwrap_or_default();
+            !bracket
+                && (PLACES.contains(&fold(before).as_str())
+                    || after
+                        .strip_prefix(' ')
+                        .is_some_and(|a| a.starts_with(|c: char| c.is_ascii_digit())))
+        })
     }
 
-    fn citation(&mut self, sentence: &str, at: usize, name: &str, year: u32) {
-        if self.known.holds_author(name) || self.in_list(name, year) || self.is_topic(name) {
+    /// Lists a citation unless it is known. `words_of` is what to show when it may be history.
+    fn citation(&mut self, sentence: &str, at: usize, cited: &Citation, words_of: &str) {
+        let (name, year) = (cited.name, cited.year);
+        let other_year = year.is_some_and(|y| self.known.has_other_year(name, y));
+        if self.in_list(name, year)
+            || !other_year && (self.known.holds_author(name) || self.is_place_or_series(name))
+        {
             return;
         }
-        if self.cited.insert(format!("{}{year}", squash(name))) {
-            self.add(sentence, at);
+        if self.cited.insert(format!("{}{year:?}", squash(name))) {
+            if cited.clear || other_year {
+                self.add(sentence, at);
+            } else {
+                self.push(words_of.to_owned(), true);
+            }
+        }
+    }
+
+    /// A book or article named in the text beside a person, as in `*The Silent Tide* by Mara Kessler`.
+    fn works(&mut self, sentence: &str) {
+        let plain = sentence.replace("**", " ");
+        for title in marked_spans(&plain) {
+            let all = read_words(title);
+            // Quotation marks also hold nicknames such as "War Hawks".
+            let slanted = ["*", "_"]
+                .iter()
+                .any(|m| plain.contains(&format!("{m}{title}{m}")));
+            let titled = all.len() >= if slanted { 2 } else { 3 }
+                && all.iter().all(|w| w.capital || w.low.chars().count() <= 4)
+                && all.iter().filter(|w| w.capital).count() >= 2
+                && !title.ends_with(['.', '!', '?', ',']);
+            if !titled || self.known.holds(title) {
+                continue;
+            }
+            let rest = plain.replace(title, " | ");
+            let around = read_words(&rest);
+            let person = around.windows(2).any(|w| {
+                !w[0].stops
+                    && w.iter().all(|x| x.capital && x.low.chars().count() >= 2)
+                    && !NOT_AUTHORS.contains(&w[1].low.as_str())
+            });
+            let listed = self
+                .entries
+                .iter()
+                .any(|e| squash(e).contains(&squash(title)));
+            if person && !listed {
+                self.push(title.to_owned(), true);
+            }
         }
     }
 
@@ -1185,8 +1390,8 @@ impl Finder<'_> {
                 continue;
             }
             for part in inner.split([';', '\u{ff1b}']) {
-                if let Some((name, year)) = author_year(part) {
-                    self.citation(sentence, at, name, year);
+                if let Some(cited) = author_year(part) {
+                    self.citation(sentence, at, &cited, &format!("({})", part.trim()));
                 }
             }
             let only_year = years(inner)
@@ -1249,9 +1454,53 @@ impl Finder<'_> {
             })
             .take(2)
             .any(|w| REPORTING.contains(&w.low.as_str()) && !w.capital);
+        // `Como afirma Garcia (2019)` has the verb in front.
+        let verb = verb
+            || from > 0
+                && REPORTING.contains(&before[from - 1].low.as_str())
+                && !before[from - 1].stops;
         let several = fold(name).contains("et al");
         if (several || verb || intro.is_some()) && is_author(name) {
-            self.citation(sentence, first.start, name, year);
+            let cited = Citation {
+                name,
+                year: Some(year),
+                clear: several,
+            };
+            self.citation(sentence, first.start, &cited, &format!("{name} ({year})"));
+        }
+    }
+
+    /// `A Harvard study found`, `Dr. Reyes at Duke University found`.
+    fn named_research(&mut self, sentence: &str, list: &[Word]) {
+        for (i, w) in list.iter().enumerate().skip(1) {
+            let found = list[i + 1..].iter().take(3).any(|v| {
+                REPORTING.contains(&v.low.as_str())
+                    && !v.capital
+                    && !matches!(v.low.as_str(), "a" | "note" | "notes")
+            });
+            if !found || w.stops && !w.raw.ends_with(',') {
+                continue;
+            }
+            let first = if STUDIES.contains(&w.low.as_str()) && !w.capital {
+                i - 1
+            } else if w.capital
+                && list[..=i].iter().rev().take(4).any(|o| {
+                    o.capital && matches!(o.low.as_str(), "university" | "institute" | "college")
+                })
+            {
+                list[..=i]
+                    .iter()
+                    .rposition(|o| !o.capital)
+                    .map_or(0, |p| p + 1)
+            } else {
+                continue;
+            };
+            let name = &sentence[list[first].start..w.start.max(list[first].end)];
+            // The first word of a sentence has a capital whatever it is.
+            if first > 0 && list[first].capital && !self.known.holds_author(name) {
+                self.add(sentence, list[first].start);
+                return;
+            }
         }
     }
 
@@ -1339,6 +1588,7 @@ impl Finder<'_> {
                 return;
             }
         }
+        self.named_research(sentence, &list);
         self.attributions_cjk(sentence);
     }
 
@@ -1387,7 +1637,10 @@ pub(super) fn unknown_sources(known: &Known, parts: &Parts) -> Vec<UnknownSource
     };
     for entry in &parts.entries {
         let blank = entry.trim_matches(['[', ']', '.', ' ']);
-        if names_a_work(entry) && !is_placeholder(blank) && !known.holds_entry(entry) {
+        if names_a_work(entry, parts.unsure.contains(entry))
+            && !is_placeholder(blank)
+            && !known.holds_entry(entry)
+        {
             finder.add(entry, 0);
         }
     }
@@ -1400,6 +1653,7 @@ pub(super) fn unknown_sources(known: &Known, parts: &Parts) -> Vec<UnknownSource
         }
         finder.citations(sentence);
         finder.attributions(sentence);
+        finder.works(sentence);
     }
     finder.found
 }

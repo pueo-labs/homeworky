@@ -219,6 +219,9 @@ pub struct StatusOutput {
     /// The "Check these first" list of the handoff, one plain line per item. Empty before delivery.
     #[serde(default)]
     pub check_first: Vec<String>,
+    /// What that list does not cover.
+    #[serde(default)]
+    pub check_first_note: String,
     /// Unsupported or unknown-source claims in the Claim Check Sheet.
     #[serde(default)]
     pub unsupported_claims_count: usize,
@@ -803,6 +806,7 @@ impl HomeworkyMcpServer {
                     summary,
                 }
             });
+            let trust = homeworky::trust::TrustReport::read(&layout);
             let claim_sheet = read_claim_check_sheet(&layout);
             let claim_check_sheet_count = claim_sheet.len();
             let unsupported_claims_count = claim_sheet
@@ -863,8 +867,10 @@ impl HomeworkyMcpServer {
                 adaptive_decisions_count,
                 citation_support,
                 claim_check_sheet_count,
-                check_first: homeworky::trust::TrustReport::read(&layout)
-                    .map_or_default(|t| t.lines()),
+                check_first: trust
+                    .as_ref()
+                    .map_or_default(homeworky::trust::TrustReport::items),
+                check_first_note: trust.map_or_default(|t| t.note()),
                 unsupported_claims_count,
                 harness_turns,
                 coherence_summary,

@@ -1951,9 +1951,9 @@ fn collect_implied_requirements(
         ));
     }
     if mode == Some(OutputMode::Compose) && rules.citation_style.is_some() {
-        // The style is no licence to fill a list: with nothing supplied, a model invents entries.
+        // Readings can be added after intake. With none, a model asked for a list invents entries.
         items.push(
-            "Use the citation style for sources that were supplied; write [add your source] where one is still missing"
+            "If readings were supplied, add a Works Cited / References section in the citation style that lists only them. If none were, leave it out and write [add your source] where a source is needed"
                 .into(),
         );
     }

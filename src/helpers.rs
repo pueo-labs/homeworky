@@ -313,7 +313,7 @@ fn has_author_page_citation(text: &str) -> bool {
 }
 
 /// Words that carry a number without being an author, such as `(Licence 1)` or `(Grade 9)`.
-fn is_numbered_thing(word: &str) -> bool {
+pub(crate) fn is_numbered_thing(word: &str) -> bool {
     const THINGS: &[&str] = &[
         "licence",
         "license",
