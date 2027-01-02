@@ -296,6 +296,7 @@ What each finished wave shipped, oldest first. Entries are kept as they were wri
 
 - Scored facts, sums, quotations and length, compared modes with one plain call, and read drafts blind ([report](eval/wave113-quality-measurement.md)). The staged default lost, so ordinary homework now gets one checked draft.
 - Reading the drafts, not the scores, showed the invented textbook references and the lost text in agent mode. Both are fixed.
+- The handoff opens with what to check first, and lists sources, quotations and numbers that are not in the student's materials ([what it finds and misses](trust-check.md)).
 
 ### Wave 114: Any assignment in, any answer out (`v0.21.0`, first part)
 

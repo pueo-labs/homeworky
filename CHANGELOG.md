@@ -24,7 +24,7 @@ All notable changes to `homeworky` are documented in this file.
 
 - Attached readings never reached drafts written on the short path.
 - The writer could invent a textbook or a study. One cause: "(Licence 1)" in a title was read as a citation, which then asked for a list of works cited. Writers now leave "[add your source]" instead.
-- A Word or OpenDocument worksheet could get another question's answer in a box when the draft skipped a question. The box now stays out of it, and the export is the whole draft.
+- A Word or OpenDocument worksheet could get another question's answer in a box when the draft skipped a question. Now the export is the whole draft instead, so nothing looks finished that is not.
 - Drafts cut off at the output limit are continued, or clearly marked "Unfinished draft".
 - Agent mode could lose, repeat or overwrite text while revising, such as writing Trial 2 over Trial 1. An edit now changes only the text it names, and refused requests and dropped figures are listed.
 - "Chapter 12, pages 40 to 55" was read as a 12-page assignment.
