@@ -1233,25 +1233,45 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
     {
         let st = Arc::clone(state);
         let weak = win.as_weak();
+        let busy = Arc::new(AtomicBool::new(false));
         win.on_export_deliverable_docx(move || {
-            let guard = lock_state(&st);
-            let msg = if let Some(job) = guard.jobs.get(guard.selected_job) {
-                match export_job_docx(job) {
-                    Ok(dst) => format!(
-                        "Exported output/{}/{}.",
-                        job.job_id,
-                        dst.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("deliverable.docx")
-                    ),
-                    Err(err) => format!("Export failed: {err}"),
+            let say = |text: &str| {
+                if let Some(w) = weak.upgrade() {
+                    w.set_status_message(SharedString::from(text));
                 }
-            } else {
-                "No assignment selected to export.".into()
             };
-            if let Some(w) = weak.upgrade() {
-                w.set_status_message(SharedString::from(msg));
+            let job = {
+                let guard = lock_state(&st);
+                guard.jobs.get(guard.selected_job).cloned()
+            };
+            let Some(job) = job else {
+                say("No assignment selected to export.");
+                return;
+            };
+            if busy.swap(true, Ordering::AcqRel) {
+                say("An export is already running.");
+                return;
             }
+            say("Exporting...");
+            // A large worksheet can take a while, so the window must not wait for it.
+            let weak_bg = weak.clone();
+            let busy = Arc::clone(&busy);
+            std::thread::spawn(move || {
+                struct ResetFlag(Arc<AtomicBool>);
+                impl Drop for ResetFlag {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let reset = ResetFlag(busy);
+                let msg = export_message(&job);
+                drop(reset);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak_bg.upgrade() {
+                        w.set_status_message(SharedString::from(msg));
+                    }
+                });
+            });
         });
     }
 
@@ -1521,6 +1541,27 @@ fn wire_retune_callback(win: &MainWindow, state: &Arc<Mutex<GuiState>>) {
             });
         });
     });
+}
+
+/// Exports a job and says where the file is, and where to read what is not on the sheet.
+fn export_message(job: &GuiJob) -> String {
+    match export_job_docx(job) {
+        Ok(dst) => {
+            let name = dst
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("deliverable.docx");
+            let incomplete =
+                name.ends_with("-with-answer-pages.pdf") || name.ends_with("-partly-filled.pdf");
+            let more = if incomplete {
+                " Some answers are not in their boxes. The notes next to it say which."
+            } else {
+                ""
+            };
+            format!("Exported output/{}/{name}.{more}", job.job_id)
+        }
+        Err(err) => format!("Export failed: {err}"),
+    }
 }
 
 fn run_retune_job(

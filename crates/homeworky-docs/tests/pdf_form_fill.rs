@@ -875,7 +875,7 @@ fn hostile(mut sheet: Sheet) -> Option<PdfFillReport> {
     let list = answers(&[("Name a mammal.", "4")]);
     let report = fill_pdf_form(&src, &dir.0.join("b.pdf"), &list).ok();
     let took = start.elapsed();
-    assert!(took.as_secs() < 30, "{took:?}");
+    assert!(took.as_secs() < 25, "{took:?}");
     report
 }
 
@@ -909,25 +909,20 @@ fn huge_character_ranges_in_a_font_do_not_hang() {
 }
 
 #[test]
-fn nested_drawings_do_not_multiply_the_work() {
+fn a_drawing_that_contains_itself_many_times_does_not_hang() {
     let mut s = one_box();
-    let ids: Vec<_> = (0..12).map(|_| s.doc.new_object_id()).collect();
-    for (i, id) in ids.iter().enumerate() {
-        let next = ids.get(i + 1).copied().unwrap_or(ids[0]);
-        let calls = "/Next Do ".repeat(40);
-        let mut form = lopdf::Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Form",
-                "BBox" => vec![0.into(), 0.into(), 600.into(), 700.into()],
-                "Resources" => dictionary! { "XObject" => dictionary! { "Next" => next } },
-            },
-            // Padding makes each one slow to unpack.
-            format!("{calls}{}", " ".repeat(2_000_000)).into_bytes(),
-        );
-        form.compress().expect("compress");
-        s.doc.objects.insert(*id, form.into());
-    }
-    s.drawings.set("Loop", ids[0]);
+    let id = s.doc.new_object_id();
+    let mut form = lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 600.into(), 700.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Loop" => id } },
+        },
+        "/Loop Do ".repeat(40_000).into_bytes(),
+    );
+    form.compress().expect("compress");
+    s.doc.objects.insert(id, form.into());
+    s.drawings.set("Loop", id);
     s.draw("/Loop Do");
     if let Some(report) = hostile(s) {
         assert_eq!(report.answers_in_place(), 0, "{report:?}");
