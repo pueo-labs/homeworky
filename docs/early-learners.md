@@ -15,6 +15,7 @@ The app sees only the words of a worksheet. It cannot see pictures, so it cannot
 
 - **Your child gets these** lists questions as your child will see and hear them, with the directions and the story beside them. Each one says **With a picture** or **No picture**, which is what your child will have on screen. One press on **I Checked These. Start** agrees to all of them.
 - **You keep these** lists the rest. The reason stands once above each group. The press on Start does not include them. **Ask It** gives one to your child, and **Ask These 5 Too** gives the whole group. When nothing is ready, that is the main button.
+- **Direction** is the line that stands above the questions on the page. Something like "Find each sum." is only shown to you. Read it too.
 - **Change** lets you write the question and its choices, and say how your child answers. **Undo** takes back the change of that one question.
 - **Keep For Me** takes a question away from your child.
 - **Also on the page** lists lines that seem to change no question, such as a title, a teacher's name, "Show your work" or a last "Draw a picture to show 3 + 5.". Read them. If one does change a question, keep that question.
@@ -52,7 +53,7 @@ Fixed rules know whole sentences, and only these kinds of questions in English w
 - two or three words or letters that the direction names, such as "Write hot or cold." or "Write T if the sentence is true. Write F if it is false."
 - a short question to answer by talking, or a sentence about the child to finish, such as "My favorite color is ___."
 
-A rule must account for every word, number and sign of a question. If anything is left over, you keep the question. So it is with drawing and tracing, tables, clock times, money, big numbers and other languages. You also keep a question when the direction above it is not understood, when its story is not on the page, or when its words point at a picture or another question. Two groups of objects on one line are kept too, since nobody knows whether to count them together. When a question goes on from the one before it, the child hears both.
+A rule must account for every word, number and sign of a question. If anything is left over, you keep the question. So it is with drawing and tracing, tables, clock times, money, big numbers and other languages. You also keep a question when the direction above it may ask for something else, when its story is not on the page, or when its words point at a picture or another question. Two groups of objects on one line are kept too, since nobody knows whether to count them together. When a question goes on from the one before it, the child hears both.
 
 This is a guess from the words. A question in the first list can still need the paper, so look at all of them.
 

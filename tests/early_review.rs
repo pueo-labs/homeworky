@@ -477,3 +477,98 @@ fn a_model_cannot_answer_for_a_line_by_saying_it_again() {
     let sheet = written(text, "3 + 4 = ___", ask, "number", &[]);
     assert_eq!(sheet.cards[0].stand, Stand::Check);
 }
+
+#[test]
+fn other_words_for_the_same_task_block_nothing() {
+    for line in [
+        "Find each sum.",
+        "Solve. Use the space to show how you got your answer.",
+        "Read each problem. Write a number sentence and solve.",
+        "Work out each problem.",
+    ] {
+        let text = format!(
+            "{line}\n\n1. 7 + 6 = ___\n2. Lily had 10 stickers. She gave 4 to Omar. How many stickers does Lily have now?\n"
+        );
+        let sheet = read_worksheet(&text);
+        assert!(
+            sheet.cards.iter().all(|c| c.stand == Stand::Check),
+            "{sheet:#?}"
+        );
+        assert!(
+            sheet.cards.iter().all(|c| c.above.contains(line)),
+            "it is shown"
+        );
+    }
+    for line in [
+        "Find each difference.",
+        "Write the last digit of each sum.",
+        "Find the sum. Write one more.",
+        "Solve. Color the even ones.",
+        "Use the picture to solve.",
+        "Write each answer backwards.",
+        "Solve these in order from smallest to biggest.",
+        "Find each sum, then double it.",
+        "Write a story for each sum.",
+    ] {
+        let text = format!("{line}\n\n1. 7 + 6 = ___\n");
+        assert_eq!(offered(&text).len(), 0, "{text}");
+    }
+    // The child hears what to do with a clue.
+    let clue = &cards(
+        "teacher     firefighter     doctor\n\nRead each clue. Write the name of the helper.\n\n1. I put out fires. ______\n",
+    )[0];
+    assert_eq!(clue.stand, Stand::Check);
+    assert_eq!(
+        clue.show,
+        "Read each clue. Tap the name of the helper. I put out fires."
+    );
+    let same =
+        &cards("big   small   tall\n\nWrite a word that means the same.\n\n1. large ____\n")[0];
+    assert_eq!(same.show, "Tap a word that means the same. Large.");
+    let more = "cat   dog\n\nUse each word in a sentence.\n\n1. cat ____\n2. dog ____\n";
+    assert_eq!(offered(more).len(), 0);
+    assert!(
+        clue.say
+            .starts_with("Read each clue. Tap the name of the helper. I put out fires.")
+    );
+}
+
+#[test]
+fn sums_beside_each_other_are_read_downwards() {
+    let text = "   45         63         28\n + 12       - 21       +  4\n ----       ----       ----\n\n   7    5\n  -3   +4\n";
+    assert_eq!(
+        offered(text),
+        [
+            "45 + 12 = ?",
+            "63 - 21 = ?",
+            "28 + 4 = ?",
+            "7 - 3 = ?",
+            "5 + 4 = ?"
+        ]
+    );
+    assert_eq!(cards(text)[1].source, "63\n-21");
+    for odd in [
+        "  45    63\n+ 12\n----\n",
+        "  45    63\n x 2   + 1\n",
+        "  4    6    8\n+ 1  + 2\n---  ---\n",
+    ] {
+        assert_eq!(offered(odd).len(), 0, "{odd}");
+    }
+}
+
+#[test]
+fn sounds_and_day_and_night_need_no_picture() {
+    assert_eq!(
+        offered("Circle the word with the short o sound.\n\n1. cat   hot   pin\n").len(),
+        1
+    );
+    assert_eq!(
+        offered("1. Is it light or dark at night?\n"),
+        ["Is it light or dark at night?"]
+    );
+    assert_eq!(offered("1. Is it big or small?\n").len(), 0);
+    let text = "Word Bank:   rain   snow   wind\n\nUse a word from the word bank to finish each sentence.\n\n1. We can build a man out of ____.\n\nWhat is your favorite weather? ______\n";
+    assert_eq!(cards(text)[1].task, Task::Say);
+    let text = "Word Bank:   who   what   when\n\nFill in the blank with a word from the word bank.\n\n1. ___ is your name?\n";
+    assert_eq!(options(&cards(text)[0]).len(), 3);
+}

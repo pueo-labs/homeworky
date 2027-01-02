@@ -5,9 +5,10 @@
 //! the grown-up has looked.
 
 use super::forms::{
-    Tok, counted_noun, fits, is_plural, is_task, sign_row, tokens, without_answer_space,
+    Tok, counted_noun, fits, is_for_hands, is_plural, is_task, shows_more, sign_row, tokens,
+    without_answer_space,
 };
-use super::hear::words;
+use super::hear::{number_value, words};
 use super::read::sentences;
 use super::{Card, Task};
 
@@ -291,6 +292,99 @@ pub(super) fn is_own_task(line: &str) -> bool {
         )
         .is_some()
         && !all.iter().any(|w| BACK.contains(&w.as_str()))
+}
+
+const ASKS: [&str; 15] = [
+    "find", "solve", "work", "answer", "complete", "write", "read", "use", "show", "fill",
+    "figure", "finish", "look", "add", "subtract",
+];
+
+/// Whether every sentence tells to answer, and none needs the paper, a pencil or more writing.
+fn is_answered(line: &str) -> bool {
+    let all = words(line);
+    let calm = |w: &String| {
+        number_value(w).is_none()
+            && !is_for_hands(w)
+            && !shows_more(w)
+            && !matches!(w.as_str(), "only" | "skip" | "story" | "order")
+    };
+    let longer = all.iter().any(|w| w.starts_with("sentence"));
+    (!longer || line.contains("number sentence"))
+        && all.iter().all(calm)
+        && sentences(line).iter().all(|s| {
+            let first = words(s).into_iter().next().unwrap_or_default();
+            ASKS.contains(&first.as_str())
+        })
+}
+
+/// What a child hears in front of a clue with choices: "Write the name of the helper." with
+/// "I put out fires."
+pub(super) fn in_front(line: &str) -> Option<String> {
+    is_answered(line).then(|| line.replace("Write ", "Tap "))
+}
+
+/// Whether a direction that is not understood only asks for the answer in other words, such as
+/// "Find each sum." or "Solve. Use the space to show how you got it." The grown-up sees it with
+/// the question. Anything that could ask for another answer is not one of these.
+pub(super) fn only_asks(line: &str, question: &str) -> bool {
+    const CHANGES: [&str; 45] = [
+        "more",
+        "less",
+        "fewer",
+        "than",
+        "bigger",
+        "smaller",
+        "greater",
+        "larger",
+        "plus",
+        "minus",
+        "times",
+        "double",
+        "half",
+        "twice",
+        "opposite",
+        "backward",
+        "backwards",
+        "reverse",
+        "even",
+        "odd",
+        "not",
+        "dont",
+        "doesnt",
+        "isnt",
+        "except",
+        "instead",
+        "other",
+        "last",
+        "first",
+        "next",
+        "before",
+        "after",
+        "if",
+        "unless",
+        "until",
+        "into",
+        "without",
+        "wrong",
+        "round",
+        "nearest",
+        "digit",
+        "digits",
+        "means",
+        "fact",
+        "facts",
+    ];
+    let all = words(line);
+    let has = |w: &str| all.iter().any(|a| a == w);
+    let calm = |w: &String| !CHANGES.contains(&w.as_str()) && !w.ends_with("est");
+    // "Find each sum." above "5 - 2"
+    let (sum, rest) = (
+        has("sum") || has("sums") || has("add"),
+        has("difference") || has("subtract"),
+    );
+    let agrees =
+        sum == rest || !(sum && question.contains(" - ") || rest && question.contains(" + "));
+    agrees && is_answered(line) && all.iter().all(calm)
 }
 
 /// Whether a line that is not understood only tells a fact, such as "A noun is a person, place

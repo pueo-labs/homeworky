@@ -589,6 +589,11 @@ pub(super) fn is_task(text: &str) -> bool {
     PICKING.contains(&first) || MORE.contains(&first) || HANDS.contains(&first)
 }
 
+/// Whether a word of a direction stands for something that only the paper shows.
+pub(super) fn shows_more(word: &str) -> bool {
+    SEEN.contains(&word) && !matches!(word, "problem" | "line" | "row" | "missing" | "page")
+}
+
 /// Whether a direction asks for a pencil, crayons or scissors.
 pub(super) fn is_for_hands(text: &str) -> bool {
     HANDS.contains(&first_word(&tokens(text)))
@@ -705,9 +710,14 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
         return card.map(|c| vec![c]);
     }
     let mut toks = tokens(text);
+    // "What is your favorite color? ___" is not about the words in the box.
+    let about_the_child = text.trim_end_matches(['_', ' ']).ends_with('?')
+        && toks.last() == Some(&Tok::Blank)
+        && has_word(&toks, &["your", "you"]);
     if !around.bank.is_empty()
         && !is_task(text)
         && toks.iter().filter(|t| **t == Tok::Blank).count() == 1
+        && !about_the_child
     {
         return choose(text, "", around.bank.clone(), source).map(|c| vec![c]);
     }
@@ -1416,6 +1426,8 @@ const TAKE: [&str; 3] = [
     "{A} has|had {n} {c}~ {N} . {P} gives|gave {m} {N}~ away~ ( to {x} {x}~ )~ . how many {N}~ does {P} have left ?",
 ];
 /// Parts that everybody can count on a real one.
+/// "Is it light or dark at night?"
+const AT_A_TIME: &str = "is it {a} or {b} at|in {x} ?";
 const PARTS: &str = "how many side|sides|corner|corners|leg|legs|eye|eyes|ear|ears|wheels|wings|arms|feet|paws|tails does|do a|an|one {x} have ?";
 
 fn how_many(toks: &[Tok], text: &str, source: &str) -> Result<Card, &'static str> {
@@ -1592,6 +1604,7 @@ fn this_or_that(toks: &[Tok], text: &str, source: &str) -> Option<Result<Card, &
     let found = fits_any(
         &[
             "is|are a|an|the~ {N} {a} or {b} ?",
+            AT_A_TIME,
             "which is {c}~ {x}~ ,~ a|an|the~ {a} or a|an|the~ {b} ?",
         ],
         toks,
@@ -1837,7 +1850,7 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
                 || has_word(&first[..first.len().min(3)], &PEOPLE)
                 || has_word(&toks, &SEEN[..SEEN.len() - 4])
         }
-        Task::Choose { .. } if from_bank => false,
+        Task::Choose { .. } if from_bank || fits(AT_A_TIME, &toks).is_some() => false,
         Task::Choose { options, .. } => {
             let name = options[0] == "True"
                 && card.story.is_none()
@@ -2028,6 +2041,8 @@ fn points(card: &Card, options: &[String]) -> bool {
             && !(ONLY_ONE.contains(&next)
                 || next.chars().count() <= 2
                 || in_story(next)
+                // "the short o sound" is in the words.
+                || matches!(next, "short" | "long") && lower.get(i + 3).is_some_and(|w| w == "sound")
                 || most(next) && figures
                 // "Tap the fruits."
                 || (i == 1 || i == 2 && before == "all") && is_picking(&text) && !most(next)

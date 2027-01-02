@@ -5,13 +5,13 @@
 //! its story or in a note: nothing is dropped without a word.
 
 use super::forms::{
-    Around, NO_STORY, NO_WORDS, PAPER, UNKNOWN, counted, is_picking, is_task, leans, on_paper,
-    read_piece, sign_row,
+    Around, NO_STORY, NO_WORDS, PAPER, UNKNOWN, aloud, counted, is_picking, is_task, leans,
+    on_paper, read_piece, sign_row,
 };
 use super::hear::words;
 use super::lines::{
-    Direction, Kind, direction, fits_under, for_one_row, is_fact, is_own_task, is_title, kind,
-    segments, without_fields, without_label,
+    Direction, Kind, direction, fits_under, for_one_row, in_front, is_fact, is_own_task, is_title,
+    kind, only_asks, segments, without_fields, without_label,
 };
 use super::{Card, Stand, Task, Worksheet};
 use crate::language::{Detected, Lang, detect};
@@ -833,6 +833,7 @@ impl Page {
         for card in &mut cards {
             card.above = directions.join("\n");
             card.story.clone_from(&section.story);
+            say_direction(card, &directions);
             let open = [UNKNOWN, PAPER].map(|why| Stand::Kept(why.into()));
             if (card.stand == Stand::Check || open.contains(&card.stand))
                 && let Some(why) = self.doubt(block, card, broken)
@@ -884,6 +885,7 @@ impl Page {
                     heard.contains(w) || is_task(w) || matches!(w.as_str(), "the" | "that" | "or")
                 });
                 let place = from_bank
+                    && card.show.contains("___")
                     && words(line)
                         .iter()
                         .any(|w| matches!(w.as_str(), "word" | "words"));
@@ -892,7 +894,11 @@ impl Page {
             })
             .chain(late)
             // A fact beside sums may be about the numbers.
-            .find(|(line, _)| matches!(card.task, Task::Number { .. }) || !is_fact(line));
+            .find(|(line, _)| match &card.task {
+                Task::Number { .. } => !only_asks(line, &card.show),
+                Task::Choose { .. } => !is_fact(line) && !only_asks(line, ""),
+                _ => !is_fact(line),
+            });
         if let Some((line, _)) = unknown {
             return Some(not_understood(line));
         }
@@ -1030,6 +1036,59 @@ fn choices(line: &str) -> Option<Vec<String>> {
         .or_else(|| option_line(line))
 }
 
+/// Puts a direction that only the page says in front of a clue with choices: "Write the name of
+/// the helper. I put out fires."
+fn say_direction(card: &mut Card, directions: &[&str]) {
+    let Some(line) = directions.last().map(|l| without_label(l)) else {
+        return;
+    };
+    let whole =
+        card.show.contains(['?', '_']) || is_picking(&card.show) || card.show.contains(" Tap ");
+    let chosen = matches!(&card.task, Task::Choose { options, .. } if options[0] != "True");
+    if chosen
+        && !whole
+        && kind(line) == Kind::Unknown
+        && let Some(line) = in_front(line)
+    {
+        card.show = format!("{line} {}", card.show);
+        card.say = format!("{} {}", aloud(&line), card.say);
+    }
+}
+
+/// Several sums that are written downwards beside each other, each as on the page.
+fn side_by_side(lines: &[String]) -> Option<Vec<Piece>> {
+    let [top, under, rest @ ..] = lines else {
+        return None;
+    };
+    let tops: Vec<&str> = top.split_whitespace().collect();
+    let words: Vec<&str> = under.split_whitespace().collect();
+    // "+ 12" or "+12"
+    let joined = words.join(" ").replace("+ ", "+").replace("- ", "-");
+    let unders: Vec<&str> = joined.split_whitespace().collect();
+    let line = |l: &String| {
+        let parts = l.split_whitespace().count();
+        (parts == 0 || parts == tops.len()) && l.chars().all(|c| matches!(c, '-' | '_' | '=' | ' '))
+    };
+    if tops.len() < 2
+        || unders.len() != tops.len()
+        || words.len() > 2 * tops.len()
+        || !rest.iter().all(line)
+    {
+        return None;
+    }
+    tops.iter()
+        .zip(unders)
+        .map(|(top, under)| {
+            let pair = [(*top).to_owned(), under.to_owned()];
+            Some(Piece {
+                text: downwards(&pair)?,
+                on_page: Some(pair.join("\n")),
+                ..Piece::default()
+            })
+        })
+        .collect()
+}
+
 /// A sum that is written downwards, such as `9`, `- 4` and a line, as `9 - 4 = ___`.
 fn downwards(lines: &[String]) -> Option<String> {
     let number = |text: &str| {
@@ -1056,6 +1115,9 @@ fn split_pieces(lines: &[String]) -> Vec<Piece> {
             && l.chars()
                 .all(|c| c.is_ascii_digit() || "+-xX\u{d7}\u{f7} ".contains(c))
     };
+    if let Some(sums) = side_by_side(lines) {
+        return sums;
+    }
     if let [top, under, ..] = lines
         && only_numbers(top)
         && !top.contains(['=', '_', '?', ','])

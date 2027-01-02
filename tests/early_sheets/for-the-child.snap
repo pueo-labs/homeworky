@@ -221,8 +221,10 @@ x 2c paper (I do not understand this line of the page, and it may change the ans
 
 ## 23
 
-x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 4        6        5 / + 3      + 2      + 5 / ____     ____     ____
-? 1-2 number 10 = 8 :: 9 - 1 = ? circle[9]-1
+? 1a number 10 = 7 :: 4 + 3 = ? circle[4, 3]-0 frame
+? 1b number 10 = 8 :: 6 + 2 = ? circle[6, 2]-0 frame
+? 1c number 10 = 10 :: 5 + 5 = ? circle[5, 5]-0 frame
+? 1 number 10 = 8 :: 9 - 1 = ? circle[9]-1
 ? 2 number 10 = 0 :: 7 - 7 = ? circle[7]-7
 ? 3 number 10 = 2 :: 10 - 8 = ? circle[10]-8
 x 5 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: BONUS: 100 + 100 = ___
@@ -421,8 +423,8 @@ x 2 paper (I do not understand this line of the page, and it may change the answ
 x 3 paper (I do not understand this line of the page, and it may change the answer: "Write the missing letter.") :: c_t
 x 4 paper (I do not understand this line of the page, and it may change the answer: "Write the missing letter.") :: d_g
 x 5 paper (I do not understand this line of the page, and it may change the answer: "Write the missing letter.") :: ___un
-x 6 one [cap|cup|cape] (These may need a picture, a story or another question. I see only the words.) :: Tap the word with the short a sound.
-x 7 one [bike|hat|hope] (These may need a picture, a story or another question. I see only the words.) :: Tap the word with the short a sound.
+? 6 one [cap|cup|cape] :: Tap the word with the short a sound.
+? 7 one [bike|hat|hope] :: Tap the word with the short a sound.
 
 ## a18
 
@@ -482,8 +484,11 @@ x 7 paper (I do not understand this line of the page, and it may change the answ
 
 ## a25
 
-x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 12        25        43 / + 14      + 31      + 20 / ----      ----      ----
-x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 48        36 / - 15      - 24 / ----      ----
+- 1a number 99 = 26 :: 12 + 14 = ?
+- 1b number 99 = 56 :: 25 + 31 = ?
+- 1c number 99 = 63 :: 43 + 20 = ?
+- 2a number 99 = 33 :: 48 - 15 = ?
+- 2b number 20 = 12 :: 36 - 24 = ?
 
 ## a26
 
@@ -843,7 +848,7 @@ x 1 paper (There are no words here, so it is probably a picture. Please do it to
 x 2 paper (There are no words here, so it is probably a picture. Please do it together.) :: Question 2
 x 3a number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 3 + 4 = ? circle[3, 4]-0 frame
 x 3b number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 5 + 1 = ? circle[5, 1]-0 frame
-x 3c number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 9 - 2 = ? circle[9]-2
+? 3c number 10 = 7 :: 9 - 2 = ? circle[9]-2
 x 4 number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 7 + 2 = ? circle[7, 2]-0 frame
 x 5 number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 1 + 6 = ? circle[1, 6]-0 frame
 x 6 number 10 = - (I do not understand this line of the page, and it may change the answer: "Subtract the small number from the big number.") :: 8 - 5 = ? circle[8]-5
