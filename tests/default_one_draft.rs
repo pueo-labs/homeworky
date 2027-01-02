@@ -166,7 +166,10 @@ fn a_direct_draft_gets_its_formulas_checked_in_the_handoff() {
     let handoff = fs::read_to_string(intake.layout.handoff_path()).expect("handoff");
     let check = handoff.split("## Math check").nth(1).expect("math check");
     let check = check.split("\n## ").next().unwrap_or_default();
-    assert!(check.contains("the left side works out to 15"), "{check}");
+    assert!(check.contains("1 to check, listed at the top"), "{check}");
+    let top = handoff.split("## About this draft").next().unwrap();
+    assert!(top.contains("the left side works out to 15"), "{top}");
+    assert_eq!(handoff.matches("works out to 15").count(), 1, "{handoff}");
     assert!(!check.contains("12"), "{check}");
 }
 

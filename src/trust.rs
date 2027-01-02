@@ -581,7 +581,7 @@ impl TrustReport {
     }
 
     /// Adds calculations that a formula check found wrong, each written as its equation in
-    /// backticks, a colon and what is wrong. One that is listed already is not added again.
+    /// backticks, a colon and what is wrong. One that is listed already gets these words.
     pub fn add_calculations<S: AsRef<str>>(&mut self, mismatches: impl IntoIterator<Item = S>) {
         for mismatch in mismatches {
             let text = mismatch.as_ref();
@@ -589,12 +589,20 @@ impl TrustReport {
                 .strip_prefix('`')
                 .and_then(|t| t.split_once("`: "))
                 .unwrap_or((text, "the two sides are not equal"));
-            if !self.lists_calculation(equation) {
-                self.concerns.push(Concern::new(
-                    ConcernKind::Calculation,
-                    equation,
-                    &format!("Work this out again: {detail}."),
-                ));
+            let item = Concern::new(
+                ConcernKind::Calculation,
+                equation,
+                &format!("Work this out again: {detail}."),
+            );
+            let wanted = bare_math(equation);
+            let listed = self.concerns.iter_mut().find(|c| {
+                c.kind == ConcernKind::Calculation
+                    && c.excerpts.iter().any(|e| bare_math(e) == wanted)
+            });
+            // The words of the formula check say more than that the sides differ.
+            match listed {
+                Some(listed) => listed.advice = item.advice,
+                None => self.concerns.push(item),
             }
         }
         self.concerns.sort_by_key(|c| c.kind);
