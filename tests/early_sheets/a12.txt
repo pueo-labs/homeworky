@@ -1,0 +1,11 @@
+Time and Money
+
+Write the time shown on each clock.
+1. [clock]  ____ : ____
+2. [clock]  ____ : ____
+
+Answer the questions.
+3. How many cents is a dime worth?
+   a) 1   b) 5   c) 10   d) 25
+4. Sam has 2 nickels and 3 pennies. How many cents does Sam have? ____
+5. What time do you eat lunch? ____________

@@ -1,0 +1,8 @@
+Yes or No
+
+Circle yes or no.
+
+1. Can a fish swim?          yes   no
+2. Can a rock talk?          yes   no
+3. Is ice cold?              yes   no
+4. Is a cat bigger than an elephant?    yes   no

@@ -1,0 +1,15 @@
+Animals
+
+Choose two answers for each question.
+
+1. Which animal can fly?
+   A. bird
+   B. bat
+   C. cow
+   D. pig
+
+Circle all the correct answers.
+2. Which animal has four legs?
+   A. dog
+   B. cat
+   C. bird

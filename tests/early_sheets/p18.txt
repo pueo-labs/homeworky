@@ -1,0 +1,13 @@
+Reading
+
+Part 1: Read the story.
+Tim has a red hat. He lost it at the beach.
+
+1. What color is the hat?
+   A. red
+   B. blue
+
+Part 2
+2. Where did Tim lose the hat?
+   A. beach
+   B. school

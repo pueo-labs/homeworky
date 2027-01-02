@@ -1,0 +1,6 @@
+Healthy Foods
+
+Example: Which one is a fruit? apple, car
+
+1. Which one is a vegetable? carrot, sock
+2. Which one is a drink? milk, hat

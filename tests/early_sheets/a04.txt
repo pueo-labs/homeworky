@@ -1,0 +1,8 @@
+Rhyme Time
+
+Circle the word that rhymes with the first word.
+
+1. cat     hat    dog    sun
+2. pig     pen    wig    cup
+3. bug     bag    rug    bus
+4. ten     hen    tin    top

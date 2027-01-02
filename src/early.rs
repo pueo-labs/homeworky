@@ -4,15 +4,20 @@
 //! with fixed rules and no model. [`understand`] matches spoken words to the choices.
 //! [`ChildWork`] keeps what the child answered, apart from any draft.
 //!
-//! Two rules hold everywhere. A question is given to the child only when a rule accounts for
-//! every word, number and sign in it. All others go to the grown-up with the reason. A right answer is only ever claimed for a number that this
-//! code worked out itself.
+//! Three rules hold everywhere. A question is given to the child only when a rule accounts for
+//! every word, number and sign in it. Every line around it must be understood too: a direction,
+//! a heading or its story. All other questions wait for the grown-up, who can make them ready
+//! ([`Checked`]). And a right answer is only ever claimed for a number that this code worked out
+//! itself.
 
+mod check;
 mod forms;
 mod hear;
+mod lines;
 mod read;
 mod record;
 
+pub use check::{Checked, Choice, LineIs, Way, by_hand, read_checked};
 pub use forms::aloud;
 pub use hear::{number_word, understand};
 pub use read::read_worksheet;
@@ -32,6 +37,9 @@ pub struct Worksheet {
     pub cards: Vec<Card>,
     /// What the grown-up should know about the sheet as a whole.
     pub notes: Vec<String>,
+    /// Lines that are not understood. They may change the questions near them, so those wait
+    /// until the grown-up says what the line is.
+    pub unclear: Vec<String>,
 }
 
 impl Worksheet {
@@ -56,12 +64,16 @@ pub struct Card {
     pub say: String,
     /// A story the question is about.
     pub story: Option<String>,
+    /// The directions above it on the page.
+    pub above: String,
     /// How it is answered.
     pub task: Task,
     /// A picture of the data, when the question gives the data.
     pub picture: Option<Picture>,
     /// The number this code worked out, when there is one.
     pub answer: Option<u32>,
+    /// What a child would see if the grown-up agrees. Only on cards for the grown-up.
+    pub proposal: Option<Box<Card>>,
 }
 
 /// How a question is answered.

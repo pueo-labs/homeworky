@@ -1,0 +1,8 @@
+How Many?
+
+Count the objects. Write the number.
+
+1. [picture: 5 apples]   ____
+2. [picture: 3 stars]    ____
+3. 🐞🐞🐞🐞   ____
+4. ★ ★ ★ ★ ★ ★ ★   ____

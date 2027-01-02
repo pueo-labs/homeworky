@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Answer, Card, Task, Worksheet};
+use super::{Answer, Card, Checked, Choice, LineIs, Task, Way, Worksheet};
 use crate::json::{self, JsonValue};
 use crate::paths::{JobLayout, read_bounded_text_file, write_private_atomic};
 
@@ -25,6 +25,7 @@ const MAX_ENTRIES: usize = 5_000;
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const MAX_TEXT: usize = 1_000;
 const MAX_COPIES: u32 = 1_000;
+const MAX_CHECKED: usize = 2_000;
 
 /// Why the answers could not be saved.
 #[derive(Debug)]
@@ -63,6 +64,7 @@ pub struct ChildWork {
     path: PathBuf,
     lock: PathBuf,
     entries: Vec<Entry>,
+    checked: Checked,
 }
 
 fn answer_json(answer: &Answer) -> JsonValue {
@@ -141,14 +143,107 @@ fn entry_from(value: &JsonValue) -> Option<Entry> {
     })
 }
 
-fn read_entries(path: &Path) -> Option<Vec<Entry>> {
+fn strings(items: &[String]) -> JsonValue {
+    JsonValue::Array(items.iter().map(JsonValue::string).collect())
+}
+
+fn checked_json(checked: &Checked) -> JsonValue {
+    let lines = checked.lines.iter().map(|(line, is)| {
+        let is = match is {
+            LineIs::Nothing => "nothing",
+            LineIs::Story => "story",
+        };
+        JsonValue::Object(vec![
+            ("line".into(), JsonValue::string(line)),
+            ("is".into(), JsonValue::string(is)),
+        ])
+    });
+    let cards = checked.cards.iter().map(|(id, question, choice)| {
+        let mut out = vec![
+            ("id".into(), JsonValue::string(id)),
+            ("question".into(), JsonValue::string(question)),
+        ];
+        let kind = match choice {
+            Choice::AsShown => "as_shown",
+            Choice::Mine => "mine",
+            Choice::Changed { text, way, options } => {
+                let way = match way {
+                    Way::One => "one",
+                    Way::Several => "several",
+                    Way::Number => "number",
+                    Way::Say => "say",
+                };
+                out.push(("text".into(), JsonValue::string(text)));
+                out.push(("way".into(), JsonValue::string(way)));
+                out.push(("options".into(), strings(options)));
+                "changed"
+            }
+        };
+        out.push(("kind".into(), JsonValue::string(kind)));
+        JsonValue::Object(out)
+    });
+    JsonValue::Object(vec![
+        ("lines".into(), JsonValue::Array(lines.collect())),
+        ("questions".into(), JsonValue::Array(cards.collect())),
+    ])
+}
+
+fn checked_from(value: &JsonValue) -> Option<Checked> {
+    let (lines, cards) = (value.get_array("lines")?, value.get_array("questions")?);
+    if lines.len() > MAX_CHECKED || cards.len() > MAX_CHECKED {
+        return None;
+    }
+    let line = |v: &JsonValue| {
+        let is = match v.get_str("is")? {
+            "nothing" => LineIs::Nothing,
+            "story" => LineIs::Story,
+            _ => return None,
+        };
+        Some((v.get_str("line")?.to_owned(), is))
+    };
+    let card = |v: &JsonValue| {
+        let choice = match v.get_str("kind")? {
+            "as_shown" => Choice::AsShown,
+            "mine" => Choice::Mine,
+            "changed" => Choice::Changed {
+                text: v.get_str("text")?.to_owned(),
+                way: match v.get_str("way")? {
+                    "one" => Way::One,
+                    "several" => Way::Several,
+                    "number" => Way::Number,
+                    "say" => Way::Say,
+                    _ => return None,
+                },
+                options: v
+                    .get_array("options")?
+                    .iter()
+                    .map(|o| o.as_str().map(str::to_owned))
+                    .collect::<Option<_>>()?,
+            },
+            _ => return None,
+        };
+        let text = |key| v.get_str(key).map(str::to_owned);
+        Some((text("id")?, text("question")?, choice))
+    };
+    Some(Checked {
+        lines: lines.iter().map(line).collect::<Option<_>>()?,
+        cards: cards.iter().map(card).collect::<Option<_>>()?,
+    })
+}
+
+fn read_file(path: &Path) -> Option<(Vec<Entry>, Checked)> {
     let raw = read_bounded_text_file(path, MAX_ANSWER_BYTES).ok()?;
     let value = json::parse(&raw).ok()?;
     let list = value.get_array("answers")?;
     if value.get_u64("schema_version")? != 1 || list.len() > MAX_ENTRIES {
         return None;
     }
-    list.iter().map(entry_from).collect()
+    let entries = list.iter().map(entry_from).collect::<Option<_>>()?;
+    let checked = match value.get("checked") {
+        Some(checked) => checked_from(checked)?,
+        None => Checked::default(),
+    };
+    Some((entries, checked))
 }
 
 /// `name.ext`, `name-2.ext` and so on.
@@ -203,17 +298,18 @@ impl ChildWork {
     /// Returns [`RecordError`] when no name is free.
     pub fn open(layout: &JobLayout) -> Result<Self, RecordError> {
         for path in copies(layout.output_dir(), FILE, "json") {
-            let entries = if is_free(&path) {
-                Some(Vec::new())
+            let found = if is_free(&path) {
+                Some((Vec::new(), Checked::default()))
             } else {
-                read_entries(&path)
+                read_file(&path)
             };
-            if let Some(entries) = entries {
+            if let Some((entries, checked)) = found {
                 let lock = layout.work_dir().join("child-answers.lock");
                 return Ok(Self {
                     path,
                     lock,
                     entries,
+                    checked,
                 });
             }
         }
@@ -232,6 +328,29 @@ impl ChildWork {
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// What the grown-up decided about the questions.
+    #[must_use]
+    pub const fn checked(&self) -> &Checked {
+        &self.checked
+    }
+
+    /// Saves a decision of the grown-up about the questions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordError`] when the file cannot be written. Nothing has changed then.
+    pub fn check(&mut self, edit: impl FnOnce(&mut Checked)) -> Result<(), RecordError> {
+        self.update(|work| {
+            let before = work.checked.clone();
+            edit(&mut work.checked);
+            let most = work.checked.lines.len().max(work.checked.cards.len());
+            if most > MAX_CHECKED {
+                return Err(RecordError("There are too many changes here.".into()));
+            }
+            Ok(work.checked != before)
+        })
     }
 
     /// The entry for `card`. An answer to a question that has since changed does not count.
@@ -297,7 +416,7 @@ impl ChildWork {
         if fs::symlink_metadata(&self.path).is_err() {
             return Ok(());
         }
-        let Some(mut entries) = read_entries(&self.path) else {
+        let Some((mut entries, checked)) = read_file(&self.path) else {
             // Somebody changed the file by hand. It stays, and the answers go to the next name.
             let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
             let next = copies(dir, FILE, "json").find(|path| is_free(path));
@@ -313,7 +432,7 @@ impl ChildWork {
                 entries.push(entry);
             }
         }
-        self.entries = entries;
+        (self.entries, self.checked) = (entries, checked);
         Ok(())
     }
 
@@ -346,6 +465,7 @@ impl ChildWork {
                 "answers".into(),
                 JsonValue::Array(self.entries.iter().map(entry_json).collect()),
             ),
+            ("checked".into(), checked_json(&self.checked)),
         ]);
         let text = value.to_pretty_string();
         if u64::try_from(text.len()).is_ok_and(|len| len > MAX_ANSWER_BYTES) {
@@ -355,24 +475,35 @@ impl ChildWork {
             .map_err(|e| cannot("The answer could not be saved", &e))
     }
 
+    /// Takes the lock, catches up, and saves when `edit` changed something.
+    fn update(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<bool, RecordError>,
+    ) -> Result<(), RecordError> {
+        let _lock = self.lock()?;
+        let before = self.clone();
+        self.catch_up()?;
+        // What is in memory must never say more than what is on disk.
+        match edit(self) {
+            Ok(false) => Ok(()),
+            Ok(true) => self.save().inspect_err(|_| *self = before),
+            Err(err) => {
+                *self = before;
+                Err(err)
+            }
+        }
+    }
+
     fn change(
         &mut self,
         card: &Card,
         edit: impl FnOnce(&mut Entry) -> bool,
     ) -> Result<(), RecordError> {
-        let _lock = self.lock()?;
-        let before = (self.path.clone(), self.entries.clone());
-        self.catch_up()?;
-        let changed = self
-            .entry_mut(card)
-            .map(edit)
-            .ok_or_else(|| RecordError("There are too many answers in this file.".into()))?;
-        if !changed {
-            return Ok(());
-        }
-        // What is in memory must never say more than what is on disk.
-        self.save()
-            .inspect_err(|_| (self.path, self.entries) = before)
+        self.update(|work| {
+            work.entry_mut(card)
+                .map(edit)
+                .ok_or_else(|| RecordError("There are too many answers in this file.".into()))
+        })
     }
 
     /// Saves the child's answer and keeps the ones before it. Skipping a question that already
@@ -466,14 +597,26 @@ impl ChildWork {
     fn page(&self, sheet: &Worksheet, title: &str) -> String {
         use std::fmt::Write as _;
         let mut out = format!(
-            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t}</title>\n<style>\nbody {{ font: 18px/1.5 sans-serif; max-width: 42em; margin: 2em auto; padding: 0 1em; color: #18181b; background: #fff; }}\nli {{ margin-bottom: 1.2em; break-inside: avoid; }}\n.a {{ font-size: 1.35em; font-weight: bold; }}\n.q {{ white-space: pre-line; }}\n</style>\n</head>\n<body>\n<h1>{t}</h1>\n<p>Name: ____________________</p>\n<ul>\n",
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t}</title>\n<style>\nbody {{ font: 18px/1.5 sans-serif; max-width: 42em; margin: 2em auto; padding: 0 1em; color: #18181b; background: #fff; }}\nli {{ margin-bottom: 1.2em; break-inside: avoid; }}\n.a {{ font-size: 1.35em; font-weight: bold; }}\n.q, .d, .s {{ white-space: pre-line; }}\n.d {{ font-weight: bold; }}\n</style>\n</head>\n<body>\n<h1>{t}</h1>\n<p>Name: ____________________</p>\n<ul>\n",
             t = escape(title)
         );
+        let (mut above, mut story) = ("", None);
         for card in &sheet.cards {
             let entry = self.entry(card);
+            out.push_str("<li>");
+            // Each direction and each story once, above the first question it belongs to.
+            if card.above != above && !card.above.is_empty() {
+                let _ = writeln!(out, "<div class=\"d\">{}</div>", escape(&card.above));
+            }
+            if card.story != story
+                && let Some(text) = &card.story
+            {
+                let _ = writeln!(out, "<div class=\"s\">{}</div>", escape(text));
+            }
+            (above, story) = (&card.above, card.story.clone().or(story));
             let _ = writeln!(
                 out,
-                "<li><div class=\"q\">{}</div>",
+                "<div class=\"q\">{}</div>",
                 escape(&format!("{}. {}", card.id, card.source))
             );
             let answer = entry.and_then(|e| e.answer.as_ref());
@@ -493,6 +636,13 @@ impl ChildWork {
                 let _ = writeln!(out, "<div>Grown-up: {}</div>", escape(text));
             }
             out.push_str("</li>\n");
+        }
+        for line in &sheet.unclear {
+            let _ = writeln!(
+                out,
+                "<li><div class=\"s\">The page also says: {}</div></li>",
+                escape(line)
+            );
         }
         let old = self.left_over(sheet);
         if !old.is_empty() {

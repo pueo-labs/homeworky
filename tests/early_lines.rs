@@ -1,0 +1,301 @@
+//! What the lines around a question do to it: a child gets a question only when the whole page
+//! near it is understood, and nothing on the page disappears.
+
+use homeworky::early::{Answer, Task, Worksheet, read_worksheet, understand};
+
+/// What a child would see, as `name: question`.
+fn shown(text: &str) -> Vec<String> {
+    read_worksheet(text)
+        .for_child()
+        .map(|c| format!("{}: {}", c.id, c.show))
+        .collect()
+}
+
+fn nothing_shown(text: &str) {
+    assert_eq!(shown(text), Vec::<String>::new(), "{text}");
+}
+
+/// Everything the grown-up can read about the page.
+fn all_text(sheet: &Worksheet) -> String {
+    format!("{sheet:?}")
+}
+
+fn choices(text: &str) -> Vec<String> {
+    let sheet = read_worksheet(text);
+    let card = sheet.for_child().next().expect("a question");
+    match &card.task {
+        Task::Choose { options, .. } => options.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_long_question_is_never_cut() {
+    let long = "1. On Saturday morning Grandma took Rosa and her little brother to the farm on the hill to pick big red apples from the old trees. Rosa put 12 apples in her basket and her little brother put 7 apples in his own small basket before lunch. How many apples did they pick?";
+    let sheet = read_worksheet(long);
+    for card in &sheet.cards {
+        assert!(
+            card.show.ends_with("How many apples did they pick?"),
+            "{}",
+            card.show
+        );
+    }
+    let card = sheet.for_child().next().expect("a question");
+    assert!(
+        card.say.ends_with("How many apples did they pick?"),
+        "{}",
+        card.say
+    );
+}
+
+#[test]
+fn questions_after_answers_or_grading_are_kept() {
+    for end in [
+        "Answers:",
+        "Grading",
+        "Answers: sun, moon, star",
+        "Answer Key",
+    ] {
+        let text = format!(
+            "1. 2 + 2 = ___\n\n{end}\n\n2. Circle the animal that swims: fish, hen\n3. Draw the moon"
+        );
+        let sheet = read_worksheet(&text);
+        assert_eq!(sheet.cards.len(), 3, "{end}: {:#?}", sheet.cards);
+        assert!(all_text(&sheet).contains("Draw the moon"), "{end}");
+    }
+    let sheet = read_worksheet("1. 2 + 2 = ___\n\nAnswer Key\n1. 4\n");
+    assert_eq!(sheet.cards.len(), 1);
+    assert!(all_text(&sheet).contains("1. 4"), "{:?}", sheet.notes);
+}
+
+#[test]
+fn a_direction_that_is_not_understood_stops_its_section() {
+    for above in [
+        "Round each number to the nearest ten. Then add.",
+        "Write the number that is one more than the answer.",
+        "Add 10 to each sum.",
+        "Escribe uno menos que la respuesta.",
+        "Suma.",
+        "Solve. Skip the last one.",
+        "Solve these backwards.",
+        "Estimation",
+        "Time: write one less",
+        "Title: Ten more",
+        "Example: 3 + 4 = 8",
+    ] {
+        nothing_shown(&format!("{above}\n\n1. 34 + 25 = ___\n2. 5 + 3 = ___\n"));
+        // Also between, and after the last question.
+        nothing_shown(&format!("1. 34 + 25 = ___\n\n{above}\n\n2. 5 + 3 = ___\n"));
+        nothing_shown(&format!("1. 34 + 25 = ___\n{above}\n2. 5 + 3 = ___\n"));
+        nothing_shown(&format!("1. 34 + 25 = ___\n2. 5 + 3 = ___\n\n{above}\n"));
+    }
+    for above in [
+        "Choose two answers for each question.",
+        "Pick the one that isn't true.",
+        "Find the word that doesn't fit.",
+        "Circle yes or no.",
+        "Add.",
+    ] {
+        nothing_shown(&format!(
+            "{above}\n\n1. Which animal can swim?\n   A. fish\n   B. cow\n"
+        ));
+    }
+    nothing_shown("1. 2 + 2 = ___\n2. For questions 3 to 6, write one less.\n3. 5 + 3 = ___\n");
+}
+
+#[test]
+fn a_direction_that_is_understood_is_followed() {
+    for above in [
+        "Solve.",
+        "Add.",
+        "Add or subtract. Write the answer.",
+        "Part 1: Add.",
+        "Mrs. Lee",
+        "Addition Within 20",
+    ] {
+        assert_eq!(
+            shown(&format!("{above}\n\n1. 5 + 3 = ___\n")),
+            ["1: 5 + 3 = ?"],
+            "{above}"
+        );
+    }
+    // The sign and the direction do not agree.
+    nothing_shown("Subtract.\n\n1. 5 + 3 = ___\n");
+    let sheet = read_worksheet(
+        "Circle all the correct answers.\n\n1. Which animal has four legs?\n   A. dog\n   B. cat\n   C. bird\n",
+    );
+    let card = sheet.for_child().next().expect("a question");
+    assert!(
+        matches!(card.task, Task::Choose { many: true, .. }),
+        "{card:?}"
+    );
+    assert!(card.say.contains("all"), "{}", card.say);
+}
+
+#[test]
+fn choices_keep_their_words_together() {
+    assert_eq!(
+        choices("1. Circle the animals: polar bear  desk  sea lion  lamp"),
+        ["polar bear", "desk", "sea lion", "lamp"]
+    );
+    // With one space between all words nobody can tell where a choice ends.
+    nothing_shown("1. Circle the animals: polar bear desk lamp");
+    nothing_shown("1. Which animal can fly?   bird   fish   Circle it.");
+    nothing_shown("1. Which one is a fruit?   apple   shoe   2 points");
+}
+
+#[test]
+fn a_question_about_a_story_needs_that_story() {
+    let passage = "Sam and his dog Max were at the park. The sky got dark.\nThey ran to the barn.";
+    let ask = "1. Where did Sam run?\n   A. the barn\n   B. the school\n2. Was the sky dark?   yes   no\n";
+    nothing_shown(&format!("{passage}\n\n{ask}"));
+    nothing_shown(ask);
+    let told = format!("Read the story.\n\n{passage}\n\n{ask}");
+    let sheet = read_worksheet(&told);
+    assert_eq!(sheet.for_child().count(), 2, "{:#?}", sheet.cards);
+    for card in sheet.for_child() {
+        let story = card.story.as_deref().expect("the story");
+        assert!(
+            story.contains("dog Max") && story.ends_with("barn."),
+            "{story}"
+        );
+    }
+    // The next part is about something else, or nobody can tell.
+    nothing_shown(&format!(
+        "Part 1: Read the story.\n{passage}\n\n1. 2 + 2 = 4\n\nPart 2\n2. Where did Sam run?\n   A. park\n   B. barn\n"
+    ));
+    // A second passage never reaches the questions of the first.
+    nothing_shown(&format!(
+        "{told}\nThe Fox\nA fox is red. He lives in a den.\n\n3. Where does the fox live?\n   A. den\n   B. nest\n"
+    ));
+    // The story is on another page.
+    nothing_shown("Read the story.\n\n1. What do bees make?\n");
+}
+
+#[test]
+fn a_long_story_stays_whole() {
+    let text = format!(
+        "Read the story. Then answer the questions.\n\n{}\"Is this your kite?\" asked the old man.\n{}At last Nina was glad.\n\n1. Who was glad?\n",
+        "Nina walked up the hill with her kite in the wind.\n".repeat(30),
+        "They went home.\n".repeat(20),
+    );
+    let sheet = read_worksheet(&text);
+    let card = sheet.for_child().next().expect("a question");
+    let story = card.story.as_deref().expect("story");
+    assert!(story.ends_with("At last Nina was glad."), "{story}");
+    assert_eq!(story.matches("They went home.").count(), 20);
+}
+
+#[test]
+fn headers_leave_a_note() {
+    for header in [
+        "Title: Opposites",
+        "Title: Number Practice",
+        "Time: 10 minutes",
+        "Class: use one less",
+        "Name: Date: First Grade Math",
+        "Name: ____   Week 12",
+    ] {
+        let sheet = read_worksheet(&format!("{header}\n\n1. 2 + 2 = ___\n"));
+        let rest = header.rsplit([':', '_']).next().unwrap_or_default().trim();
+        assert!(all_text(&sheet).contains(rest), "{header}: {sheet:?}");
+    }
+}
+
+#[test]
+fn a_question_that_goes_on_from_the_last_one_is_not_asked_alone() {
+    for second in [
+        "Then 3 ducks come back. How many ducks are in the pond now?",
+        "Now she gets 5 more. How many stickers does she have now?",
+        "She gets 5 stickers. How many stickers does she have?",
+        "3 more ducks come. How many ducks are there now?",
+        "Use your answer from number 1. If 3 come back, how many are there?",
+    ] {
+        let sheet = read_worksheet(&format!(
+            "1. There are 9 ducks in the pond. 4 swim away. How many ducks are left?\n2. {second}\n"
+        ));
+        let ids: Vec<&str> = sheet.for_child().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["1"], "{second}");
+    }
+}
+
+#[test]
+fn titles_and_examples_are_not_asked() {
+    for title in [
+        "Which One Does Not Belong?",
+        "What Is the Weather Like Today?",
+        "Example: Which one is a fruit? apple, car",
+        "Who Am I?",
+    ] {
+        let sheet = read_worksheet(&format!("{title}\n\n1. 3 + 4 = ___\n"));
+        assert_eq!(sheet.for_child().count(), 0, "{title}");
+        assert!(all_text(&sheet).contains(title), "{title}");
+    }
+}
+
+#[test]
+fn a_question_about_something_only_the_page_shows_is_not_asked() {
+    for question in [
+        "Where is the cat?",
+        "What is the girl doing?",
+        "What color is the barn?",
+        "Is the pig in the mud?   yes   no",
+        "What did Tom lose?",
+        "What is Tom doing?",
+    ] {
+        nothing_shown(&format!("1. {question}\n"));
+    }
+    for question in [
+        "What color is the sky?",
+        "What is the opposite of up?",
+        "Is the sun hot?   yes   no",
+        "What do bees make?",
+    ] {
+        assert_eq!(shown(&format!("1. {question}\n")).len(), 1, "{question}");
+    }
+}
+
+#[test]
+fn a_question_keeps_its_first_words() {
+    for line in [
+        "Name ___ three animals that live in the sea.",
+        "Number ____ comes after 12.",
+        "Score ___ points for your team.",
+    ] {
+        let sheet = read_worksheet(&format!("{line}\n"));
+        let first = line.split(' ').next().unwrap_or_default();
+        assert!(
+            sheet.cards[0].source.starts_with(first),
+            "{:?}",
+            sheet.cards
+        );
+    }
+}
+
+#[test]
+fn a_short_english_question_is_english() {
+    assert_eq!(
+        shown("1. Can a fish swim?   yes   no\n"),
+        ["1: Can a fish swim?"]
+    );
+}
+
+#[test]
+fn no_i_dont_know_is_no_answer() {
+    let sheet = read_worksheet("1. Is ice cold? (yes/no)\n");
+    let card = sheet.for_child().next().expect("a question");
+    assert_eq!(
+        understand(card, "no"),
+        Some(Answer::Chosen(vec!["No".into()]))
+    );
+    for said in [
+        "No I don't know",
+        "I don't know no",
+        "no, I do not know",
+        "yes I don't know",
+        "know",
+        "don't know",
+    ] {
+        assert_eq!(understand(card, said), None, "{said}");
+    }
+}

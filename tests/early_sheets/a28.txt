@@ -1,0 +1,10 @@
+Skip Count and Place Value
+
+Count by 2s: 2, 4, ____, 8, ____, 12
+Count by 10s: 10, 20, ____, 40, ____
+
+47 = ____ tens ____ ones
+30 + 6 = ____
+Is 9 odd or even?
+What number comes after 99? ____
+What number comes before 50? ____

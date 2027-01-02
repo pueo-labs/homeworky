@@ -1,0 +1,15 @@
+Comparing Numbers
+
+Write <, > or = in the circle.
+
+1. 14 ◯ 41
+2. 30 ◯ 13
+3. 25 ◯ 25
+
+Circle the greater number.
+4. 56   65
+5. 90   19
+
+Circle the smaller number.
+6. 12   21
+7. 48   84

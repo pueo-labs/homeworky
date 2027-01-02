@@ -1,0 +1,13 @@
+Odd One Out
+
+Pick the one that isn't true.
+1. Which animal can swim?
+   A. fish
+   B. duck
+   C. cow
+
+Find the word that doesn't fit.
+2. Which word is a color?
+   A. red
+   B. blue
+   C. dog
