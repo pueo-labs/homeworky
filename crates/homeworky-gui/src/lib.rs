@@ -1248,7 +1248,7 @@ fn wire_document_and_guide_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiStat
                             .and_then(|n| n.to_str())
                             .unwrap_or("deliverable.docx")
                     ),
-                    Err(err) => format!("DOCX export failed: {err}"),
+                    Err(err) => format!("Export failed: {err}"),
                 }
             } else {
                 "No assignment selected to export.".into()
