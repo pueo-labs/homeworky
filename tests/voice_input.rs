@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use homeworky::cli;
 use homeworky::listen::{
@@ -431,6 +431,7 @@ mod with_fake_programs {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
