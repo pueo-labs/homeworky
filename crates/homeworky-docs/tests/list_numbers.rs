@@ -178,7 +178,7 @@ fn word_styles_can_number_a_paragraph() {
         + &style("Child", r#"<w:basedOn w:val="Ask"/>"#)
         + &style("Linked", &in_list(7))
         + &style("Loop", r#"<w:basedOn w:val="Loop"/>"#);
-    let styled = |id: &str, more: &str, text: &str| {
+    let paragraph = |id: &str, more: &str, text: &str| {
         format!(
             r#"<w:p><w:pPr><w:pStyle w:val="{id}"/>{more}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
         )
@@ -186,11 +186,11 @@ fn word_styles_can_number_a_paragraph() {
     let none = r#"<w:numPr><w:numId w:val="0"/></w:numPr>"#;
     let old =
         r#"<w:pPrChange><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr></w:pPr></w:pPrChange>"#;
-    let body = styled("Ask", "", "first")
-        + &styled("Part", "", "its part")
-        + &styled("Child", "", "second")
-        + &styled("Ask", none, "taken out")
-        + &styled("Loop", old, "never numbered")
+    let body = paragraph("Ask", "", "first")
+        + &paragraph("Part", "", "its part")
+        + &paragraph("Child", "", "second")
+        + &paragraph("Ask", none, "taken out")
+        + &paragraph("Loop", old, "never numbered")
         + &item(6, 0, "linked");
     assert_eq!(
         docx(&body, &numbering, &styles),

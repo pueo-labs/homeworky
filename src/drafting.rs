@@ -1432,10 +1432,10 @@ fn build_section_task_block(
             }
         }
     }
+    if reqs.has_more_questions && sec.index >= section_count {
+        out.push_str(crate::pairing::OTHER_QUESTIONS);
+    }
     if by_label {
-        if reqs.has_more_questions && sec.index >= section_count {
-            out.push_str(crate::pairing::OTHER_QUESTIONS);
-        }
         out.push_str("Start the answer to each item on a new line with the label of the item, exactly as it stands here. Start no other line with a number.\n");
     }
     out.push('\n');

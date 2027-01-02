@@ -101,8 +101,6 @@ struct WordParseState {
     sdt: SdtCapture,
     numbers: WordNumbers,
     item: WordItem,
-    /// Inside the properties that a tracked change replaced.
-    in_old_properties: bool,
 }
 
 impl WordParseState {
@@ -149,7 +147,7 @@ impl WordParseState {
 
     /// Notes the style and the list of the paragraph that is being read.
     fn note_list(&mut self, e: &BytesStart<'_>) {
-        if !self.in_para || self.in_old_properties {
+        if !self.in_para || self.item.in_old_properties {
             return;
         }
         match local_name(e.name().as_ref()) {
@@ -283,7 +281,7 @@ fn handle_word_start(e: &BytesStart<'_>, st: &mut WordParseState) {
             st.current_para.clear();
             st.item = WordItem::default();
         }
-        "pPrChange" => st.in_old_properties = true,
+        "pPrChange" => st.item.in_old_properties = true,
         "t" => st.in_text = true,
         "sdt" => {
             st.sdt = SdtCapture {
@@ -348,7 +346,7 @@ fn handle_word_empty(e: &BytesStart<'_>, st: &mut WordParseState) {
 fn handle_word_end(e: &BytesEnd<'_>, st: &mut WordParseState) {
     match local_name(e.name().as_ref()) {
         "t" => st.in_text = false,
-        "pPrChange" => st.in_old_properties = false,
+        "pPrChange" => st.item.in_old_properties = false,
         "p" => {
             st.flush_paragraph();
             st.in_para = false;

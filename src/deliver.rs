@@ -1197,12 +1197,12 @@ fn unanswered(layout: &JobLayout, mode: OutputMode, draft: &str) -> Vec<String> 
 
 /// Reasons why answers in the draft may belong to other questions than their numbers say.
 fn doubtful_numbers(layout: &JobLayout, reqs: &Requirements) -> Vec<String> {
-    if !crate::pairing::is_answered_by_label(reqs) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     if reqs.has_more_questions {
         out.push("The worksheet seems to have more questions than the program could tell apart. Compare the draft with your sheet, question by question.".to_owned());
+    }
+    if !crate::pairing::is_answered_by_label(reqs) {
+        return out;
     }
     let Ok(draft) = fs::read_to_string(layout.output_dir().join("filled-draft.md")) else {
         return out;

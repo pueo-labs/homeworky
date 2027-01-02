@@ -266,6 +266,8 @@ pub(crate) struct WordItem {
     pub style: Option<String>,
     pub list: Option<String>,
     pub level: Option<usize>,
+    /// Inside the properties that a tracked change replaced.
+    pub in_old_properties: bool,
 }
 
 fn level_index(text: &str) -> Option<usize> {

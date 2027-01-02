@@ -103,7 +103,7 @@ pub(crate) fn prompt_lines(reqs: &Requirements) -> String {
             writeln!(out, "- [{}] {}", task.id, task.description)
         };
     }
-    if by_label && reqs.has_more_questions {
+    if reqs.has_more_questions {
         out.push_str(OTHER_QUESTIONS);
     }
     out
@@ -273,20 +273,7 @@ fn pair_with(tasks: &[RequirementTask], draft: &str, strict: bool) -> Pairing {
                     Place::Other | Place::Aside => false,
                 }
         });
-    // A list above the first part that uses the numbers of the parts is a plan, not their answers.
-    let plan = entries.iter().any(|e| {
-        e.place == Place::Open
-            && sheet.numbers.contains_key(&e.number)
-            && entries.iter().any(|other| {
-                matches!(other.place, Place::Part(_))
-                    && (&other.number, &other.sub) == (&e.number, &e.sub)
-            })
-            && labels
-                .iter()
-                .filter(|l| l.number.as_ref() == Some(&e.number) && l.sub == e.sub)
-                .count()
-                == 1
-    });
+    let plan = is_plan_above_parts(&sheet, &labels, &entries);
     let questions: Vec<String> = tasks
         .iter()
         .map(|t| plain_text(t.description.lines().next().unwrap_or_default()))
@@ -343,6 +330,24 @@ fn pair_with(tasks: &[RequirementTask], draft: &str, strict: bool) -> Pairing {
         unclear: entries.iter().any(|e| e.unclear),
         stops_early: stops_early(&sheet, &labels, &entries),
     }
+}
+
+/// Whether a list above the first part uses the numbers of the parts. Then it is a plan and not
+/// their answers.
+fn is_plan_above_parts(sheet: &Sheet, labels: &[TaskLabel], entries: &[Entry]) -> bool {
+    entries.iter().any(|e| {
+        let same = |other: &&Entry| {
+            matches!(other.place, Place::Part(_))
+                && (&other.number, &other.sub) == (&e.number, &e.sub)
+        };
+        let printed = labels
+            .iter()
+            .filter(|l| l.number.as_ref() == Some(&e.number) && l.sub == e.sub);
+        e.place == Place::Open
+            && sheet.numbers.contains_key(&e.number)
+            && entries.iter().any(|other| same(&other))
+            && printed.count() == 1
+    })
 }
 
 /// See [`Pairing::stops_early`]. Each part is looked at on its own.
@@ -1024,6 +1029,22 @@ mod tests {
             let tasks = crate::questions::find(&text(round % 60)).tasks;
             let paired = pair(&tasks, &text(round % 50));
             assert_eq!(paired.answers.len(), tasks.len());
+        }
+    }
+
+    #[test]
+    fn an_incomplete_list_says_so_in_every_mode() {
+        let raw = r#"{"schema_version": 1, "job_id": "quiz", "title": "Quiz", "output_mode": null,
+            "tasks": [{"id": "T1", "number": 1, "description": "What is ice?", "required": true,
+            "status": "quoted"}], "rubric": [], "format_rules": {"header_required": false,
+            "name_slot": false, "date_slot": false, "required_headings": []}, "open_gaps": []}"#;
+        let mut reqs = Requirements::from_json_str(raw).unwrap();
+        for mode in [None, Some(OutputMode::Fill), Some(OutputMode::Both)] {
+            reqs.output_mode = mode;
+            reqs.has_more_questions = false;
+            assert!(!prompt_lines(&reqs).contains(OTHER_QUESTIONS));
+            reqs.has_more_questions = true;
+            assert!(prompt_lines(&reqs).ends_with(OTHER_QUESTIONS), "{mode:?}");
         }
     }
 

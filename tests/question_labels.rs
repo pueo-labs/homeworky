@@ -14,6 +14,7 @@ use homeworky::routes::{
     BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind,
 };
 use homeworky::schema::{OutputMode, Requirements};
+use std::fmt::Write as _;
 use std::fs;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -308,8 +309,9 @@ fn questions_in_table_cells_are_found() {
     let mut grid = "Multiplication worksheet\nName: ____\n".to_owned();
     for row in 0..4 {
         let n = row * 3 + 1;
-        grid += &format!(
-            "| {n}) {n} x 4 = ____ | {}) {n} x 5 = ____ | {}) {n} x 6 = ____ |\n",
+        let _ = writeln!(
+            grid,
+            "| {n}) {n} x 4 = ____ | {}) {n} x 5 = ____ | {}) {n} x 6 = ____ |",
             n + 1,
             n + 2
         );
@@ -320,8 +322,8 @@ fn questions_in_table_cells_are_found() {
     let all: Vec<String> = (1..=12).map(|n| n.to_string()).collect();
     assert_eq!(labels(&grid), all);
     assert_eq!(texts(&grid)[4], "4 x 5 = ____");
-    let draft: String = (1..=12).map(|n| format!("{n}. {}\n", n * 100)).collect();
-    let done = deliver(&grid, &draft);
+    let draft: Vec<String> = (1..=12).map(|n| format!("{n}. {}", n * 100)).collect();
+    let done = deliver(&grid, &draft.join("\n"));
     assert_eq!(done.to("10 x 6"), "12. 1200");
 
     for sheet in [
