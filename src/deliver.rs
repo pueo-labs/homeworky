@@ -322,7 +322,9 @@ pub fn run_voice_and_deliver_with_gaps(
     //    drawn to output/<job-id>/figures/. `final_body` keeps the blocks for provenance.
     layout.create_output_dir().map_err(DraftError::Path)?;
     let figures = save_figures(layout, &final_body);
-    let body = figures.markdown.as_str();
+    let sources = read_source_records(&layout.sources_path())?;
+    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown);
+    let body = body.as_str();
     let mode = reqs.output_mode.unwrap_or(OutputMode::Compose);
     let deliverable_path = match mode {
         OutputMode::Compose => write_compose_deliverable(layout, reqs, profile, body)?,
@@ -353,7 +355,6 @@ pub fn run_voice_and_deliver_with_gaps(
 
     // 2. Write secondary study-guide.md (opens with Quick lessons) AFTER deliverable,
     //    plus optional publication bibliography exports (references.bib / references.csl.json).
-    let sources = read_source_records(&layout.sources_path())?;
     let _ = crate::citations::write_citation_exports(layout.output_dir(), &sources)?;
     let study_guide_md =
         generate_study_guide(reqs, profile, &sources, body, qa_report, options.fun_tone);
@@ -373,6 +374,7 @@ pub fn run_voice_and_deliver_with_gaps(
         retonr_outcome.as_ref(),
         Some(&provenance),
         &figures,
+        &known_problems(layout, reqs, &sources, &unverified),
     );
     let handoff_path = layout.handoff_path();
     write_atomic(&handoff_path, handoff_md.as_bytes())?;
@@ -1065,6 +1067,26 @@ fn write_deliverable_meta(
     Ok(path)
 }
 
+/// Problems the program found and could not fix, in words for the handoff.
+fn known_problems(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    sources: &[crate::sources::SourceRecord],
+    unverified: &[String],
+) -> Vec<String> {
+    let claims = unverified.iter().map(|claim| {
+        format!("No source could be matched to this claim. Find one or remove it: \"{claim}\"")
+    });
+    let agent = crate::harness::open_problems_for_handoff(layout, reqs, sources)
+        .into_iter()
+        .map(|p| format!("Known problem in this draft: {p}."));
+    claims
+        .chain(agent)
+        .chain(crate::harness::notes_for_handoff(layout, sources))
+        .chain(crate::revise::figures_gone(layout))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_handoff_md(
     layout: &JobLayout,
@@ -1077,6 +1099,7 @@ fn build_handoff_md(
     retonr_outcome: Option<&RetonrRewriteOutcome>,
     provenance: Option<&DeliveryProvenance>,
     figures: &crate::figures::RenderedBlocks,
+    known_problems: &[String],
 ) -> String {
     use std::fmt::Write as _;
 
@@ -1128,7 +1151,17 @@ fn build_handoff_md(
     let _ = writeln!(out);
 
     let _ = writeln!(out, "## Open questions and review work");
-    write_handoff_review_items(&mut out, layout, reqs, qa_report, sources.len());
+    for problem in known_problems {
+        let _ = writeln!(out, "- {problem}");
+    }
+    write_handoff_review_items(
+        &mut out,
+        layout,
+        reqs,
+        qa_report,
+        sources.len(),
+        known_problems.len(),
+    );
     let _ = writeln!(out);
 
     write_handoff_figures(&mut out, figures);
@@ -1299,10 +1332,11 @@ fn write_handoff_review_items(
     reqs: &Requirements,
     qa_report: Option<&QaReport>,
     total_sources: usize,
+    already_listed: usize,
 ) {
     use std::fmt::Write as _;
 
-    let mut review_items = 0usize;
+    let mut review_items = already_listed;
     for gap in reqs.open_gaps.iter().filter(|g| g.answer.is_none()) {
         review_items += 1;
         let _ = writeln!(
@@ -3257,12 +3291,13 @@ fn rerun_study_guide_only(
         .or_else(|_| fs::read_to_string(layout.output_dir().join("deliverable.md")))
         .unwrap_or_default();
     let figures = delivered_figures(layout, &draft_text);
+    let (body, unverified) = crate::revise::deliverable_text(layout, &figures.markdown);
     let existing_qa = QaReport::read_from_file(&layout.qa_report_path());
     let guide = generate_study_guide(
         reqs,
         profile,
         &sources,
-        &figures.markdown,
+        &body,
         existing_qa.as_ref(),
         voice_options.fun_tone,
     );
@@ -3285,12 +3320,13 @@ fn rerun_study_guide_only(
         reqs,
         profile,
         &deliverable_path,
-        &figures.markdown,
+        &body,
         &sources,
         existing_qa.as_ref(),
         None,
         Some(&provenance),
         &figures,
+        &known_problems(layout, reqs, &sources, &unverified),
     );
     write_atomic(&layout.handoff_path(), handoff.as_bytes())?;
     Ok(())
