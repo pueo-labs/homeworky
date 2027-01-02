@@ -6,6 +6,7 @@ pub mod ocr;
 pub mod odt;
 pub mod pdf;
 pub mod pdf_form;
+pub mod picture;
 pub mod security;
 pub mod sidecar;
 
