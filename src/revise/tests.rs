@@ -9,6 +9,7 @@ fn supplied(assignment: &str) -> Supplied {
         assignment: assignment.to_owned(),
         assignment_shingles: shingles(assignment),
         all_shingles: shingles(assignment),
+        own_names: id_like_words(assignment).collect(),
     }
 }
 
@@ -108,6 +109,12 @@ fn repeats_ignore_tables_verse_and_supplied_wording() {
 
 #[test]
 fn figures_are_compared_by_value() {
+    let figures_in = |text: &str, min: usize| -> BTreeSet<String> {
+        digits_in(text, min)
+            .into_iter()
+            .map(|f| f.written)
+            .collect()
+    };
     let found = figures_in("$14.4M, $60.0 million, 1,20 g, 1,200 riders, H2, 7", 1);
     let want: BTreeSet<String> = ["14.4", "60", "1.2", "1200", "7"]
         .into_iter()
@@ -132,18 +139,26 @@ fn named_documents_are_found_in_lists_and_other_languages() {
 fn markers_are_removed_and_their_claims_reported() {
     let (text, claims) = strip_working_markers(
         "[P2] It is so. Rail costs more [citation-unverified]. Buses do not.",
+        "",
     );
     assert_eq!(text, "It is so. Rail costs more. Buses do not.");
     assert_eq!(claims, ["It is so. Rail costs more"]);
     let plain = "Switch (S1) is open.\n  indented [S1]";
-    assert_eq!(strip_working_markers(plain).0, plain);
+    assert_eq!(strip_working_markers(plain, "").0, plain);
     // The assignment's own S1 is a name, not a citation.
     let ids = || ["S1"].into_iter();
     assert_eq!(
-        normalize_citation_form("Switch (S1) is open.", ids(), "Close S1."),
+        normalize_citation_form(
+            "Switch (S1) is open.",
+            ids(),
+            &supplied("Close S1.").own_names
+        ),
         "Switch (S1) is open."
     );
-    assert_eq!(normalize_citation_form("So (S1).", ids(), ""), "So [S1].");
+    assert_eq!(
+        normalize_citation_form("So (S1).", ids(), &HashSet::new()),
+        "So [S1]."
+    );
 }
 
 #[test]
@@ -151,5 +166,88 @@ fn citation_tags_are_not_prose() {
     assert_eq!(
         without_citation_tags("a [S12] b [Sx] c [S"),
         "a  b [Sx] c [S"
+    );
+}
+
+#[test]
+fn a_rewrite_carries_the_same_facts() {
+    let trial = "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt warm to the hand.";
+    // Shorter, longer and corrected by wording only.
+    for same in [
+        "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds.",
+        "We poured 20 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt warm to the hand. Nobody was hurt.",
+        "We carefully poured 20.0 mL of acid over the metal. The fizzing stopped after 48 seconds and the flask felt quite warm.",
+    ] {
+        assert_eq!(relation(trial, same), Relation::Rewrite, "{same}");
+    }
+    assert_eq!(
+        relation(trial, &trial.replace("48", "190")),
+        Relation::NewText
+    );
+    let plant = "The seedlings in Plant A were kept on the windowsill for two weeks and watered each morning.";
+    assert_eq!(
+        relation(plant, &plant.replace("Plant A", "Plant B")),
+        Relation::NewText
+    );
+    assert_eq!(
+        relation(plant, &plant.replace("seedlings", "mushrooms")),
+        Relation::Unsure
+    );
+    // A short version that drops a figure is still the same text.
+    assert_eq!(
+        relation(
+            trial,
+            "We poured acid over the metal. The fizzing stopped after 48 seconds."
+        ),
+        Relation::Rewrite
+    );
+    // German nouns are not names.
+    let german = "Die Metallprobe wurde mit verdünnter Säure übergossen, und die Blasen hörten nach kurzer Zeit auf.";
+    assert_eq!(
+        relation(
+            german,
+            &german
+                .replace("Blasen", "Gasblasen")
+                .replace(", und die", ". Die")
+        ),
+        Relation::Rewrite
+    );
+}
+
+#[test]
+fn figures_match_by_value() {
+    let same = |a: &str, b: &str| digits_in(a, 1)[0].is_in(&all_figures(b));
+    assert!(same("$60.0 million", "$60,000,000") && same("$60,000,000", "60 million"));
+    assert!(same("$14.4M", "14.4 (in millions)") && same("24%", "0.24 of it"));
+    assert!(same("12 plants", "twelve plants") && same("0,50 g", "0.5 g"));
+    assert!(!same("36", "12") && !same("$6 million", "$60,000,000"));
+    assert!(!same("5%", "0.5"));
+}
+
+#[test]
+fn a_source_tag_is_only_changed_when_it_is_certain() {
+    let form = |text: &str| normalize_citation_form(text, ["S1"].into_iter(), &HashSet::new());
+    assert_eq!(
+        form("Costs rose (S1). Fares fell (S1)."),
+        "Costs rose [S1]. Fares fell [S1]."
+    );
+    for kept in [
+        "This is the first heart sound (S1).",
+        "The vertebra (S1) is fused.",
+        "A dye reaches a higher level (S1). From S1 it falls back.",
+    ] {
+        assert_eq!(form(kept), kept);
+    }
+}
+
+#[test]
+fn bracketed_concentrations_stay() {
+    for kept in ["[P4] = 0.20 mol/L", "[P4] is 0.20 mol/L", "[P4]/[O2] falls"] {
+        assert_eq!(strip_paragraph_marker(kept, ""), kept);
+    }
+    assert_eq!(strip_paragraph_marker("[P4] The gas", ""), "The gas");
+    assert_eq!(
+        strip_paragraph_marker("[P4] The gas", "Find [P4]."),
+        "[P4] The gas"
     );
 }
