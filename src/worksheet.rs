@@ -696,6 +696,17 @@ const REASONS: &[&str] = &[
 /// Words that make the whole assignment long work wherever they stand: proofs, and the names of
 /// extended writing in every language we know a word for.
 const LONG_WORK: &[&str] = &[
+    "write about",
+    "a letter to",
+    "letter to the",
+    "letter to your",
+    "you letter",
+    "cover letter",
+    "carta a",
+    "carta al",
+    "una carta",
+    "une lettre",
+    "einen brief",
     "prove",
     "proves",
     "proof",
