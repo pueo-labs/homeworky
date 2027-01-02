@@ -801,7 +801,7 @@ fn earlier_answers_are_listed_after_the_worksheet_changed() {
 
 #[test]
 fn page_dots_give_way_to_a_number_in_a_narrow_window() {
-    let text: String = (1..=14).map(|n| format!("{n}. {n} + 1 = ___\n")).collect();
+    let text = "1. 1 + 1 = ___\n".repeat(14);
     let d = Desk::new(&text, EducationLevel::Grade(0), Tools::All);
     d.begin();
     assert!(!d.see("1 of 15"));
