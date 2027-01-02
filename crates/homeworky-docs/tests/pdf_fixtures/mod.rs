@@ -14,6 +14,8 @@ pub struct Sheet {
     annots: Vec<Vec<Object>>,
     pub fields: Vec<Object>,
     pub acro: Dictionary,
+    /// Drawings that the pages can use, by name.
+    pub drawings: Dictionary,
 }
 
 impl Sheet {
@@ -29,6 +31,7 @@ impl Sheet {
             annots: Vec::new(),
             fields: Vec::new(),
             acro: dictionary! { "DA" => Object::string_literal("/Helv 0 Tf 0 g") },
+            drawings: Dictionary::new(),
         }
     }
 
@@ -131,7 +134,9 @@ impl Sheet {
             "Count" => i64::try_from(kids.len()).expect("count"),
             "Kids" => kids,
             "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font }, "XObject" => self.drawings.clone(),
+            },
         };
         self.doc.objects.insert(self.pages_id, pages.into());
         let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => self.pages_id };

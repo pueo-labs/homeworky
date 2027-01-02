@@ -773,6 +773,337 @@ fn flat_cases() -> Vec<Case> {
     cases
 }
 
+/// Forms with tables, teacher columns and other places that are not for answers.
+#[allow(clippy::too_many_lines)]
+fn column_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    let sums = [
+        "1. What is 2 + 2?",
+        "2. What is 3 + 3?",
+        "3. What is 4 + 4?",
+    ];
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(76, 700, 12, "Question")
+        .text(304, 700, 12, "Answer")
+        .text(434, 700, 12, "Points");
+    for (i, question) in (0..).zip(sums) {
+        let y = 670 - i * 30;
+        s.text(76, y, 12, question);
+        s.text_field([303, y - 7, 427, y + 17], &format!("a{}", i + 1));
+        s.text_field([433, y - 7, 497, y + 17], &format!("p{}", i + 1));
+    }
+    let row = |i: i32| -> Area { [303, 663 - i * 30, 427, 687 - i * 30] };
+    cases.push(case(
+        "answer and points table",
+        s,
+        &[
+            ("What is 2 + 2?", "4", &[row(0)]),
+            ("What is 3 + 3?", "6", &[row(1)]),
+            ("What is 4 + 4?", "8", &[row(2)]),
+        ],
+        3,
+    ));
+
+    let refused: [(&str, &str, &[Area]); 3] = [
+        ("What is 2 + 2?", "4", &[]),
+        ("What is 3 + 3?", "6", &[]),
+        ("What is 4 + 4?", "8", &[]),
+    ];
+    for (name, heading, heading_x, x, field_x) in [
+        ("points close to the question", "Points", 410, 300, 410),
+        (
+            "wide teacher heading",
+            "For teacher use only",
+            415,
+            260,
+            455,
+        ),
+        (
+            "teacher heading aside",
+            "For teacher use only",
+            440,
+            72,
+            300,
+        ),
+    ] {
+        let mut s = Sheet::new();
+        s.page().text(heading_x, 725, 12, heading);
+        for (i, question) in (0..).zip(sums) {
+            let y = 690 - i * 60;
+            s.text(x, y, 12, question);
+            s.text_field(
+                [field_x, y - 6, field_x + 36, y + 14],
+                &format!("Text{}", i + 1),
+            );
+        }
+        cases.push(case(name, s, &refused, 0));
+    }
+
+    let mut s = Sheet::new();
+    s.page();
+    for (i, question) in (0..).zip(sums) {
+        s.text(72, 700 - i * 40, 12, question);
+    }
+    s.text_field([300, 600, 540, 720], "Text1");
+    cases.push(case("one field beside three questions", s, &refused, 0));
+
+    let mut s = Sheet::new();
+    s.page();
+    for (i, question) in (0..).zip(sums) {
+        s.text(72, 700 - i * 40, 12, question);
+    }
+    s.draw("0 G 1 w 300 600 240 120 re S");
+    cases.push(case("one outline beside three questions", s, &refused, 0));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 12, "Name:")
+        .text(300, 740, 12, "Class:")
+        .text(72, 690, 12, sums[0])
+        .text(72, 650, 12, sums[1]);
+    s.text_field([110, 735, 260, 753], "Text1");
+    s.text_field([345, 735, 405, 753], "Text2");
+    s.text_field([300, 685, 450, 703], "Text3");
+    s.text_field([300, 645, 450, 663], "Text4");
+    cases.push(
+        case(
+            "first question below a header row",
+            s,
+            &[
+                ("What is 2 + 2?", "4", &[[300, 685, 450, 703]]),
+                ("What is 3 + 3?", "6", &[[300, 645, 450, 663]]),
+            ],
+            2,
+        )
+        .name_at(&[[110, 735, 260, 753]]),
+    );
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 12, "Name:")
+        .text(72, 690, 12, "1. 5 + 6 = __________")
+        .text(72, 640, 12, "2. 8 + 9 = __________");
+    s.text_field([110, 734, 290, 754], "Name");
+    cases.push(
+        case(
+            "the name is the only field",
+            s,
+            &[
+                ("5 + 6 = __________", "11", &[[130, 688, 205, 706]]),
+                ("8 + 9 = __________", "17", &[[130, 638, 205, 656]]),
+            ],
+            2,
+        )
+        .name_at(&[[110, 734, 290, 754]]),
+    );
+
+    let mut s = Sheet::new();
+    s.page().text(72, 720, 12, "1. Check all the even numbers.");
+    for (i, label) in (0..).zip(["4", "7", "10", "13"]) {
+        let y = 697 - i * 26;
+        let look = s.button_look("Yes");
+        s.field(
+            [90, y, 98, y + 8],
+            &format!("Box{}", char::from(b"ABCD"[usize::try_from(i).expect("i")])),
+            dictionary! { "FT" => "Btn", "AP" => look, "AS" => "Off" },
+        );
+        s.text(88, y - 14, 10, label);
+    }
+    cases.push(case(
+        "labels right below each checkbox",
+        s,
+        &[(
+            "Check all the even numbers.",
+            "4, 10",
+            &[[90, 697, 98, 705], [90, 645, 98, 653]],
+        )],
+        1,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 720, 12, "1. Which blood type is the universal donor?");
+    radios(
+        &mut s,
+        (90, 690),
+        90,
+        &["A) O", "B) A", "C) B", "D) AB"],
+        18,
+    );
+    cases.push(case(
+        "a letter that is also a choice",
+        s,
+        &[("Which blood type is the universal donor?", "A", &[])],
+        0,
+    ));
+    cases
+}
+
+/// Printed sheets with scores, figures, parts and wrapped questions.
+#[allow(clippy::too_many_lines)]
+fn paper_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(
+            72,
+            720,
+            12,
+            "1. Explain photosynthesis on the back. ______ out of 4",
+        )
+        .text(
+            72,
+            620,
+            12,
+            "2. Name two mammals on the back. ______ of 2 correct",
+        )
+        .text(72, 520, 12, "3. Explain tides on the back. ______ pkt.");
+    cases.push(case(
+        "scores right after a question",
+        s,
+        &[
+            ("Explain photosynthesis on the back.", "Sugar", &[]),
+            ("Name two mammals on the back.", "Dog, cat", &[]),
+            ("Explain tides on the back.", "The moon", &[]),
+        ],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(
+            72,
+            720,
+            12,
+            "1. What is the area of a rectangle with sides 8 and 3?",
+        )
+        .draw("0 G 1.5 w 72 580 300 110 re S")
+        .text(72, 540, 12, "2. Shade one half of this bar.")
+        .draw("72 490 200 30 re S")
+        .text(72, 450, 12, "3. Draw the flag of Japan in the box below.")
+        .draw("72 300 300 130 re S");
+    cases.push(case(
+        "outlines that are figures",
+        s,
+        &[
+            (
+                "What is the area of a rectangle with sides 8 and 3?",
+                "24",
+                &[],
+            ),
+            ("Shade one half of this bar.", "The left half", &[]),
+            (
+                "Draw the flag of Japan in the box below.",
+                "A red circle",
+                &[],
+            ),
+        ],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 720, 12, "1. Use the number 12 to answer each part.");
+    for (i, part) in (0..).zip(["a) Double it.", "b) Halve it.", "c) Add five."]) {
+        s.text(95, 696 - i * 24, 12, &format!("{part} __________"));
+    }
+    s.text(72, 610, 12, "2. 5 + 5 = ______");
+    let blank = |y: i32| -> Area { [155, y - 2, 245, y + 14] };
+    cases.push(case(
+        "parts in order below a question",
+        s,
+        &[
+            (
+                "Use the number 12 to answer each part.",
+                "a) 24; b) 6; c) 17",
+                &[blank(696), blank(672), blank(648)],
+            ),
+            ("5 + 5 = ______", "10", &[[120, 608, 185, 626]]),
+        ],
+        2,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(
+            72,
+            720,
+            12,
+            "1. The process by which a plant turns light into energy, and which takes place in the",
+        )
+        .text(
+            72,
+            706,
+            12,
+            "chloroplasts of its cells, is called ______________.",
+        )
+        .text(
+            72,
+            670,
+            12,
+            "2. The opposite of up is ..............................",
+        );
+    cases.push(case(
+        "a wrapped question and dots as a blank",
+        s,
+        &[
+            (
+                "The process by which a plant turns light into energy, and which takes place in \
+                 the\nchloroplasts of its cells, is called ______________.",
+                "glow",
+                &[[242, 704, 345, 720]],
+            ),
+            ("The opposite of up is", "down", &[[200, 668, 310, 684]]),
+        ],
+        2,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 720, 12, "1. Which blood type is the universal donor?")
+        .text(96, 700, 12, "A) O")
+        .text(96, 684, 12, "B) A")
+        .text(96, 668, 12, "C) B")
+        .text(96, 652, 12, "D) AB")
+        .text(72, 600, 12, "2. Which gas do we need?")
+        .text(96, 580, 12, "A) Neon")
+        .text(96, 564, 12, "B) Oxygen");
+    cases.push(case(
+        "a printed letter that is also a choice",
+        s,
+        &[
+            ("Which blood type is the universal donor?", "A", &[]),
+            ("Which gas do we need?", "B", &[[85, 555, 150, 580]]),
+        ],
+        1,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 14, "Part A")
+        .text(72, 700, 12, "1. 2 + 2 = ______")
+        .text(72, 660, 12, "2. 5 + 5 = ______")
+        .text(72, 600, 14, "Part B")
+        .text(72, 560, 12, "1. 9 + 9 = ______")
+        .text(72, 520, 12, "2. 5 + 5 = ______");
+    let blank = |y: i32| -> Area { [115, y - 2, 185, y + 14] };
+    cases.push(case(
+        "numbers that start again",
+        s,
+        &[
+            ("2 + 2 = ______", "4", &[blank(700)]),
+            ("5 + 5 = ______", "10", &[blank(660)]),
+            ("9 + 9 = ______", "18", &[blank(560)]),
+            ("5 + 5 = ______", "ten", &[blank(520)]),
+        ],
+        4,
+    ));
+    cases
+}
+
 /// The samples from the other test file, with the right place for each answer.
 fn sample_cases() -> Vec<Case> {
     let quiz = |i: i32| -> Area { [90, 618 - i * 70, 320, 640 - i * 70] };
@@ -901,6 +1232,8 @@ fn sample_cases() -> Vec<Case> {
 fn no_answer_ever_lands_in_a_wrong_box() {
     let mut cases = form_cases();
     cases.extend(flat_cases());
+    cases.extend(column_cases());
+    cases.extend(paper_cases());
     cases.extend(sample_cases());
     assert!(cases.len() >= 20, "{}", cases.len());
     let (mut placed, mut pages, mut missing) = (0, 0, 0);
@@ -939,6 +1272,21 @@ fn no_answer_ever_lands_in_a_wrong_box() {
         unplaced.is_empty(),
         "clear ones were missed:\n{}",
         unplaced.join("\n")
+    );
+}
+
+#[test]
+fn questions_with_the_same_number_are_told_apart() {
+    let mut twins = paper_cases().pop().expect("case");
+    let (report, _, _) = run(&mut twins);
+    assert_eq!(
+        report.placed,
+        [
+            "Question 1 (\"2 + 2 =\")",
+            "Question 2 (\"5 + 5 =\")",
+            "Question 1 (\"9 + 9 =\")",
+            "Question 2 (\"5 + 5 =\")",
+        ]
     );
 }
 

@@ -786,3 +786,150 @@ fn nested_field_names_are_listed_on_intake() {
     );
     assert_eq!(found[0].label.as_deref(), Some("Kind of book"));
 }
+
+#[test]
+fn a_sheet_without_answers_is_never_called_filled() {
+    for list in [&[][..], &[("Name a mammal.", "")][..]] {
+        let dir = Folder::new();
+        let mut s = one_box();
+        s.text(72, 740, 12, "Name:");
+        s.text_field([110, 734, 290, 754], "Name");
+        let src = dir.0.join("blank.pdf");
+        s.save(&src);
+        let out = dir.0.join("out");
+        let saved = fill_job_worksheet(&[src], &out, "job", &answers(list), false)
+            .expect("name is written")
+            .expect("saved");
+        assert_eq!(
+            names_in(&out),
+            ["job-filled-notes.txt", "job-partly-filled.pdf"]
+        );
+        assert!(!saved.report.is_complete());
+        let notes = std::fs::read_to_string(&saved.notes_path).expect("notes");
+        assert!(
+            notes.contains("No answers were written on the worksheet"),
+            "{notes}"
+        );
+        let reason = if list.is_empty() {
+            "No questions were found for this worksheet"
+        } else {
+            "Question 1: The draft has no answer for it."
+        };
+        assert!(notes.contains(reason), "{notes}");
+    }
+}
+
+#[test]
+fn an_answer_gets_its_line_breaks_back_from_the_draft() {
+    let dir = Folder::new();
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 700, 12, "1. Why do leaves change color?")
+        .text(72, 500, 12, "2. What does this mean?");
+    let many = || dictionary! { "FT" => "Tx", "Ff" => 1 << 12 };
+    s.field([72, 560, 500, 690], "Text1", many());
+    s.field([72, 360, 500, 490], "Text2", many());
+    let src = dir.0.join("blank.pdf");
+    s.save(&src);
+    let out = dir.0.join("out");
+    std::fs::create_dir_all(&out).expect("mkdir");
+    let list = [
+        (
+            "Why do leaves change color?",
+            "1. Green fades. | Yellow shows.",
+        ),
+        ("What does this mean?", "2. P(A | B) is a chance."),
+    ];
+    let draft = "# Work\n\n1. Green fades.\n   Yellow shows.\n2. P(A | B) is a chance.\n";
+    std::fs::write(out.join("filled-draft.md"), draft).expect("draft");
+    let saved = fill_job_worksheet(&[src], &out, "job", &answers(&list), false)
+        .expect("fill")
+        .expect("saved");
+    assert!(saved.report.is_complete(), "{:?}", saved.report);
+    let doc = Document::load(&saved.path).expect("load");
+    assert_eq!(
+        value(&doc, "Text1").replace('\r', "\n"),
+        "Green fades.\nYellow shows."
+    );
+    assert_eq!(value(&doc, "Text2"), "P(A | B) is a chance.");
+}
+
+#[test]
+fn an_answer_that_was_cut_short_is_not_written() {
+    let long = format!("{}...", "word ".repeat(119).trim_end());
+    let dir = Folder::new();
+    let src = dir.0.join("blank.pdf");
+    one_box().save(&src);
+    let list = answers(&[("Name a mammal.", &long)]);
+    let err = fill_job_worksheet(&[src], &dir.0.join("out"), "job", &list, false)
+        .expect_err("nothing to write");
+    assert!(err.to_string().contains("cut short"), "{err}");
+}
+
+/// Fills `sheet`, which must neither hang nor use up memory, and returns the report if any.
+fn hostile(mut sheet: Sheet) -> Option<PdfFillReport> {
+    let dir = Folder::new();
+    let src = dir.0.join("a.pdf");
+    sheet.save(&src);
+    let start = std::time::Instant::now();
+    let list = answers(&[("Name a mammal.", "4")]);
+    let report = fill_pdf_form(&src, &dir.0.join("b.pdf"), &list).ok();
+    let took = start.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+    report
+}
+
+#[test]
+fn huge_character_ranges_in_a_font_do_not_hang() {
+    let mut s = one_box();
+    let mut widths: Vec<Object> = Vec::new();
+    for _ in 0..20_000 {
+        widths.extend([0.into(), 65_535.into(), 500.into()]);
+    }
+    let cid = s.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "X", "W" => widths,
+    });
+    let font = s.doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "X",
+        "Encoding" => "Identity-H", "DescendantFonts" => vec![cid.into()],
+    });
+    let form = s.doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 600.into(), 700.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "W1" => font } },
+        },
+        b"BT /W1 12 Tf 72 300 Td <00410042> Tj ET".to_vec(),
+    ));
+    s.drawings.set("Wide", form);
+    s.draw("/Wide Do");
+    if let Some(report) = hostile(s) {
+        assert_eq!(report.answers_in_place(), 0, "{report:?}");
+    }
+}
+
+#[test]
+fn nested_drawings_do_not_multiply_the_work() {
+    let mut s = one_box();
+    let ids: Vec<_> = (0..12).map(|_| s.doc.new_object_id()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let next = ids.get(i + 1).copied().unwrap_or(ids[0]);
+        let calls = "/Next Do ".repeat(40);
+        let mut form = lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 600.into(), 700.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Next" => next } },
+            },
+            // Padding makes each one slow to unpack.
+            format!("{calls}{}", " ".repeat(2_000_000)).into_bytes(),
+        );
+        form.compress().expect("compress");
+        s.doc.objects.insert(*id, form.into());
+    }
+    s.drawings.set("Loop", ids[0]);
+    s.draw("/Loop Do");
+    if let Some(report) = hostile(s) {
+        assert_eq!(report.answers_in_place(), 0, "{report:?}");
+    }
+}
