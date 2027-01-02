@@ -37,6 +37,7 @@ pub mod read_aloud;
 pub mod retention;
 pub mod retonr;
 pub mod review;
+mod revise;
 pub mod routes;
 pub mod schema;
 pub mod sources;
