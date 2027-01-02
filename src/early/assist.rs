@@ -244,6 +244,11 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
         .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
     let picks = matches!(way, "one" | "several");
+    // One tap fills one gap.
+    let gaps = quote.matches("___").count();
+    if gaps > 1 && matches!(way, "one" | "number") {
+        return None;
+    }
     if way == "paper" || aloud(&ask).is_empty() || choices.is_empty() == picks {
         return None;
     }

@@ -166,6 +166,14 @@ fn a_question_that_was_rewritten_is_not_written_again() {
 }
 
 #[test]
+fn one_tap_does_not_fill_two_gaps() {
+    let source = "45 = ___ tens ___ ones";
+    let text = format!("1. {source}\n");
+    let card = first(&text, source, source, "number", &[], "nothing");
+    assert_eq!(card, read_worksheet(&text).cards[0]);
+}
+
+#[test]
 fn a_direction_that_is_left_out_keeps_the_question_back() {
     let card = first(NOUNS, "run ___", "Say run.", "say", &[], "nothing");
     assert!(
