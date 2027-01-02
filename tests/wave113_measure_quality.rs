@@ -549,6 +549,13 @@ fn a_worksheet_takes_one_call_unless_a_check_finds_something() {
         wanted.examples = vec!["04".into()];
         let got = run_comparison(&dir.0, &route, &wanted, |_| {}).unwrap();
         let text = fs::read_to_string(dir.0.join("04/auto-1/draft.md")).unwrap_or_default();
+        let handoff =
+            fs::read_to_string(dir.0.join("jobs/output/e04-auto-1-a1/handoff.md")).unwrap();
+        assert_eq!(
+            handoff.contains("no second model read it"),
+            route.calls() == 1,
+            "the learner is told which checks ran"
+        );
         (route.calls(), got.trials[0].trial.error.clone(), text)
     };
     let (calls, error, text) = run(WORKSHEET_ANSWER, "sheet-good");

@@ -236,7 +236,11 @@ impl QualityReport {
                 self.facts_used, self.facts_total
             );
             if !self.facts_missing.is_empty() {
-                let _ = writeln!(out, "  not used{}", listed(&self.facts_missing));
+                let _ = writeln!(
+                    out,
+                    "  not in the writer's own words{}",
+                    listed(&self.facts_missing)
+                );
             }
         }
         let _ = writeln!(

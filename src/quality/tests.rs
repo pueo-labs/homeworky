@@ -325,3 +325,13 @@ fn worked_steps_on_small_numbers_count_as_support() {
     );
     assert_eq!(report.unsupported.len(), 2, "{report:?}");
 }
+
+#[test]
+fn typographic_quotation_marks_match_plain_ones() {
+    let plain = Evidence::new("The city's \"bold\" plan isn't funded.");
+    assert!(plain.holds(
+        "The city\u{2019}s \u{201c}bold\u{201d} plan isn\u{2019}t funded",
+        6
+    ));
+    assert!(!plain.holds("The city\u{2019}s bold plan was funded", 6));
+}

@@ -2596,6 +2596,12 @@ where
         && crate::quality::equation_counts(&draft_text).1 == 0
         && crate::adaptive::unanswered_parts(reqs, &draft_text).is_empty();
     let checked = if sound {
+        // Goes into handoff.md, where the learner looks before handing anything in.
+        crate::qa::append_stage_warning(
+            layout,
+            "qa",
+            "this worksheet was checked by program only and no second model read it. Work through each answer yourself.",
+        );
         crate::qa::run_qa_checks_only(layout, reqs, profile)
     } else {
         run_qa_stage(layout, reqs, profile, judge_adapter, judge_model, true)
