@@ -141,6 +141,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
         Some("tutor") => run_tutor_cmd(&data_dir, &rest[1..], stdin, stdout, stderr),
         Some("studio") => crate::studio::cli::run_studio_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("read") => run_read_cmd(&data_dir, &rest[1..], stdout, stderr),
+        Some("listen") => crate::listen::run_listen_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("eval") => run_eval_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("answer") => run_answer_cmd(&data_dir, &rest[1..], stdout, stderr),
         Some("prune") => run_prune_cmd(&data_dir, &rest[1..], stdout, stderr),
@@ -2935,6 +2936,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "read" => Some(
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
+        "listen" => Some(crate::listen::LISTEN_USAGE),
         "eval" => Some(concat!(
             "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|fast|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
             "\n",
@@ -4812,6 +4814,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  read                   Local OS read-aloud of study-guide.md / Quick lessons"
+    );
+    let _ = writeln!(
+        out,
+        "  listen                 Turn speech into text on this computer with whisper-cli"
     );
     let _ = writeln!(
         out,
