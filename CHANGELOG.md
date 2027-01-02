@@ -22,6 +22,7 @@ All notable changes to `homeworky` are documented in this file.
 
 ### Fixed
 
+- Local models that think before they answer could use up their whole output limit and hand back an empty draft. Hidden thinking is now off unless you choose `--think on`, and an empty reply is asked for again with more room. This also applies in the desktop app.
 - Attached readings never reached drafts written on the short path.
 - The writer could invent a textbook or a study. One cause: "(Licence 1)" in a title was read as a citation, which then asked for a list of works cited. Writers now leave "[add your source]" instead.
 - A Word or OpenDocument worksheet could get another question's answer in a box when the draft skipped a question. Now the export is the whole draft instead, so nothing looks finished that is not.
