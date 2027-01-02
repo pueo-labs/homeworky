@@ -35,6 +35,8 @@ export struct ChildGroup {
     why: string,
     // The button for all of them, or empty.
     ask-all: string,
+    // Whether that button is the next thing to press.
+    ask-first: bool,
     rows: [ChildRow],
 }
 
@@ -949,7 +951,7 @@ component Group inherits VerticalLayout {
     if item.why != "" : Words { text: item.why; color: StudioTheme.status-warn; font-weight: 600; }
     if item.ask-all != "" && !ChildPage.busy : HorizontalLayout {
         alignment: start;
-        PlainButton { label: item.ask-all; clicked => { ChildPage.ask-all(item.rows[0].id); } }
+        PlainButton { label: item.ask-all; primary: item.ask-first; clicked => { ChildPage.ask-all(item.rows[0].id); } }
     }
     for row in item.rows : GrownUpRow { item: row; wide: root.wide; }
 }

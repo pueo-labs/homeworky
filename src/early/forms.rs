@@ -17,6 +17,7 @@ const MAX_ROW: u32 = 50;
 
 pub(super) const PAPER: &str = "For a pencil, crayons or scissors. Please do it on paper.";
 pub(super) const UNKNOWN: &str = "I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.";
+const GROUPS: &str = "There may be more than one group to count. Please do it together.";
 const TABLE: &str = "I cannot ask about a table. Please do it together.";
 const TOO_MANY: &str = "Too many choices for one page. Please do it on paper.";
 const TOO_BIG: &str = "The numbers are too big to tap. Please do it on paper.";
@@ -42,6 +43,8 @@ pub(super) struct Around {
 /// Things that were just counted.
 #[derive(Clone)]
 pub(super) struct Counted {
+    /// The question that asked for it.
+    asked: String,
     count: u32,
     shape: &'static str,
     noun: String,
@@ -114,6 +117,11 @@ pub(super) fn tokens(text: &str) -> Vec<Tok> {
         }
     }
     out
+}
+
+/// How many places for an answer `text` has, however long each line is.
+pub(super) fn gaps(text: &str) -> usize {
+    tokens(text).iter().filter(|t| **t == Tok::Blank).count()
 }
 
 /// Drops what only marks the place for an answer: blanks, an arrow, an empty pair of brackets.
@@ -331,6 +339,7 @@ pub fn aloud(text: &str) -> String {
         .map(|word| match word.trim() {
             "<" => " less than ",
             ">" => " greater than ",
+            "=" => " equals ",
             _ => word,
         })
         .collect::<String>()
@@ -663,10 +672,14 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
         return choose(lead, item, options, source).map(|c| vec![c]);
     }
     if whole.contains(['=', '+']) || fits("what is {n} - {m} ?", &tokens(whole)).is_some() {
-        return sums(whole.trim_end_matches('.'), source);
+        let whole = whole.trim_end_matches('.');
+        return sums(whole, source).or_else(|why| in_words(whole, source).ok_or(why));
     }
     if let Some(cards) = sorted(text, &[], whole) {
         return cards;
+    }
+    if let Some(card) = named_in_direction(text, source, told) {
+        return card.map(|c| vec![c]);
     }
     if let Some(card) = counting(text, source, told) {
         return card.map(|c| vec![c]);
@@ -677,23 +690,14 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
     if let Some((lead, options)) = with_list(text) {
         return choose(&lead, "", options, source).map(|c| vec![c]);
     }
+    if let Some(card) = picked_on_one_line(text, source) {
+        return card.map(|c| vec![c]);
+    }
     if let Some(card) = numbers_with_a_gap(text, source, told) {
         return card.map(|c| vec![c]);
     }
-    // "1. cat   dog   hat   sun" under "Circle the word that rhymes with the first word."
-    let row: Vec<String> = segments(text).map(str::to_owned).collect();
-    if row.len() > 1 && picks_or_asks(told) && row.iter().all(|i| words(i).len() <= 3) {
-        // "tree   L   N" under "Circle L for living or N for nonliving."
-        let named = words(told);
-        let is_named = |cell: &String| words(cell).iter().all(|w| named.contains(w));
-        let (item, row) = match &row[..] {
-            [item, rest @ ..] if rest.len() > 1 && !is_named(item) && rest.iter().all(is_named) => {
-                (item.as_str(), rest)
-            }
-            all => ("", all),
-        };
-        let options = options_from(row).ok_or(UNKNOWN)?;
-        return choose(told, item, options, source).map(|c| vec![c]);
+    if let Some(card) = row_to_pick_from(text, source, told) {
+        return card.map(|c| vec![c]);
     }
     let mut toks = tokens(text);
     if !around.bank.is_empty()
@@ -709,6 +713,11 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
     if let Some(card) = follow_up(text, source, around) {
         return card.map(|c| vec![c]);
     }
+    if finishes(text) {
+        let show = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let say = format!("Finish the sentence. {show}");
+        return Ok(vec![card(source, show, &say, Task::Say)]);
+    }
     if has_word(&toks, &["many"]) {
         return how_many(&toks, text, source).map(|c| vec![c]);
     }
@@ -716,6 +725,119 @@ fn questions(piece: &Piece, source: &str, around: &Around) -> Cards {
         return card.map(|c| vec![c]);
     }
     say_it(&toks, text, source).map(|c| vec![c])
+}
+
+/// "1. cat   dog   hat   sun" under "Circle the word that rhymes with the first word."
+fn row_to_pick_from(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
+    let row: Vec<String> = segments(text).map(str::to_owned).collect();
+    if row.len() < 2 || !picks_or_asks(told) || row.iter().any(|i| words(i).len() > 3) {
+        return None;
+    }
+    // "tree   L   N" under "Circle L for living or N for nonliving."
+    let named = words(told);
+    let is_named = |cell: &String| words(cell).iter().all(|w| named.contains(w));
+    let (item, row) = match &row[..] {
+        [item, rest @ ..] if rest.len() > 1 && !is_named(item) && rest.iter().all(is_named) => {
+            (item.as_str(), rest)
+        }
+        all => ("", all),
+    };
+    Some(
+        options_from(row)
+            .ok_or(UNKNOWN)
+            .and_then(|options| choose(told, item, options, source)),
+    )
+}
+
+/// "Circle the vowels.   a   b   e"
+fn picked_on_one_line(text: &str, source: &str) -> Option<Result<Card, &'static str>> {
+    let all: Vec<&str> = segments(text).collect();
+    let (lead, row) = all.split_first()?;
+    let good = is_picking(lead)
+        && sentences(lead).len() == 1
+        && words(lead).len() > 2
+        && row.len() > 1
+        && row.iter().all(|i| words(i).len() <= 3 && !is_task(i));
+    if !good {
+        return None;
+    }
+    let row: Vec<String> = row.iter().map(|i| (*i).to_owned()).collect();
+    Some(
+        options_from(&row)
+            .ok_or(UNKNOWN)
+            .and_then(|options| choose(lead, "", options, source)),
+    )
+}
+
+/// `4 tens and 6 ones = ___`: a number that the child works out.
+fn in_words(text: &str, source: &str) -> Option<Vec<Card>> {
+    let (left, right) = text.split_once('=')?;
+    let plain = !left.contains(['+', '-', '_', '?', '='])
+        && left.contains(char::is_alphabetic)
+        && tokens(right).iter().all(|t| *t == Tok::Blank);
+    let toks = tokens(left);
+    let small = amounts(&toks).iter().all(|n| *n <= HIGHEST_NUMBER);
+    let big = has_word(&toks, &["hundred", "hundreds", "thousand", "thousands"]);
+    let all = plain && small && !big && !amounts(&toks).is_empty() && !is_task(left);
+    all.then(|| {
+        let show = format!(
+            "{} = ?",
+            left.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        let say = format!("{} equals what number?", left.trim());
+        let highest = HIGHEST_NUMBER;
+        vec![card(source, show, &say, Task::Number { highest })]
+    })
+}
+
+/// A word or a number under "Write even or odd.", "Write L for living or N for nonliving." and
+/// "Write the number that comes before."
+fn named_in_direction(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
+    const TWO: [&str; 2] = [
+        "write|circle|choose {a} or {b} ( for each|every {x} )~",
+        "write|circle {a} for {x} {x}~ or|and {b} for {x} {x}~",
+    ];
+    if direction(told).is_some() || !text.contains("___") {
+        return None;
+    }
+    let mut toks = tokens(told);
+    without_answer_space(&mut toks);
+    let places = gaps(text);
+    let item = text.trim_matches(['_', ' ', '.']);
+    if fits("write the number that comes before|after", &toks).is_some() {
+        let n: u32 = item.parse().ok()?;
+        let before = has_word(&toks, &["before"]);
+        let side = text.starts_with("___") == before && text.ends_with("___") != before;
+        if places != 1 || !side || n >= HIGHEST_NUMBER {
+            return Some(Err(UNKNOWN));
+        }
+        let side = if before { "before" } else { "after" };
+        let show = format!("What number comes {side} {n}?");
+        let highest = HIGHEST_NUMBER;
+        return Some(Ok(card(
+            source,
+            show.clone(),
+            &show,
+            Task::Number { highest },
+        )));
+    }
+    let found = fits_any(&TWO, &toks)?;
+    // As on the page: "L", and not "l".
+    let as_written = |name: char| {
+        let wanted = slot(&found, name)?;
+        told.split(|c: char| !c.is_alphanumeric())
+            .find(|w| w.to_lowercase() == wanted)
+            .map(str::to_owned)
+    };
+    let options = vec![as_written('a')?, as_written('b')?];
+    if places != 1 || item.is_empty() {
+        return Some(Err(UNKNOWN));
+    }
+    if item.contains("___") {
+        return Some(choose(text, "", options, source));
+    }
+    let lead = told.trim_start_matches(|c: char| c.is_alphabetic());
+    Some(choose(&format!("Tap{lead}"), item, options, source))
 }
 
 /// "doctor" or "the dog", which a direction above asks about.
@@ -1033,7 +1155,16 @@ const COUNT: [&str; 14] = [
 ];
 
 /// The only run of one repeated sign, such as `* * * *`, and the text without it.
-fn sign_row(text: &str) -> Option<(char, u32, String)> {
+pub(super) struct Row {
+    sign: char,
+    count: u32,
+    /// The text without the row.
+    rest: String,
+    /// Whether all signs stand at the same distance. If not, there may be several groups.
+    even: bool,
+}
+
+pub(super) fn sign_row(text: &str) -> Option<Row> {
     let chars: Vec<char> = text.chars().collect();
     let alone = |i: usize| {
         (i == 0 || chars[i - 1].is_whitespace())
@@ -1046,10 +1177,14 @@ fn sign_row(text: &str) -> Option<(char, u32, String)> {
             || matches!(c, 'o' | 'O' | 'x' | 'X') && alone(i)
     };
     let from = (0..chars.len()).find(|i| is_sign(*i))?;
-    let (sign, mut n, mut end) = (chars[from], 0, from);
+    let (sign, mut count, mut end) = (chars[from], 0, from);
+    let mut steps: Vec<usize> = Vec::new();
     for (i, c) in chars.iter().enumerate().skip(from) {
         if *c == sign {
-            n += 1;
+            if count > 0 {
+                steps.push(i - end);
+            }
+            count += 1;
             end = i;
         } else if !c.is_whitespace() {
             break;
@@ -1060,7 +1195,13 @@ fn sign_row(text: &str) -> Option<(char, u32, String)> {
         .chain(&[' '])
         .chain(&chars[end + 1..])
         .collect();
-    Some((sign, n, rest))
+    let even = steps.windows(2).all(|s| s[0] == s[1]);
+    Some(Row {
+        sign,
+        count,
+        rest,
+        even,
+    })
 }
 
 /// What all sentences of a counting question call the things, or an error when a sentence
@@ -1091,15 +1232,26 @@ pub(super) fn counted_noun(text: &str) -> Result<Option<String>, ()> {
 }
 
 fn counting(text: &str, source: &str, told: &str) -> Option<Result<Card, &'static str>> {
-    if let Some((sign, n, rest)) = sign_row(text) {
-        let bare = tokens(&rest)
+    if let Some(Row {
+        sign,
+        count: n,
+        rest,
+        even,
+    }) = sign_row(text)
+    {
+        let left = tokens(&rest);
+        let bare = left
             .iter()
             .all(|t| matches!(t, Tok::Blank | Tok::Mark('.')));
+        let places = left.windows(2).any(|t| t == [Tok::Blank, Tok::Blank]);
         let asked = if bare { told } else { &rest };
         let (_, shape, names) = SIGNS.iter().find(|s| s.0.contains(sign))?;
         // One sign may be a bullet or decoration.
         if n < 2 {
             return None;
+        }
+        if !even || places {
+            return Some(Err(GROUPS));
         }
         let noun = counted_noun(asked).ok()?;
         let fits = noun.as_deref().is_none_or(|noun| {
@@ -1179,6 +1331,7 @@ pub(super) fn counted(card: &Card) -> Option<Counted> {
         _ => None,
     })?;
     Some(Counted {
+        asked: card.show.split(" Each dot is").next()?.to_owned(),
         count,
         shape: picture.shape,
         noun,
@@ -1195,6 +1348,7 @@ fn joined_total(text: &str) -> String {
 }
 
 /// `If we add 3 more apples, how many apples are there in total?` right after counting apples.
+/// It is said together with the question before it, since a child forgets that one.
 fn follow_up(text: &str, source: &str, around: &Around) -> Option<Result<Card, &'static str>> {
     const MORE: [&str; 2] = [
         "if we|you|i add|get|find|pick|buy {n} more {N}~ , how many {N}~ are|will there be~ altogether|now ?",
@@ -1234,7 +1388,8 @@ fn follow_up(text: &str, source: &str, around: &Around) -> Option<Result<Card, &
         taken: if more { 0 } else { n },
         frame: false,
     });
-    Some(known_number(source, on_screen(text), answer, picture))
+    let show = format!("{} {}", before.asked, on_screen(text));
+    Some(known_number(source, show, answer, picture))
 }
 
 // Number stories
@@ -1256,7 +1411,7 @@ const TAKE: [&str; 3] = [
     "{A} has|had {n} {c}~ {N} . {P} gives|gave {m} {N}~ away~ ( to {x} {x}~ )~ . how many {N}~ does {P} have left ?",
 ];
 /// Parts that everybody can count on a real one.
-const PARTS: &str = "how many leg|legs|eye|eyes|ear|ears|wheels|wings|arms|feet|paws|tails does|do a|an|one {x} have ?";
+const PARTS: &str = "how many side|sides|corner|corners|leg|legs|eye|eyes|ear|ears|wheels|wings|arms|feet|paws|tails does|do a|an|one {x} have ?";
 
 fn how_many(toks: &[Tok], text: &str, source: &str) -> Result<Card, &'static str> {
     let mut joined = tokens(&joined_total(text));
@@ -1323,7 +1478,11 @@ fn numbers_with_a_gap(text: &str, source: &str, told: &str) -> Option<Result<Car
         }
         let signs = ["<", ">", "="].map(str::to_owned).to_vec();
         let show = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        return Some(choice(source, show, signs, false));
+        let (Tok::Num(a), Tok::Num(b)) = (&toks[0], &toks[2]) else {
+            return None;
+        };
+        let say = format!("Which sign goes between {a} and {b}? less than. greater than. equals.");
+        return Some(choice(source, show, signs, false).map(|c| Card { say, ..c }));
     }
     let highest = HIGHEST_NUMBER;
     if amounts(&toks).iter().any(|n| *n > highest) {
@@ -1649,12 +1808,16 @@ const ONLY_ONE: [&str; 16] = [
 /// Whether a question may need a picture, a story or another question, as far as its words tell.
 /// This is no proof either way, so the grown-up looks at all of them.
 pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
+    const GOES_ON: [&str; 4] = ["then", "next", "now", "after"];
     /// How a sentence about all things of a kind starts. "Max likes to swim" is about one.
     const ALL_KINDS: [&str; 8] = ["a", "an", "the", "all", "some", "most", "every", "no"];
+    let toks = tokens(&card.show);
+    if GOES_ON.contains(&first_word(&toks)) && toks.get(1) != Some(&Tok::Mark(',')) {
+        return Some(LEANS);
+    }
     if card.answer.is_some() || card.show.ends_with(SORT) {
         return None;
     }
-    let toks = tokens(&card.show);
     let first = sentences(&card.show)
         .first()
         .map_or_else(Vec::new, |s| tokens(s));
@@ -1662,7 +1825,8 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
         Task::Paper => false,
         Task::Number { .. } => {
             let enough = amounts(&toks).len() > 1 || card.story.is_some();
-            let known = fits(PARTS, &toks).is_some();
+            let known = fits(PARTS, &toks).is_some()
+                || fits("what number comes before|after {n} ?", &toks).is_some();
             !(enough || known)
                 || has_word(&toks, &["your"])
                 || has_word(&first[..first.len().min(3)], &PEOPLE)
@@ -1673,9 +1837,24 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
             let name = options[0] == "True"
                 && card.story.is_none()
                 && !matches!(toks.first(), Some(Tok::Word(w)) if is_plural(w) || ALL_KINDS.contains(&w.as_str()));
-            name || are_places(options, &toks) || points(card, options)
+            // "How many apples?" and "What comes next?" have nothing to count or to go on.
+            let empty = card.story.is_none()
+                && (counted_noun(&card.show).is_ok()
+                    || fits("what|which {x}~ comes|goes next|first|last ?~", &toks).is_some()
+                    || fits("tap the {x} that comes|goes next|first|last .~", &toks).is_some()
+                    || first_word(&toks) == "who"
+                        && options.iter().all(|o| o.starts_with(char::is_uppercase))
+                    || fits(
+                        "tap the first|last|beginning|ending|middle sound|letter .~",
+                        &toks,
+                    )
+                    .is_some()
+                    || fits("which {x}~ is longer|shorter|taller ?~", &toks).is_some()
+                    || has_word(&toks, &["hear"]));
+            name || empty || are_places(options, &toks) || points(card, options)
         }
         // "Which one is different?" and "What is 1 more?"
+        Task::Say if finishes(&card.show) => false,
         Task::Say => {
             let open = has_word(&toks, &["which"]) && !has_word(&toks, &["or"]);
             points(card, &[])
@@ -1687,6 +1866,30 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
         }
     };
     leans.then_some(LEANS)
+}
+
+/// "My favorite color is ___." and "I like to eat ___." are about the child.
+fn finishes(text: &str) -> bool {
+    const RESULT: [&str; 5] = ["answer", "number", "total", "sum", "guess"];
+    let w = words(text);
+    let about = match &w[..] {
+        [my, ..] if my == "my" => true,
+        [.., i, feel] if i == "i" && feel.len() > 1 => true,
+        all => all.windows(2).any(|p| {
+            p[0] == "i"
+                && matches!(
+                    p[1].as_str(),
+                    "am" | "like" | "love" | "want" | "feel" | "live"
+                )
+        }),
+    };
+    about
+        && gaps(text) == 1
+        && sentences(text).len() == 1
+        && !text.contains(['(', '?', '/', '='])
+        && !w
+            .iter()
+            .any(|w| SEEN.contains(&w.as_str()) || RESULT.contains(&w.as_str()))
 }
 
 /// `A`, `B` and `1`, `2`, `3` may be names of pictures, and "the first one" is a place.
@@ -1822,7 +2025,7 @@ fn points(card: &Card, options: &[String]) -> bool {
                 || in_story(next)
                 || most(next) && figures
                 // "Tap the fruits."
-                || i == 1 && PICKING.contains(&before) && !most(next)
+                || (i == 1 || i == 2 && before == "all") && is_picking(&text) && !most(next)
                 // "the opposite of up"
                 || !most(next)
                     && matches!(

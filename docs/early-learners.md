@@ -13,20 +13,21 @@ Child View turns a Kindergarten to grade 2 worksheet into one question on a page
 
 The app sees only the words of a worksheet. It cannot see pictures, so it cannot know whether a question makes sense without them. You have the paper, so you decide.
 
-- **Your child gets these** lists questions as your child will see and hear them, with the directions and the story beside them. One press on **I Checked These. Start** agrees to all of them.
-- **You keep these** lists the rest. The reason stands once above each group. The press on Start does not include them. **Ask It** gives one to your child, and **Ask These 5 Too** gives the whole group.
+- **Your child gets these** lists questions as your child will see and hear them, with the directions and the story beside them. Each one says **With a picture** or **No picture**, which is what your child will have on screen. One press on **I Checked These. Start** agrees to all of them.
+- **You keep these** lists the rest. The reason stands once above each group. The press on Start does not include them. **Ask It** gives one to your child, and **Ask These 5 Too** gives the whole group. When nothing is ready, that is the main button.
 - **Change** lets you write the question and its choices, and say how your child answers. **Undo** takes back the change of that one question.
 - **Keep For Me** takes a question away from your child.
+- **Also on the page** lists lines that seem to change no question, such as a title, a teacher's name, "Show your work" or a last "Draw a picture to show 3 + 5.". Read them. If one does change a question, keep that question.
 
 Only a page of nothing but plain sums, or rows of objects to count, with no other line, needs no check. Then the button just says **Start**.
 
-The app does not check what you agree to or write. Your decisions are kept with the worksheet. When the question, its choices, its story, a direction or another line of the page changes, the decision no longer counts and you are asked again.
+The app does not check what you agree to or write. Your decisions are kept with the worksheet. When the question, its choices, its story, a direction or another line of the page changes, the decision no longer counts and you are asked again. If another window decided something in the meantime, that stays, and you see the new list before the child starts.
 
 ## Let a local model write more
 
 If a model is set up on this computer, **Let My Local Model Write More** asks it to turn the kept questions into ones that your child can tap. Only a model on this computer is used, never a paid or online one. It can take a minute, and you can go on meanwhile.
 
-The app compares each reply with the page. A question must quote its own words, keep every word, number and sign of them, and add nothing. What fails is not used. The model can also say that a question needs a picture, and then you keep it. You check everything that it writes. It can still be clumsy or wrong.
+The app compares each reply with the page. A question must quote its own words, keep every name, number, sign and "not" of them in the same order, and add nothing. What fails is not used. The model can also say that a question needs a picture, and then you keep it. If nothing in the reply can be used, the page says so and you can try again. You check everything that it writes. It can still be clumsy or wrong.
 
 ## What the child sees
 
@@ -43,14 +44,15 @@ There are no scores, timers or marks. When the app worked out a number itself an
 Fixed rules know whole sentences, and only these kinds of questions in English worksheets:
 
 - count a row of the same thing and write how many
-- one sum with one number missing, up to 99, also several in a row or in two columns
+- one sum with one number missing, up to 99, also several in a row, in two columns or written downwards
 - short number stories
 - choose one or several words, or the word for a gap
 - sort items into named groups
 - yes or no, true or false, this or that, multiple choice
-- a short question to answer by talking
+- two or three words or letters that the direction names, such as "Write hot or cold." or "Write T if the sentence is true. Write F if it is false."
+- a short question to answer by talking, or a sentence about the child to finish, such as "My favorite color is ___."
 
-A rule must account for every word, number and sign of a question. If anything is left over, you keep the question. So it is with drawing and tracing, tables, clock times, money, big numbers and other languages. You also keep a question when the direction above it is not understood, when its story is not on the page, or when its words point at a picture or another question.
+A rule must account for every word, number and sign of a question. If anything is left over, you keep the question. So it is with drawing and tracing, tables, clock times, money, big numbers and other languages. You also keep a question when the direction above it is not understood, when its story is not on the page, or when its words point at a picture or another question. Two groups of objects on one line are kept too, since nobody knows whether to count them together. When a question goes on from the one before it, the child hears both.
 
 This is a guess from the words. A question in the first list can still need the paper, so look at all of them.
 

@@ -215,6 +215,22 @@ fn same_word(word: &str, wanted: &str) -> bool {
 
 /// The ways a choice can be said, as words.
 fn ways_to_say(option: &str) -> Vec<Vec<String>> {
+    let signs: &[&str] = match option {
+        "<" => &["less than", "less", "smaller than", "smaller"],
+        ">" => &[
+            "greater than",
+            "greater",
+            "bigger than",
+            "bigger",
+            "more than",
+            "more",
+        ],
+        "=" => &["equal to", "equals", "equal", "the same"],
+        _ => &[],
+    };
+    if !signs.is_empty() {
+        return signs.iter().map(|s| words(s)).collect();
+    }
     let mut ways = vec![words(option)];
     // "Bird" is an answer for "a bird".
     if let [first, rest @ ..] = &ways[0].clone()[..]
@@ -244,14 +260,22 @@ fn ways_to_say(option: &str) -> Vec<Vec<String>> {
     ways
 }
 
-fn said_choices(said: &[String], options: &[String], many: bool) -> Option<Vec<String>> {
+/// `listed` tells that the choices stand in the question itself, and not in a box of words.
+fn said_choices(
+    said: &[String],
+    options: &[String],
+    many: bool,
+    listed: bool,
+) -> Option<Vec<String>> {
     // "B" or "letter B" names a choice by its letter, unless the choices are letters.
     let letters_taken = options.iter().any(|o| o.trim().chars().count() == 1);
     let letter = match said {
-        [one] => Some(one),
+        // "A ..." is how many answers start.
+        [one] if one != "a" => Some(one),
         [word, one] if word == "letter" => Some(one),
         _ => None,
     };
+    let letter = letter.filter(|_| listed);
     if let Some(letter) = letter
         && !letters_taken
         && let [byte @ b'a'..=b'h'] = letter.as_bytes()
@@ -327,7 +351,11 @@ pub fn understand(card: &Card, said: &str) -> Option<Answer> {
         Task::Choose { options, .. } if is_yes_no(options) => {
             said_yes(&heard).map(|yes| Answer::Chosen(vec![options[usize::from(!yes)].clone()]))
         }
-        Task::Choose { options, many } => said_choices(&heard, options, *many).map(Answer::Chosen),
+        Task::Choose { options, many } => {
+            let source = words(&card.source).join(" ");
+            let listed = options.iter().all(|o| source.contains(&words(o).join(" ")));
+            said_choices(&heard, options, *many, listed).map(Answer::Chosen)
+        }
         Task::Say => Some(Answer::Said(said.trim().to_owned())),
         Task::Paper => None,
     }

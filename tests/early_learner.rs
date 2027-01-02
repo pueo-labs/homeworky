@@ -195,6 +195,8 @@ fn example_01_becomes_seven_questions_to_tap() {
         sheet
             .cards
             .iter()
+            // This one says the question before it as well.
+            .filter(|c| !c.show.contains("If we add"))
             .all(|c| c.show.split_whitespace().count() <= 14)
     );
 }
@@ -311,7 +313,7 @@ fn numbers_that_start_again_keep_their_own_names() {
         RESTARTED,
         &[
             "1a number 10 = 4 :: Count the frogs. Each dot is one frog. circle[4]-0".into(),
-            "1b number 10 = 2 :: 2 frogs hop away. How many frogs are left? circle[4]-2".into(),
+            "1b number 10 = 2 :: Count the frogs. 2 frogs hop away. How many frogs are left? circle[4]-2".into(),
             "2 number 99 = 37 :: 23 + 14 = ?".into(),
             "3 paper (The numbers are too big to tap. Please do it on paper.) :: 60 + 70 = ___"
                 .into(),
@@ -601,7 +603,8 @@ fn nothing_on_the_page_is_lost() {
 }
 
 /// Worksheets in the styles teachers use, as `(name, text)`. The ones with a letter in front
-/// come from independent checks: `a` are ordinary, `p`, `q` and `r` are made to mislead.
+/// come from independent checks: `a` and `s` are mostly ordinary, `p`, `q` and `r` are made to
+/// mislead.
 fn sheets() -> Vec<(String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/early_sheets");
     let mut out: Vec<(String, String)> = fs::read_dir(dir)
@@ -615,7 +618,7 @@ fn sheets() -> Vec<(String, String)> {
         })
         .collect();
     out.sort();
-    assert_eq!(out.len(), 119);
+    assert_eq!(out.len(), 137);
     out
 }
 
@@ -1015,6 +1018,25 @@ fn two_open_windows_keep_the_answers_of_both() {
     let end = ChildWork::open(layout).expect("open");
     assert_eq!(end.entry(first).expect("entry").earlier.len(), 13);
     assert_eq!(end.entry(third).expect("entry").earlier.len(), 11);
+}
+
+#[test]
+fn a_window_waits_while_another_one_saves() {
+    let job = Job::new(EducationLevel::Grade(1), EXAMPLE_01);
+    let mut work = ChildWork::open(&job.intake.layout).expect("open");
+    let sum = card("1. 2 + 2 = ___");
+    work.set_answer(&sum, Answer::Number(3)).expect("save");
+    let lock = job.intake.layout.work_dir().join("child-answers.lock");
+    let other = fs::File::options().write(true).open(lock).expect("open");
+    other.lock().expect("lock");
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        drop(other);
+    });
+    let started = std::time::Instant::now();
+    work.set_answer(&sum, Answer::Number(4)).expect("save");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+    let_go.join().expect("thread");
 }
 
 #[test]

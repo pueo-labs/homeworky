@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use super::forms::{
-    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, is_task,
+    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, gaps, is_task,
 };
 use super::hear::words;
 use super::lines::{Kind, kind};
@@ -131,6 +131,7 @@ pub(super) fn apply(sheet: &mut Worksheet, reply: &str, is_open: impl Fn(&Card) 
     };
     let mut out: Vec<Card> = Vec::new();
     let notes = sheet.notes.join("\n");
+    let names: Vec<String> = sheet.cards.iter().map(|c| c.id.clone()).collect();
     for card in std::mem::take(&mut sheet.cards) {
         let parts: Vec<&JsonValue> = found
             .iter()
@@ -164,7 +165,9 @@ pub(super) fn apply(sheet: &mut Worksheet, reply: &str, is_open: impl Fn(&Card) 
         }
         if cards.len() > 1 {
             for (i, part) in cards.iter_mut().enumerate() {
-                part.id = unique_id(&out, &card.id, Some(i));
+                let taken =
+                    |id: &str| names.iter().any(|n| n == id) || out.iter().any(|c| c.id == id);
+                part.id = unique_id(taken, &card.id, Some(i));
             }
         }
         out.append(&mut cards);
@@ -227,6 +230,92 @@ fn signs(text: &str) -> impl Iterator<Item = char> {
     })
 }
 
+/// The words of `text` with the signs between them, in their order.
+fn in_order(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    let space = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_none_or(|c| !c.is_alphanumeric())
+    };
+    let digit = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(char::is_ascii_digit)
+    };
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let (before, after) = (i.checked_sub(1), Some(i + 1));
+        match c {
+            '\'' | '\u{2019}' => {}
+            c if c.is_alphanumeric() => {
+                // The `a` in "a) cat" is no word.
+                let mark = space(before) && matches!(chars.get(i + 1), Some(')' | '.'));
+                if !(mark && c.is_alphabetic() && text.len() > i + 2) {
+                    out.push(*c);
+                }
+            }
+            '-' | '\u{2212}' if space(before) && space(after) || digit(before) && digit(after) => {
+                out.push_str(" - ");
+            }
+            '+' | '\u{d7}' | '\u{f7}' | '<' | '>' | '=' => out.extend([' ', *c, ' ']),
+            _ => out.push(' '),
+        }
+    }
+    out.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether `ask` says everything of `quote` in the same order: who had what, what is not so, and
+/// which number comes first. What is missing must be a choice. What is more must be repeated
+/// words, or stand in the direction.
+fn same_order(ask: &str, quote: &str, above: &str, given: &[String], glue: &[&str]) -> bool {
+    const SIGNS: [&str; 7] = ["+", "-", "\u{d7}", "\u{f7}", "<", ">", "x"];
+    const NOT: [&str; 12] = [
+        "not", "no", "never", "dont", "doesnt", "isnt", "arent", "cant", "cannot", "didnt",
+        "without", "except",
+    ];
+    let content = |text: &str| -> Vec<String> {
+        in_order(text)
+            .into_iter()
+            .filter(|w| w != "=" && !glue.contains(&w.as_str()) && !is_task(w))
+            .collect()
+    };
+    let (asked, own) = (content(ask), content(quote));
+    let mut at = 0;
+    for word in &own {
+        match asked[at..].iter().position(|w| w == word) {
+            Some(found) => at += found + 1,
+            None if given.contains(word) && !asked.contains(word) => {}
+            None => return false,
+        }
+    }
+    let names: Vec<String> = quote
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 1 && w.starts_with(char::is_uppercase))
+        .map(str::to_lowercase)
+        .collect();
+    let (every, here, above) = (in_order(ask), in_order(quote), in_order(above));
+    let count = |all: &[String], w: &str| all.iter().filter(|a| *a == w).count();
+    every.iter().all(|w| {
+        let w = w.as_str();
+        let most = if SIGNS.contains(&w) {
+            count(&here, w)
+        } else if NOT.contains(&w)
+            || w.contains(|c: char| c.is_ascii_digit())
+            || names.iter().any(|n| n == w)
+        {
+            count(&here, w) + count(&above, w)
+        } else {
+            usize::MAX
+        };
+        count(&every, w) <= most
+    })
+}
+
+/// Whether `choice` stands in `text` the way it is.
+fn stands_in(choice: &str, text: &str) -> bool {
+    let (wanted, all) = (in_order(choice), in_order(text));
+    !wanted.is_empty() && all.windows(wanted.len()).any(|w| w == wanted)
+}
+
 fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> {
     /// Words that only hold a question together.
     const GLUE: [&str; 36] = [
@@ -245,8 +334,7 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
         .collect();
     let picks = matches!(way, "one" | "several");
     // One tap fills one gap.
-    let gaps = quote.matches("___").count();
-    if gaps > 1 && matches!(way, "one" | "number") {
+    if gaps(quote) > 1 && matches!(way, "one" | "number") {
         return None;
     }
     if way == "paper" || aloud(&ask).is_empty() || choices.is_empty() == picks {
@@ -273,8 +361,15 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
             said(w) == 0 && !glue(w) && !is_task(w) && !is_mark(w)
         }
     }) || signs(quote)
-        .any(|c| !ask.contains(c) && !choices.iter().any(|o| o.contains(c)))
-        || quote.contains(" - ") && !ask.contains(" - ");
+        .any(|c| !ask.contains(c) && !choices.iter().any(|o| o.contains(c)));
+    let page = [quote, from.above.as_str(), notes];
+    let strange = |o: &String| {
+        let yes_no = pair(&o.to_lowercase());
+        !yes_no && !page.iter().any(|text| stands_in(o, text))
+    };
+    if !same_order(&ask, quote, &from.above, &given, &GLUE) || choices.iter().any(strange) {
+        return None;
+    }
     let too_long = |o: &String| o.chars().count() > MAX_OPTION;
     if new || missing || choices.len() > MAX_OPTIONS || choices.iter().any(too_long) {
         return None;

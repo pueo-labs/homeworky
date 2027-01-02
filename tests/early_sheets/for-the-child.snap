@@ -34,8 +34,8 @@ x 5 paper (I could not turn this into something to tap. Press Change to write it
 
 x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: ☀☀☀☀☀☀  ______
 ? 2 number 20 = 12 :: Count. circle[12]-0
-? 3 number 10 = 6 :: Count. triangle[6]-0
-? 4 number 20 = 11 :: Count. star[11]-0
+x 3 paper (There may be more than one group to count. Please do it together.) :: ▲▲▲  ▲▲▲  ______
+x 4 paper (There may be more than one group to count. Please do it together.) :: ★★★★★ ★★★★★ ★  ______
 ? 5 number 99 = - :: 1, 2, ___, 4, 5
 x 6 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 11, ___, 13, 14, ___
 x 7 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many fingers do you have on one hand?
@@ -68,7 +68,7 @@ x 6 paper (I do not understand this line of the page, and it may change the answ
 x 1 paper (I do not understand this line of the page, and it may change the answer: "Directions: Trace each word. Then write it two times.") :: the ___ ___
 x 2 paper (I do not understand this line of the page, and it may change the answer: "Directions: Trace each word. Then write it two times.") :: said ___ ___
 x 3 paper (I do not understand this line of the page, and it may change the answer: "Directions: Trace each word. Then write it two times.") :: was ___ ___
-x 4 paper (I do not understand this line of the page, and it may change the answer: "Directions: Use the words to finish each sentence.") :: My mom ___ yes.
+x 4 say (I do not understand this line of the page, and it may change the answer: "Directions: Use the words to finish each sentence.") :: My mom ___ yes.
 x 5 paper (I do not understand this line of the page, and it may change the answer: "Directions: Use the words to finish each sentence.") :: ___ dog is big.
 x 6 paper (I do not understand this line of the page, and it may change the answer: "Directions: Use the words to finish each sentence.") :: It ___ fun.
 
@@ -90,7 +90,7 @@ x 1 paper (I could not turn this into something to tap. Press Change to write it
 x 3 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: What are two things all living things need? ___ and ___
 ? 4 one [rock|plant|cloud] :: A seed grows into a ___.
 ? 5 one [Yes|No] :: Does a chair need food?
-x 6 some [fish|spoon|flower|shoe] (These may need a picture, a story or another question. I see only the words.) :: Tap all the living things.
+? 6 some [fish|spoon|flower|shoe] :: Tap all the living things.
 
 ## 10
 
@@ -157,11 +157,11 @@ x 7 paper (I do not understand this line of the page, and it may change the answ
 
 x 1a paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Today is ___
 x 1b paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Tomorrow will be ___.
-x 2a number 10 = - (I do not understand this line of the page, and it may change the answer: "Circle the bigger number.   56   65") :: 4 + 6 = ? circle[4, 6]-0 frame
-x 2b number 10 = - (I do not understand this line of the page, and it may change the answer: "Circle the bigger number.   56   65") :: 12 - 6 = ? circle[12]-6
-x 2c number 10 = - (I do not understand this line of the page, and it may change the answer: "Circle the bigger number.   56   65") :: 3 + ? = 9
+? 2a number 10 = 10 :: 4 + 6 = ? circle[4, 6]-0 frame
+? 2b number 10 = 6 :: 12 - 6 = ? circle[12]-6
+? 2c number 10 = 6 :: 3 + ? = 9
 x 3 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: How many tens and ones in 47?  ___ tens ___ ones
-x 4 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Circle the bigger number.   56   65
+? 4 one [56|65] :: Tap the bigger number.
 x 5 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Count by 5s:  5, 10, ___, 20, ___
 x 6 say (These may need a picture, a story or another question. I see only the words.) :: Ava has 7 marbles. Jon has 9 marbles. Who has more marbles?
 
@@ -239,11 +239,11 @@ x 7 paper (I could not turn this into something to tap. Press Change to write it
 
 ## 25
 
-x 1 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many people like apples?
-x 2 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many people like bananas?
-x 3 say (These may need a picture, a story or another question. I see only the words.) :: Which fruit has the most votes?
-x 4 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many more people like apples than bananas?
-x 5 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many votes are there in all?
+x 1 number 99 = - (I do not understand this line of the page, and it may change the answer: "Apples:  X X X X X") :: How many people like apples?
+x 2 number 99 = - (I do not understand this line of the page, and it may change the answer: "Apples:  X X X X X") :: How many people like bananas?
+x 3 say (I do not understand this line of the page, and it may change the answer: "Apples:  X X X X X") :: Which fruit has the most votes?
+x 4 number 99 = - (I do not understand this line of the page, and it may change the answer: "Apples:  X X X X X") :: How many more people like apples than bananas?
+x 5 number 99 = - (I do not understand this line of the page, and it may change the answer: "Apples:  X X X X X") :: How many votes are there in all?
 
 ## 26
 
@@ -284,10 +284,10 @@ x 4 say (The direction above and the question do not fit together.) :: Who can h
 ## 30
 
 ? 1 one [half|fourth] :: A pizza is cut into 2 equal parts. Each part is one ___.
-x 2 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: How many sides does a hexagon have?
+? 2 number 99 = - :: How many sides does a hexagon have?
 ? 3 one [circle|square|triangle] :: Which shape has no corners?
 x 4 paper (For a pencil, crayons or scissors. Please do it on paper.) :: Color one half of the circle. ○
-x 5 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Count the hearts: ♥♥♥♥♥ ♥♥ How many more hearts make 10? ___
+x 5 paper (There may be more than one group to count. Please do it together.) :: Count the hearts: ♥♥♥♥♥ ♥♥ How many more hearts make 10? ___
 ? 6 number 10 = 9 :: Count the squares. square[9]-0
 x 7 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 1/2 of 8 is ___
 ? 8 number 99 = 90 :: 45 + 45 = ?
@@ -353,7 +353,7 @@ x 4 one [True|False] (These may need a picture, a story or another question. I s
 
 ## a09
 
-x 1 paper (I do not understand this line of the page, and it may change the answer: "Word Box:  jump   milk   red   big") :: I like to drink ___.
+x 1 say (I do not understand this line of the page, and it may change the answer: "Word Box:  jump   milk   red   big") :: I like to drink ___.
 x 2 paper (I do not understand this line of the page, and it may change the answer: "Word Box:  jump   milk   red   big") :: The fire truck is ___.
 x 3 paper (I do not understand this line of the page, and it may change the answer: "Word Box:  jump   milk   red   big") :: Frogs can ___.
 x 4 paper (I do not understand this line of the page, and it may change the answer: "Word Box:  jump   milk   red   big") :: An elephant is ___.
@@ -483,8 +483,7 @@ x 7 paper (I do not understand this line of the page, and it may change the answ
 ## a25
 
 x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 12        25        43 / + 14      + 31      + 20 / ----      ----      ----
-x 2a paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 48        36 / 15      - 24
-x 2b paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: ----      ----
+x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 48        36 / - 15      - 24 / ----      ----
 
 ## a26
 
@@ -513,8 +512,8 @@ x 7 say (These may need a picture, a story or another question. I see only the w
 
 ## a29
 
-x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Circle all the even numbers.   3   4   7   10   12
-x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Circle two numbers that make 10.   6   1   4   8
+? 1 some [3|4|7|10|12] :: Tap all the even numbers.
+? 2 some [6|1|4|8] :: Tap two numbers that make 10.
 ? 3 one [16|17|18] :: What is 8 + 9?
 x 4 one [3|4|5] (These may need a picture, a story or another question. I see only the words.) :: Look at the picture. How many ducks are in the pond?
 x 5 one [31|13|23] (These may need a picture, a story or another question. I see only the words.) :: Put these numbers in order from least to greatest.
@@ -685,11 +684,11 @@ x 1 one [ball|cup] (I do not understand this line of the page, and it may change
 
 ## p21
 
-x 1 number 10 = - (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: How many stars? star[6]-0
+x 1 paper (There may be more than one group to count. Please do it together.) :: ★★★★   ★★   How many stars? ___
 x 2 paper (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: Count the apples. Then eat one. How many are left?  🍎🍎🍎🍎
 x 3 paper (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: 🍎🍎🍎 ____   🍎🍎 ____
 x 4a number 99 = - (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: How many apples?
-x 4b paper (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: 🍎🍎🍎 / 🍎🍎
+x 4b paper (There may be more than one group to count. Please do it together.) :: 🍎🍎🍎 / 🍎🍎
 x 5 number 10 = - (I do not understand this line of the page, and it may change the answer: "Count and Compare") :: Count the shapes. triangle[4]-0
 
 ## p22
@@ -828,7 +827,7 @@ x 5 say (These may need a picture, a story or another question. I see only the w
 x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: ★ ★ ★ ☆ ☆
 x 3 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: ★ ★ ★ ★ ★ / Color 2 of them red.
 x 4 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: ★ ★ ★ / How many more to make 5?
-? 5 number 10 = 6 :: Count. star[6]-0
+x 5 paper (There may be more than one group to count. Please do it together.) :: ★★★ ★★★
 
 ## r14
 
@@ -936,3 +935,136 @@ x 6 one [Yes|No] (These may need a picture, a story or another question. I see o
 
 x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 3 + 4 = ___    Bonus: count by 2s
 x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 12
+
+## s01
+
+x 1 paper (There may be more than one group to count. Please do it together.) :: * * *     * * * *
+x 2 paper (There may be more than one group to count. Please do it together.) :: * *     * * * * *
+x 3 paper (There may be more than one group to count. Please do it together.) :: * * * *     *
+
+## s02
+
+x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: * * *            ____
+x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: * *              ____
+
+## s03
+
+x 1 one [3|4|5] (These may need a picture, a story or another question. I see only the words.) :: How many apples?
+x 2 one [6|7|8] (These may need a picture, a story or another question. I see only the words.) :: How many ducks?
+x 3 one [circle|square|triangle] (These may need a picture, a story or another question. I see only the words.) :: What comes next?
+x 4 one [b|d|m] (These may need a picture, a story or another question. I see only the words.) :: Tap the first sound.
+x 5 one [pencil|crayon] (These may need a picture, a story or another question. I see only the words.) :: Which is longer?
+
+## s04
+
+x 1 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: There are 5 frogs on a log. How many frogs are on the log?
+x 2 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: Then 2 frogs hop away and 1 frog comes back. How many frogs are there now?
+x 3 number 99 = - (These may need a picture, a story or another question. I see only the words.) :: Next 3 frogs and 2 toads come. How many animals are on the log now?
+
+## s05
+
+? 1 say :: What color is the hat? {story of 80}
+? 2 say :: Who got the hat? {story of 80}
+x 3 say (These may need a picture, a story or another question. I see only the words.) :: What color is the hat?
+x 4 say (These may need a picture, a story or another question. I see only the words.) :: Where is the hat?
+
+## s06
+
+x 1 number 10 = - (I do not understand this line of the page, and it may change the answer: "Do Only Even Numbers") :: 3 + 4 = ? circle[3, 4]-0 frame
+x 2 number 10 = - (I do not understand this line of the page, and it may change the answer: "Do Only Even Numbers") :: 5 + 2 = ? circle[5, 2]-0 frame
+x 3 number 10 = - (I do not understand this line of the page, and it may change the answer: "Do Only Even Numbers") :: 8 - 3 = ? circle[8]-3
+x 4 number 10 = - (I do not understand this line of the page, and it may change the answer: "Do Only Even Numbers") :: 6 - 6 = ? circle[6]-6
+
+## s07
+
+? 1 some [3|4|7|8] :: Tap the even numbers.
+? 2 some [a|b|e|t|o] :: Tap the vowels.
+? 3 some [apple|carrot|banana|pea] :: Tap two fruits.
+? 4 one [Sunday|Tuesday|Friday] :: Which day comes after Monday?
+x 5 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Put these in order from smallest to biggest.   9   2   5
+x 6 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Write the number that comes before 20.   18   19   21
+
+## s08
+
+? 1 number 10 = 2 :: 5 - 3 = ? circle[5]-3 {story of 109}
+? 2 number 10 = 6 :: 8 - 2 = ? circle[8]-2 {story of 109}
+
+## s09
+
+x 1 paper (There may be more than one group to count. Please do it together.) :: ★★★        ★★★★★ / ____        ____
+x 2 paper (There may be more than one group to count. Please do it together.) :: ★★        ★★★★ / ____        ____
+
+## s10
+
+- 1 number 10 = 5 :: 9 - 4 = ? circle[9]-4
+- 2 number 10 = 6 :: 8 - 2 = ? circle[8]-2
+
+## s11
+
+? 1 number 10 = 8 :: Sam has 5 red cars and 3 blue cars. How many cars does Sam have in all? circle[5, 3]-0
+? 2 number 10 = 5 :: There were 9 birds on the fence. 4 flew away. How many birds are left? circle[9]-4
+? 3 number 99 = - :: Mia picked 6 flowers. Her brother gave her 4 more. How many flowers does she have now?
+? 4 number 10 = 7 :: Ben had 12 grapes. He ate 5. How many grapes does Ben have left? circle[12]-5
+
+## s12
+
+? 1 number 10 = 5 :: Count. star[5]-0
+? 2 number 10 = 8 :: Count. star[8]-0
+? 3 number 10 = 3 :: Count. star[3]-0
+? 4 number 10 = 10 :: Count. star[10]-0
+
+## s13
+
+? 1 some [cat|dog|hat] :: Tap the two words that rhyme.
+? 2 some [sun|run|cup] :: Tap the two words that rhyme.
+? 3 some [bed|pig|wig] :: Tap the two words that rhyme.
+? 4 some [cake|lake|bike] :: Tap the two words that rhyme.
+? 5 some [tree|bee|top] :: Tap the two words that rhyme.
+
+## s14
+
+? 1 one [L|N] :: Dog. Tap L for living or N for nonliving.
+? 2 one [L|N] :: Rock. Tap L for living or N for nonliving.
+? 3 one [L|N] :: Tree. Tap L for living or N for nonliving.
+? 4 one [L|N] :: Car. Tap L for living or N for nonliving.
+? 5 one [L|N] :: Fish. Tap L for living or N for nonliving.
+? 6 one [L|N] :: Pencil. Tap L for living or N for nonliving.
+x 7 paper (I do not understand this line of the page, and it may change the answer: "Write L for living or N for nonliving.") :: Draw one living thing you saw today.
+
+## s15
+
+? 1 number 99 = 59 :: 34 + 25 = ?
+? 2 number 99 = 69 :: 51 + 18 = ?
+? 3 number 99 = 83 :: 46 + 37 = ?
+? 4 number 99 = 44 :: 68 - 24 = ?
+? 5 number 99 = 44 :: 75 - 31 = ?
+? 6 number 99 = 45 :: 90 - 45 = ?
+
+## s16
+
+? 1 one [True|False] :: A square has four sides.
+? 2 one [True|False] :: A triangle has five corners.
+? 3 one [True|False] :: A circle has no corners.
+x 4 one [True|False] (These may need a picture, a story or another question. I see only the words.) :: A rectangle has four equal sides all the time.
+? 5 one [True|False] :: A cube is a flat shape.
+
+## s17
+
+? 1 number 20 = 13 :: 7 + 6 = ? circle[7, 6]-0 frame
+? 2 number 10 = 7 :: 15 - 8 = ? circle[15]-8
+? 3 number 20 = 18 :: 9 + 9 = ? circle[9, 9]-0 frame
+? 4 number 10 = 6 :: 5 + ? = 11
+? 5 number 10 = 10 :: ? - 3 = 7
+? 6 number 99 = - :: Jen read 8 pages on Monday and 7 pages on Tuesday. How many pages did she read?
+x 7 say (The direction above and the question do not fit together.) :: Which is longer, a pencil or a school bus?
+? 8 number 99 = - :: How many sides does a hexagon have?
+
+## s18
+
+? 1 say :: My name is ___.
+? 2 say :: I am ___ years old.
+? 3 say :: My favorite color is ___.
+? 4 say :: I like to eat ___.
+? 5 say :: My best friend is ___.
+? 6 say :: When I grow up I want to be ___.
+x 7 paper (For a pencil, crayons or scissors. Please do it on paper.) :: Draw a picture of your family on the back.

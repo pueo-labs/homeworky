@@ -390,7 +390,7 @@ fn old_row(entry: &Entry) -> ChildRow {
 
 /// How a question is answered, for the grown-up.
 fn answered_with(card: &Card) -> String {
-    match &card.task {
+    let how = match &card.task {
         Task::Number { highest } => format!("Taps a number up to {highest}"),
         Task::Choose { options, many } => format!(
             "{}: {}",
@@ -402,8 +402,15 @@ fn answered_with(card: &Card) -> String {
             options.join(", ")
         ),
         Task::Say => "Says the answer".into(),
-        Task::Paper => String::new(),
-    }
+        Task::Paper => return String::new(),
+    };
+    // A picture on the paper does not come through, so this is said at every question.
+    let picture = if card.picture.is_some() {
+        "With a picture"
+    } else {
+        "No picture"
+    };
+    format!("{how}. {picture}")
 }
 
 /// The same words, whatever the spaces, blanks and signs.
@@ -498,6 +505,7 @@ fn groups(desk: &ChildDesk) -> Vec<ChildGroup> {
         }
     }
     let count = all.iter().filter(|c| is_kept(c)).count();
+    let largest = largest_group(all);
     for (i, why) in reasons.into_iter().enumerate() {
         let cards = || {
             all.iter()
@@ -516,6 +524,7 @@ fn groups(desk: &ChildDesk) -> Vec<ChildGroup> {
             } else {
                 SharedString::default()
             },
+            ask_first: largest.is_some_and(|(most, n)| most == why && n == can_ask),
             rows: list(rows(desk, cards())),
         });
     }
@@ -533,6 +542,28 @@ fn groups(desk: &ChildDesk) -> Vec<ChildGroup> {
         });
     }
     out
+}
+
+/// When one press gives the child nothing: the reason with the most questions that can be asked
+/// all the same, and how many there are.
+fn largest_group(all: &[Card]) -> Option<(&str, usize)> {
+    if all.iter().any(|c| !is_kept(c)) {
+        return None;
+    }
+    let mut best: Option<(&str, usize)> = None;
+    for card in all {
+        let Stand::Kept(why) = &card.stand else {
+            continue;
+        };
+        let n = all
+            .iter()
+            .filter(|c| c.stand == card.stand && c.task != Task::Paper)
+            .count();
+        if n > best.map_or(1, |b| b.1) {
+            best = Some((why, n));
+        }
+    }
+    best
 }
 
 const fn is_kept(card: &Card) -> bool {
@@ -555,7 +586,12 @@ fn show_grown_up(guard: &GuiState, win: &MainWindow) {
         .filter(|a| matches!(a, Answer::Heard(_)))
         .count();
     let answered = answers.len() - skipped - unsure;
-    let advice = if given.is_empty() {
+    let all_of_them = largest_group(all).map(|(_, n)| {
+        format!("I am not sure about these, so nothing is ready yet. Compare with the paper. If the questions are fine without it, press Ask These {n} Too.")
+    });
+    let advice = if let Some(text) = &all_of_them {
+        text
+    } else if given.is_empty() {
         "Nothing here is ready for your child yet. Below, press Ask It for a question that is fine, or Change to write one."
     } else if to_check > 0 {
         "Compare with the paper. Pictures do not come through. Change or keep what is not right, then press the button."
@@ -1138,16 +1174,24 @@ fn start(guard: &mut GuiState, win: &MainWindow) {
         .collect();
     // A reply that comes later would change questions that were just checked.
     desk.reply = None;
-    if !fine.is_empty()
-        && !check(guard, win, |checked| {
-            for card in &fine {
-                checked.set(card, Some(Choice::Ask));
-            }
-        })
-    {
+    let seen: Vec<Card> = desk
+        .sheet
+        .cards
+        .iter()
+        .filter(|c| !is_kept(c))
+        .cloned()
+        .collect();
+    if !ask_these(guard, win, &fine) {
         return;
     }
     let desk = &mut guard.child;
+    let same = |a: &Card, b: &Card| (&a.mark, &a.say, &a.task) == (&b.mark, &b.say, &b.task);
+    if seen.len() != desk.cards.len() || !seen.iter().zip(&desk.cards).all(|(a, b)| same(a, b)) {
+        win.global::<ChildPage>().set_status(
+            "Another window has changed this list. Please look at it again, then start.".into(),
+        );
+        return;
+    }
     if desk.cards.is_empty() {
         return;
     }
@@ -1158,6 +1202,21 @@ fn start(guard: &mut GuiState, win: &MainWindow) {
     });
     desk.page = open.unwrap_or(0);
     show_page(guard, win, "");
+}
+
+/// Saves that the child gets `cards`. What another window decided in the meantime stays.
+fn ask_these(guard: &mut GuiState, win: &MainWindow, cards: &[Card]) -> bool {
+    let Some(work) = guard.child.work.as_ref() else {
+        return false;
+    };
+    let before = work.checked().clone();
+    check(guard, win, |checked| {
+        for card in cards {
+            if checked.choice(card) == before.choice(card) {
+                checked.set(card, Some(Choice::Ask));
+            }
+        }
+    })
 }
 
 /// Saves what the grown-up decided and shows the questions as they are now. Gives back whether
@@ -1206,11 +1265,7 @@ fn ask_all(guard: &mut GuiState, win: &MainWindow, id: &str) {
         .filter(|c| ids.contains(&c.id.as_str()))
         .cloned()
         .collect();
-    check(guard, win, |checked| {
-        for card in &cards {
-            checked.set(card, Some(Choice::Ask));
-        }
-    });
+    ask_these(guard, win, &cards);
 }
 
 /// Opens the change of the question `id`, with what it says now.
@@ -1306,8 +1361,20 @@ fn help_arrived(guard: &mut GuiState, win: &MainWindow) {
     guard.child.reply = None;
     match reply {
         Ok(reply) => {
-            let help = Help::new(&guard.child.text, &reply);
-            check(guard, win, |c| c.help = Some(help));
+            let desk = &guard.child;
+            let help = Help::new(&desk.text, &reply);
+            let trial = Checked {
+                help: Some(help.clone()),
+                ..desk.work.as_ref().map_or_default(|w| w.checked().clone())
+            };
+            // Without a change it is not kept, so the button stays for another try.
+            if proposed(&desk.text, &trial) == desk.first {
+                let text = "Your local model wrote nothing that I can use. The list is as before.";
+                ui.set_status(text.into());
+                show_grown_up(guard, win);
+            } else {
+                check(guard, win, |c| c.help = Some(help));
+            }
         }
         Err(why) => {
             ui.set_status(format!("The local model did not answer: {why}").into());

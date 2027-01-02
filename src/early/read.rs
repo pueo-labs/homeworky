@@ -6,11 +6,12 @@
 
 use super::forms::{
     Around, NO_STORY, NO_WORDS, PAPER, UNKNOWN, counted, is_picking, is_task, leans, on_paper,
-    read_piece,
+    read_piece, sign_row,
 };
 use super::hear::words;
 use super::lines::{
-    Direction, Kind, direction, fits_under, is_title, kind, segments, without_fields, without_label,
+    Direction, Kind, direction, fits_under, for_one_row, is_fact, is_own_task, is_title, kind,
+    segments, without_fields, without_label,
 };
 use super::{Card, Stand, Task, Worksheet};
 use crate::language::{Detected, Lang, detect};
@@ -56,7 +57,8 @@ pub fn read_worksheet(text: &str) -> Worksheet {
         let cards = page.read(block);
         let single = cards.len() == 1;
         for (i, mut card) in cards.into_iter().enumerate() {
-            card.id = unique_id(&sheet.cards, &block.number, (!single).then_some(i));
+            let taken = |id: &str| sheet.cards.iter().any(|c| c.id == id);
+            card.id = unique_id(taken, &block.number, (!single).then_some(i));
             sheet.cards.push(card);
         }
         if sheet.cards.len() > MAX_CARDS {
@@ -122,12 +124,14 @@ fn is_foreign(text: &str) -> bool {
 /// A sum with its numbers, or a row that is shown in full.
 fn carries_all(card: &Card) -> bool {
     let sum = card.show.contains('=');
-    let row = card.show == "Count." && card.picture.is_some();
+    // Rows under each other may be several groups.
+    let lines = card.source.lines().filter(|l| sign_row(l).is_some());
+    let row = card.show == "Count." && card.picture.is_some() && lines.count() == 1;
     card.stand == Stand::Check && card.answer.is_some() && (sum || row)
 }
 
 /// `1`, `1b`, and `1-2` when a worksheet starts its numbers again.
-pub(super) fn unique_id(cards: &[Card], number: &str, part: Option<usize>) -> String {
+pub(super) fn unique_id(taken: impl Fn(&str) -> bool, number: &str, part: Option<usize>) -> String {
     let letter = part.map_or_else(String::new, |i| {
         u8::try_from(i)
             .ok()
@@ -137,7 +141,7 @@ pub(super) fn unique_id(cards: &[Card], number: &str, part: Option<usize>) -> St
     let plain = format!("{number}{letter}");
     std::iter::once(plain.clone())
         .chain((2..=MAX_CARDS + 1).map(|n| format!("{plain}-{n}")))
-        .find(|id| cards.iter().all(|c| c.id != *id))
+        .find(|id| !taken(id))
         .unwrap_or(plain)
 }
 
@@ -342,6 +346,15 @@ fn is_row(line: &str) -> bool {
         && segments(line).all(|s| words(s).len() <= 3 && !is_task(s) && !asks(s))
 }
 
+/// "___ dog", with the place for the answer first.
+fn item_after_gap(line: &str) -> bool {
+    let item = line.trim_start_matches('_');
+    item.len() < line.len()
+        && !item.contains(['_', '=', '?'])
+        && (1..=3).contains(&words(item).len())
+        && !only_numbers(item)
+}
+
 /// Only room for an answer, or a part of a list of choices.
 fn belongs_to_question(line: &str) -> bool {
     line.starts_with('|')
@@ -410,6 +423,16 @@ impl Section {
             && self.lines.iter().all(|(_, kind)| {
                 matches!(kind, Kind::Known(all) if all.iter().all(|d| matches!(d, Add | Count | Missing | Solve | Subtract)))
             })
+    }
+
+    /// Whether it has a title of its own, and not just "Part 2" or "Questions".
+    fn starts_anew(&self) -> bool {
+        self.lines.iter().any(|(line, kind)| {
+            let goes_on = ["part", "section", "question", "questions", "page"];
+            *kind == Kind::Title
+                && !is_row(line)
+                && !words(line).iter().any(|w| goes_on.contains(&w.as_str()))
+        })
     }
 
     fn directs(&self) -> bool {
@@ -500,8 +523,9 @@ impl Walk {
         let blank = line.contains("___") || only_numbers(line) || line.ends_with('=');
         let ends = line.ends_with('?');
         let new = self.paragraph.is_empty() || !self.has_numbers;
-        let asked =
-            blank || ends && new || !self.has_numbers && is_task(line) && direction(line).is_none();
+        let asked = blank
+            || ends && new
+            || !self.has_numbers && is_task(line) && kind(line) == Kind::Unknown;
         if !asked || is_example(line) || ends && is_title(line) && self.page.blocks.is_empty() {
             return self.paragraph.push(line.to_owned());
         }
@@ -511,7 +535,7 @@ impl Walk {
             && next
                 .iter()
                 .find(|l| !l.is_empty())
-                .is_some_and(|l| is_row(l));
+                .is_some_and(|l| is_row(l) || item_after_gap(l));
         if leads {
             return self.paragraph.push(line.to_owned());
         }
@@ -531,6 +555,11 @@ impl Walk {
             .lines
             .iter()
             .any(|l| asks(l) || option_line(l).is_some() || bullet(l).is_some());
+        // "___ dog" and "___ rock" are two questions.
+        let items = item_after_gap(line) && block.lines.first().is_some_and(|l| item_after_gap(l));
+        if items && !self.has_numbers {
+            return false;
+        }
         let own = belongs_to_question(line) || is_row(line) && !gap;
         if self.row.len() > 1 && (own || !gap && !complete) {
             let starts: Vec<usize> = self.row.iter().map(|r| r.0).collect();
@@ -734,7 +763,7 @@ impl Page {
             }
             let (before, here) = self.sections.split_at_mut(at);
             let (before, here) = (&before[at - 1], &mut here[0]);
-            if here.story.is_none() {
+            if here.story.is_none() && !here.starts_anew() {
                 here.story.clone_from(&before.story);
             }
             if here.used && !here.directs() {
@@ -781,7 +810,9 @@ impl Page {
         let section = &self.sections[block.section];
         let directions: Vec<&str> = section.directions().map(|(l, _)| l.as_str()).collect();
         let mut around = Around {
-            told: without_label(directions.last().copied().unwrap_or_default()).to_owned(),
+            told: for_one_row(without_label(
+                directions.last().copied().unwrap_or_default(),
+            )),
             bank: section.bank.clone(),
             before: None,
         };
@@ -801,9 +832,7 @@ impl Page {
         let broken = pieces.len() > 1 && cards.iter().any(|c| c.task == Task::Paper);
         for card in &mut cards {
             card.above = directions.join("\n");
-            if card.answer.is_none() {
-                card.story.clone_from(&section.story);
-            }
+            card.story.clone_from(&section.story);
             let open = [UNKNOWN, PAPER].map(|why| Stand::Kept(why.into()));
             if (card.stand == Stand::Check || open.contains(&card.stand))
                 && let Some(why) = self.doubt(block, card, broken)
@@ -833,7 +862,15 @@ impl Page {
         // A line after the last question is for the questions above it.
         let late = self.sections.last().filter(|s| !s.used);
         let late = late.into_iter().flat_map(Section::directions);
-        let heard = words(&format!("{} {}", card.show, card.source));
+        let late = late.filter(|(line, kind)| match kind {
+            Kind::Known(all) => *all != [Direction::Any],
+            _ => !is_own_task(line),
+        });
+        let offered = match &card.task {
+            Task::Choose { options, .. } => options.join(" "),
+            _ => String::new(),
+        };
+        let heard = words(&format!("{} {} {offered}", card.show, card.source));
         let from_bank =
             matches!(&card.task, Task::Choose { options, .. } if *options == section.bank);
         // What nobody can tap or say has no other problems.
@@ -843,9 +880,9 @@ impl Page {
             .directions()
             .filter(|(line, kind)| {
                 // The question says it itself, or it only tells where the choices are.
-                let said = words(without_label(line))
-                    .iter()
-                    .all(|w| heard.contains(w) || is_task(w));
+                let said = words(&for_one_row(without_label(line))).iter().all(|w| {
+                    heard.contains(w) || is_task(w) || matches!(w.as_str(), "the" | "that" | "or")
+                });
                 let place = from_bank
                     && words(line)
                         .iter()
@@ -854,7 +891,8 @@ impl Page {
                 *kind == Kind::Unknown && !said && !place
             })
             .chain(late)
-            .next();
+            // A fact beside sums may be about the numbers.
+            .find(|(line, _)| matches!(card.task, Task::Number { .. }) || !is_fact(line));
         if let Some((line, _)) = unknown {
             return Some(not_understood(line));
         }
@@ -885,10 +923,15 @@ pub(super) struct Piece {
     pub table: bool,
     /// What the answer is counted in, when it stands after the place for the answer.
     pub unit: String,
+    /// The lines of the page, when `text` is not written like them.
+    pub on_page: Option<String>,
 }
 
 impl Piece {
     pub fn source(&self) -> String {
+        if let Some(lines) = &self.on_page {
+            return lines.clone();
+        }
         let lines = std::iter::once(&self.text)
             .chain(&self.options)
             .chain(std::iter::once(&self.unit));
@@ -901,6 +944,11 @@ impl Piece {
 }
 
 fn bullet(line: &str) -> Option<&str> {
+    // "o raincoat" has a round mark to fill in. "o o o" is a row to count.
+    let round = line.strip_prefix("o ").map(str::trim);
+    if let Some(item) = round.filter(|r| r.split(' ').all(|w| w.chars().count() > 1)) {
+        return (!item.contains("  ")).then_some(item);
+    }
     line.strip_prefix(['-', '*', '\u{2022}', '\u{25e6}'])
         .filter(|r| r.starts_with(' '))
         .map(str::trim)
@@ -920,6 +968,13 @@ fn option_line(line: &str) -> Option<Vec<String>> {
             // "○ ○ ○ How many?" is a row to count.
             return (items.len() == line.matches(mark).count()).then_some(items);
         }
+    }
+    // "o sandals   o raincoat   o mittens"
+    let round: Option<Vec<String>> = segments(line)
+        .map(|s| bullet(s).filter(|_| s.starts_with("o ")).map(str::to_owned))
+        .collect();
+    if let Some(items) = round.filter(|items| items.len() > 1) {
+        return Some(items);
     }
     let marks = option_marks(line);
     if marks.first()?.0 != 0 {
@@ -975,7 +1030,45 @@ fn choices(line: &str) -> Option<Vec<String>> {
         .or_else(|| option_line(line))
 }
 
+/// A sum that is written downwards, such as `9`, `- 4` and a line, as `9 - 4 = ___`.
+fn downwards(lines: &[String]) -> Option<String> {
+    let number = |text: &str| {
+        let text = text.trim();
+        let good = (1..=4).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit());
+        good.then(|| text.to_owned())
+    };
+    let [top, under, rest @ ..] = lines else {
+        return None;
+    };
+    let top = number(top)?;
+    let sign = under.chars().next().filter(|c| matches!(c, '+' | '-'))?;
+    let under = number(&under[1..])?;
+    let line = |l: &String| !l.is_empty() && l.chars().all(|c| matches!(c, '-' | '_' | '=' | ' '));
+    rest.iter()
+        .all(line)
+        .then(|| format!("{top} {sign} {under} = ___"))
+}
+
 fn split_pieces(lines: &[String]) -> Vec<Piece> {
+    // The lines of a sum are no choices, also when this code cannot work it out.
+    let numbers = |l: &String| {
+        l.chars().any(|c| c.is_ascii_digit())
+            && l.chars()
+                .all(|c| c.is_ascii_digit() || "+-xX\u{d7}\u{f7} ".contains(c))
+    };
+    if let [top, under, ..] = lines
+        && only_numbers(top)
+        && !top.contains(['=', '_', '?', ','])
+        && numbers(under)
+        && under.starts_with(|c: char| !c.is_ascii_digit())
+    {
+        let all = lines.join("\n");
+        return vec![Piece {
+            text: downwards(lines).unwrap_or_else(|| all.clone()),
+            on_page: Some(all),
+            ..Piece::default()
+        }];
+    }
     let mut pieces: Vec<Piece> = vec![Piece::default()];
     for line in lines {
         let line = line.as_str();
@@ -1039,6 +1132,7 @@ fn split_pieces(lines: &[String]) -> Vec<Piece> {
             out.push(Piece {
                 text,
                 table: false,
+                on_page: None,
                 unit: if i == last {
                     std::mem::take(&mut piece.unit)
                 } else {

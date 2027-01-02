@@ -934,7 +934,7 @@ fn nothing_reaches_the_child_before_the_grown_up_looks() {
     assert_eq!(groups[2].2, ["5", "6"]);
     let first = d.row("1");
     assert_eq!(first.asks, "Where did Sam run?");
-    assert_eq!(first.answers, "Taps one: the barn, the school");
+    assert_eq!(first.answers, "Taps one: the barn, the school. No picture");
     assert!(first.story.contains("dog Max"));
     assert_eq!(d.row("2").story, "", "the story stands there once");
     assert!(d.work().entries().is_empty() && d.work().checked().cards.is_empty());
@@ -1162,4 +1162,80 @@ fn a_long_question_is_on_screen_to_its_last_word() {
     );
     d.hears("How many apples did they pick?");
     d.look("78-long");
+}
+
+#[test]
+fn every_question_says_whether_the_child_sees_a_picture() {
+    let text = "1. 2 + 2 = ___\n2. What color is the sky?\n3. How many apples?   3   4   5\n4. Draw a cat.\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    d.tap("Open Child View");
+    assert!(d.see("Taps a number up to 10. With a picture"));
+    assert_eq!(d.row("2").answers, "Says the answer. No picture");
+    assert_eq!(d.row("3").answers, "Taps one: 3, 4, 5. No picture");
+    assert!(d.row("3").kept && d.row("4").answers.is_empty());
+}
+
+#[test]
+fn start_never_undoes_what_another_window_decided() {
+    let text = "Winter\n\n1. 2 + 2 = ___\n2. 3 + 1 = ___\n3. 4 + 1 = ___\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    d.tap("Open Child View");
+    let sheet = read_worksheet(text);
+    let mine = Some(homeworky::early::Choice::Mine);
+    d.work()
+        .check(|c| c.set(&sheet.cards[1], mine.clone()))
+        .expect("the other window");
+    d.tap("I Checked These. Start");
+    assert_eq!(
+        d.page().get_mode(),
+        mode::GROWN_UP,
+        "the list is not as it was"
+    );
+    assert!(d.see("Another window has changed this list. Please look at it again, then start."));
+    assert_eq!(d.work().checked().choice(&sheet.cards[1]), mine.as_ref());
+    assert!(d.row("2").kept && !d.row("1").kept);
+    d.tap("Start");
+    assert_eq!(d.page().get_pages(), 3);
+}
+
+#[test]
+fn one_press_for_all_stands_out_when_nothing_is_ready() {
+    let text = "Use the chart.\n\n1. How many children like cats? ___\n2. How many children like dogs? ___\n3. Draw a cat.\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    d.tap("Open Child View");
+    let groups = d.page().get_groups();
+    let main: Vec<String> = groups
+        .iter()
+        .filter(|g| g.ask_first)
+        .map(|g| g.ask_all.into())
+        .collect();
+    assert_eq!(main, ["Ask These 2 Too"]);
+    assert!(d.page().get_advice().contains("press Ask These 2 Too"));
+    d.look("84-nothing-ready");
+    d.tap("Ask These 2 Too");
+    assert!(d.page().get_groups().iter().all(|g| !g.ask_first));
+    d.tap("Start");
+    assert_eq!(d.page().get_pages(), 3);
+}
+
+#[test]
+fn a_model_that_helps_with_nothing_says_so() {
+    let text = "1. 2 + 2 = ___\n2. The sky is ___ and blue.\n";
+    let d = Desk::new(text, EducationLevel::Grade(1), Tools::All);
+    let helper = Arc::new(FakeHelper::default());
+    *helper.reply.lock().expect("lock") = Some(Ok("{\"questions\":[]}".into()));
+    {
+        let mut state = d.state.lock().expect("lock");
+        state.child.helper = Arc::clone(&helper) as Arc<dyn Helper>;
+        state.route_snapshot.suggested_model = Some("small:1b".into());
+    }
+    d.tap("Open Child View");
+    d.tap("Let My Local Model Write More");
+    let started = Instant::now();
+    while d.page().get_helping() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never done");
+        Desk::pass(Duration::from_millis(50));
+    }
+    assert!(d.see("Your local model wrote nothing that I can use. The list is as before."));
+    assert!(d.see("Let My Local Model Write More"), "for another try");
 }

@@ -4,7 +4,10 @@
 //! the grown-up. A line that is not understood keeps the questions under it from the child until
 //! the grown-up has looked.
 
-use super::forms::{Tok, counted_noun, fits, is_task, tokens, without_answer_space};
+use super::forms::{
+    Tok, counted_noun, fits, is_plural, is_task, sign_row, tokens, without_answer_space,
+};
+use super::hear::words;
 use super::read::sentences;
 use super::{Card, Task};
 
@@ -52,7 +55,27 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         &[Direction::Any],
     ),
     ("do your best", &[Direction::Any]),
-    ("show your work", &[Direction::Any]),
+    (
+        "show your work|thinking ( with|using pictures|numbers|words|drawings ,~ or|and|numbers~ pictures|numbers|words|drawings~ )~ ( on the back )~",
+        &[Direction::Any],
+    ),
+    (
+        "check your work ( with a|your friend|partner|teacher )~",
+        &[Direction::Any],
+    ),
+    (
+        "read each|every|the sentence|question|problem|word ( carefully )~",
+        &[Direction::Any],
+    ),
+    ("turn the page over~ ( for more )~", &[Direction::Any]),
+    (
+        "then~ answer the|these|each|all questions|question about the|this story|passage|poem",
+        &[Direction::Read],
+    ),
+    (
+        "then~ answer the|these|each|all questions|question in complete|full sentences",
+        &[Direction::Any],
+    ),
     (
         "read|listen to~ the|this short~ story|passage|poem below~ ( and|then answer the {n}~ question|questions below~ )~",
         &[Direction::Read],
@@ -131,6 +154,14 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         "write|circle t for true or|and f for false",
         &[Direction::TrueFalse],
     ),
+    (
+        "write|circle t if the|it sentence|statement~ is true",
+        &[Direction::TrueFalse],
+    ),
+    (
+        "write|circle f if the|it sentence|statement~ is false",
+        &[Direction::TrueFalse],
+    ),
 ];
 
 /// What a whole line tells the child to do. `None` when any part of it is not understood.
@@ -179,12 +210,42 @@ pub(super) fn without_label(line: &str) -> &str {
     }
 }
 
+/// "Circle the two words that rhyme in each row." says of one row: "... that rhyme."
+pub(super) fn for_one_row(line: &str) -> String {
+    let bare = line.trim_end_matches('.');
+    match bare
+        .strip_suffix(" in each row")
+        .or_else(|| bare.strip_suffix(" in each line"))
+    {
+        Some(rest) => format!("{rest}."),
+        None => line.to_owned(),
+    }
+}
+
 /// A short line that tells nobody to do anything: three words at most, or every word with a
 /// capital letter and no full stop. Two titles may stand beside each other.
 pub(super) fn is_title(line: &str) -> bool {
     const SMALL: [&str; 14] = [
         "of", "the", "a", "an", "and", "in", "to", "is", "for", "with", "by", "on", "at", "from",
     ];
+    // "Mrs. Lee" is a name, and "Do Only Even Numbers" is an order.
+    const ORDERS: [&str; 4] = ["only", "not", "dont", "instead"];
+    if line.contains(['_', '=']) || sign_row(line).is_some() {
+        return false;
+    }
+    let all = words(line);
+    let order = match &all[..] {
+        [first, second, ..] if first == "skip" => !second.starts_with("count"),
+        [first, ..] if first == "do" => true,
+        _ => all.iter().any(|w| ORDERS.contains(&w.as_str())),
+    };
+    if order && !line.ends_with('?') {
+        return false;
+    }
+    let mut line = line.to_owned();
+    for name in ["Mr.", "Mrs.", "Ms.", "Dr."] {
+        line = line.replace(name, name.trim_end_matches('.'));
+    }
     let title = |part: &str| {
         let words: Vec<&str> = part.split_whitespace().collect();
         let capital = words.iter().all(|w| {
@@ -196,7 +257,106 @@ pub(super) fn is_title(line: &str) -> bool {
             && (words.len() <= 3 && (!part.ends_with('.') || part.ends_with(".."))
                 || words.len() <= 14 && capital && !sentence)
     };
-    !line.contains(['_', '=']) && segments(line).all(title)
+    segments(&line).all(title)
+}
+
+/// A last line that gives something to draw of its own, such as "Draw a picture to show 3 + 5."
+pub(super) fn is_own_task(line: &str) -> bool {
+    // "Draw a line under the biggest answer" and "Color each sum" are about the questions.
+    const BACK: [&str; 18] = [
+        "answer",
+        "answers",
+        "question",
+        "questions",
+        "problem",
+        "problems",
+        "number",
+        "numbers",
+        "sum",
+        "sums",
+        "each",
+        "every",
+        "all",
+        "them",
+        "it",
+        "line",
+        "circle",
+        "ring",
+    ];
+    let all = words(line);
+    sentences(line).len() == 1
+        && fits(
+            "draw a|an|your {x}",
+            &tokens(&all[..all.len().min(3)].join(" ")),
+        )
+        .is_some()
+        && !all.iter().any(|w| BACK.contains(&w.as_str()))
+}
+
+/// Whether a line that is not understood only tells a fact, such as "A noun is a person, place
+/// or thing." It is no proof, so the grown-up sees it beside the questions.
+pub(super) fn is_fact(line: &str) -> bool {
+    const START: [&str; 9] = [
+        "a", "an", "the", "some", "all", "most", "we", "they", "people",
+    ];
+    /// Words about the sheet itself.
+    const SHEET: [&str; 40] = [
+        "answer",
+        "answers",
+        "question",
+        "questions",
+        "problem",
+        "problems",
+        "number",
+        "numbers",
+        "sum",
+        "sums",
+        "sign",
+        "plus",
+        "minus",
+        "word",
+        "words",
+        "sentence",
+        "sentences",
+        "picture",
+        "pictures",
+        "page",
+        "each",
+        "every",
+        "only",
+        "not",
+        "dont",
+        "instead",
+        "opposite",
+        "you",
+        "your",
+        "one",
+        "ones",
+        "wrong",
+        "right",
+        "correct",
+        "true",
+        "false",
+        "means",
+        "yes",
+        "no",
+        "today",
+    ];
+    sentences(line).iter().all(|s| {
+        let all = words(s);
+        let [first, second, _, ..] = &all[..] else {
+            return false;
+        };
+        let is = |list: &[&str], w: &String| list.contains(&w.as_str());
+        s.ends_with('.')
+            && !is_task(s)
+            && !s.contains(['=', '_', ':'])
+            && !s.contains(|c: char| c.is_ascii_digit())
+            && !all.iter().any(|w| is(&SHEET, w))
+            && (is(&START, first)
+                || is_plural(first)
+                || first.ends_with("ing") && is_plural(second))
+    })
 }
 
 /// Whether `card` is the kind of question that the directions above it ask for.

@@ -1,0 +1,9 @@
+True or False
+
+Write T if the sentence is true. Write F if it is false.
+
+1. A square has four sides. ____
+2. A triangle has five corners. ____
+3. A circle has no corners. ____
+4. A rectangle has four equal sides all the time. ____
+5. A cube is a flat shape. ____

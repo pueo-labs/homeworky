@@ -1,0 +1,9 @@
+Rhyming Words
+
+Circle the two words that rhyme in each row.
+
+1. cat    dog    hat
+2. sun    run    cup
+3. bed    pig    wig
+4. cake   lake   bike
+5. tree   bee    top
