@@ -77,7 +77,7 @@ fn text_spanning_sections_and_unknown_ids_are_refused() {
     .unwrap_err();
     assert!(err.contains("more than one section"), "{err}");
     let err = plan("P9", EditOp::Replace, "x").unwrap_err();
-    assert!(err.contains("[P3] 22w"), "{err}");
+    assert!(err.contains("no paragraph 'P9'"), "{err}");
     let err = plan("P1", EditOp::Replace, "## Method\n\na\n\n## Result\n\nb").unwrap_err();
     assert!(err.contains("write_section"), "{err}");
 }

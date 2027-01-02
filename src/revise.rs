@@ -421,12 +421,14 @@ pub(crate) fn plan_edit(
     text: &str,
     supplied: &Supplied,
 ) -> Result<PlannedEdit, String> {
+    // Replies show IDs as `[P2]`, and models copy them with the brackets.
+    let id = id
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_uppercase();
+    let id = id.as_str();
     let all = paragraphs(doc);
     let Some(&(_, home, target)) = all.iter().find(|(pid, _, _)| *pid == id) else {
-        return Err(format!(
-            "unknown paragraph id '{id}'. {}",
-            paragraph_map(&doc.render_markdown())
-        ));
+        return Err(format!("there is no paragraph '{id}'"));
     };
     if op == EditOp::Delete {
         return Ok(PlannedEdit {
@@ -635,6 +637,9 @@ struct Covered {
     tasks: Vec<BTreeSet<String>>,
 }
 
+/// Sentences looked at when one is suggested for removal.
+const MAX_SPARE_SENTENCES: usize = 80;
+
 /// Remembers what the draft has covered and refuses revisions that lose it.
 pub(crate) struct Guard {
     supplied: Supplied,
@@ -810,6 +815,38 @@ impl Guard {
         out
     }
 
+    /// Reply to text that changes nothing. A small model that is asked for a shorter version often
+    /// sends the same words again, so this names a sentence that can go.
+    fn unchanged(&self, draft: &str, reqs: &Requirements) -> String {
+        let over = Length::measure(draft, reqs).over;
+        let same = "your text is the same as the text already there";
+        if over == 0 {
+            return same.into();
+        }
+        let doc = IndexedDocument::parse(draft);
+        let spare = paragraphs(&doc)
+            .into_iter()
+            .filter(|(_, _, text)| is_prose(text))
+            // The first sentence of a paragraph usually carries its point.
+            .flat_map(|(_, _, text)| text.split_inclusive(". ").skip(1))
+            .map(str::trim)
+            .filter(|s| s.ends_with('.') && count_words(s) >= 6)
+            .take(MAX_SPARE_SENTENCES)
+            .filter(|s| self.losses(&draft.replacen(s, "", 1)).is_empty())
+            .min_by_key(|s| {
+                let words = count_words(s);
+                (words < over, words.abs_diff(over))
+            });
+        spare.map_or_else(
+            || format!("{same}. Leave out at least {over} words"),
+            |s| {
+                format!(
+                    "{same}. Leave out at least {over} words. This sentence could go, if the rest still makes sense without it: \"{s}\""
+                )
+            },
+        )
+    }
+
     /// Says why `after` must not replace `before`, or `None` when it may.
     ///
     /// `signature` identifies the call. When the student asked for the change, the same call sent
@@ -823,6 +860,9 @@ impl Guard {
         signature: &str,
         completes: bool,
     ) -> Option<String> {
+        if before.split_whitespace().eq(after.split_whitespace()) {
+            return Some(self.unchanged(before, reqs));
+        }
         let old = IndexedDocument::parse(before);
         let new = IndexedDocument::parse(after);
         if let Some(name) = emptied_section(&old, &new) {

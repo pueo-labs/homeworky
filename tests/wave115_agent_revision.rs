@@ -681,3 +681,40 @@ fn a_section_that_was_cut_off_can_be_completed_and_is_reported_until_then() {
         assert!(!route.seen().iter().any(|s| s.contains("NOT APPLIED")));
     }
 }
+
+#[test]
+fn ids_with_brackets_work_and_an_unchanged_rewrite_gets_a_sentence_to_drop() {
+    // A live run on example 18 stayed at 516 of 500 words for eight turns: it copied `[P2]` from
+    // the reply, which was unknown, and sent the same text again, which was "saved".
+    let j = job("bracketed-id", POLICY_BRIEF);
+    let heading = "Equity and Administrative Counterarguments";
+    let equity = format!(
+        "{EQUITY_CRITICS}\n\n{EQUITY_REPLY} A pass of this kind already exists in many cities, and staff can check eligibility once a year. The same office can answer questions about the new price, so riders need only one place to go. Notices at stops and on vehicles should explain the hours in plain language and in the languages that riders speak at home."
+    );
+    let mut calls = policy_sections();
+    calls[2] = write(heading, &equity);
+    // Not byte for byte the same call, which the loop detector stops earlier.
+    calls.push(write(heading, &format!("## {heading}\n\n{equity}")));
+    calls.push(edit("[P3]", "replace", FISCAL_TARGETED));
+    calls.push(edit(
+        "[p2]",
+        "replace",
+        &FISCAL_FREE.replace("Currently, farebox", "Farebox"),
+    ));
+    let route = Scripted::new(calls);
+    let res = run(&j, &route, 7, None);
+    let seen = route.seen();
+    for reply in [&seen[4], &seen[5]] {
+        assert!(reply.contains("same as the text already there"), "{reply}");
+        assert_eq!(reply.matches("Paragraph IDs").count(), 1, "{reply}");
+        let dropped = reply.split('"').nth(1).unwrap_or_default();
+        assert!(
+            draft(&res).contains(dropped) && dropped.len() > 30,
+            "{reply}"
+        );
+        // Never a sentence with a figure from the assignment.
+        assert!(!dropped.contains("14.4"), "{reply}");
+    }
+    assert!(seen[6].contains("Applied replace"), "{}", seen[6]);
+    assert!(!draft(&res).contains("Currently, farebox"));
+}
