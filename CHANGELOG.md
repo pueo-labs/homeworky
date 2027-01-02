@@ -4,6 +4,8 @@ All notable changes to `homeworky` are documented in this file.
 
 ## [Unreleased]
 
+- Fix the name, course and date appearing twice at the top of some drafts.
+
 ## [0.21.0] - 2027-01-02
 
 ### Changed

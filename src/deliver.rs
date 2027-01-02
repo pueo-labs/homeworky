@@ -496,7 +496,41 @@ pub fn sanitize_deliverable_markdown(body: &str, title: &str) -> String {
         break;
     }
 
+    drop_repeated_header(&mut out_lines);
     out_lines.join("\n").trim().to_owned()
+}
+
+/// Removes a name, course and date block that the model wrote above the work, because the
+/// deliverable already starts with one. A memo or letter head, which has other fields, stays.
+fn drop_repeated_header(lines: &mut Vec<String>) {
+    const LABELS: &[&str] = &["name", "student", "student name", "course", "class", "date"];
+    let mut block = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let text = line.trim().replace("**", "");
+        if text.is_empty() || text.starts_with("# ") {
+            continue;
+        }
+        let Some((label, value)) = text.split_once(':') else {
+            break;
+        };
+        let label = label.trim().to_lowercase();
+        if LABELS.contains(&label.as_str()) && !value.contains(':') {
+            block.push((idx, label));
+        } else if label.chars().count() <= 12 && label.chars().all(char::is_alphabetic) {
+            // "To:", "From:", "Subject:" belong to the document itself.
+            return;
+        } else {
+            break;
+        }
+    }
+    if block
+        .iter()
+        .any(|(_, label)| label.contains("name") || label == "student")
+    {
+        for (idx, _) in block.into_iter().rev() {
+            lines.remove(idx);
+        }
+    }
 }
 
 fn unwrap_markdown_table_fences(input: &str) -> String {
@@ -3704,6 +3738,7 @@ fn append_retune_log(
 mod tests {
     use super::{
         extract_numbered_line_answer, extract_task_answer_for_task, fill_header_date_blank,
+        sanitize_deliverable_markdown,
     };
 
     #[test]
@@ -3735,6 +3770,30 @@ mod tests {
         );
         let question = "Date: ____ is when the treaty was signed.";
         assert_eq!(fill_header_date_blank(question, "2027-01-01"), question);
+    }
+
+    #[test]
+    fn the_name_and_date_appear_once() {
+        // From live grade 6 and grade 8 runs.
+        let body =
+            "# Ratios\n\nName: Alex Rivera\nDate: [Current Date]\n\n1. 6 brackets per hour\n";
+        assert_eq!(
+            sanitize_deliverable_markdown(body, "Ratios"),
+            "1. 6 brackets per hour"
+        );
+        let bold = "**Name:** Alex\n**Course:** Biology\n\n**1. Cells**\n\nDate: 1914\n";
+        assert_eq!(
+            sanitize_deliverable_markdown(bold, "Cells"),
+            "**1. Cells**\n\nDate: 1914"
+        );
+        for kept in [
+            "Date: March 3\nTo: The council\nFrom: Alex\n\nPlease act.",
+            "Name: Alex\nTo: The council\n\nPlease act.",
+            "Date: 1914\n\nThe war began.",
+            "Name: Alex  Date: 2027-01-02\n\n1. Seven",
+        ] {
+            assert_eq!(sanitize_deliverable_markdown(kept, "Title"), kept);
+        }
     }
 
     #[test]
