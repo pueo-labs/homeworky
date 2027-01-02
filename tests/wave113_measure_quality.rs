@@ -688,3 +688,91 @@ fn keyword_coverage_is_named_for_what_it_counts() {
         homeworky::harness::evaluate_rubric_scoreboard(DRAFT, &job.requirements, &[], 0);
     assert_eq!(old, coverage);
 }
+
+#[test]
+fn eval_commands_report_an_unreachable_model_and_work_offline_afterwards() {
+    let dir = temp("cli-runs");
+    let root = dir.0.to_str().unwrap();
+    let (runs, set) = (dir.0.join("runs"), dir.0.join("set"));
+    let (runs, set) = (runs.to_str().unwrap(), set.to_str().unwrap());
+    let out_file = dir.0.join("table.md");
+    let common = |rest: &[&str]| {
+        let mut args = vec!["--data-dir", root, "eval"];
+        args.extend_from_slice(rest);
+        cli(&args)
+    };
+    // Nothing listens on port 1, so every call fails at once.
+    let model = ["--writer-model", "m", "--local-url", "http://127.0.0.1:1"];
+    let mut compare = vec!["--compare", "one,fast", "--examples", "4", "--dir", runs];
+    compare.extend(model);
+    compare.extend(["--num-ctx", "8192", "--think", "off", "--out"]);
+    compare.push(out_file.to_str().unwrap());
+    let (code, out, err) = common(&compare);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("| 04 | one | 0 of 1 |"), "{out}");
+    assert!(out.contains("No draft: 04 fast #1"), "{out}");
+    assert!(out.contains("num_ctx=8192 think=off"), "{out}");
+    assert!(err.contains("04 one #1"), "progress: {err}");
+    assert!(fs::read_to_string(&out_file).unwrap().contains("| 04 |"));
+
+    let (code, out, _) = common(&["--rescore", runs, "--json"]);
+    assert_eq!(code, 0);
+    let val = homeworky::json::parse(&out).unwrap();
+    assert_eq!(val.get_array("trials").unwrap().len(), 2);
+    assert_eq!(common(&["--rescore", set]).0, 1);
+
+    let mut review = vec!["--review-set", "develop", "--dir", set];
+    review.extend(model);
+    let (code, out, _) = common(&review);
+    assert_eq!(code, 0);
+    assert!(out.contains("| 14-0 | clean | no review |"), "{out}");
+    let (code, out, _) = common(&["--review-set", "develop", "--dir", set, "--json"]);
+    assert_eq!(code, 0);
+    let val = homeworky::json::parse(&out).unwrap();
+    assert_eq!(val.get_u64("caught"), Some(0));
+    assert_eq!(val.get_str("part"), Some("develop"));
+
+    for (bad, why) in [
+        (vec!["--score"], "missing value"),
+        (
+            vec!["--review-set", "develop", "--think", "maybe"],
+            "invalid --think",
+        ),
+        (
+            vec!["--review-set", "develop", "--num-ctx", "big"],
+            "invalid --num-ctx",
+        ),
+        (vec!["--review-set", "develop", "--colour"], "unknown flag"),
+    ] {
+        let (code, _, err) = common(&bad);
+        assert_eq!(code, 2, "{bad:?}");
+        assert!(err.contains(why), "{err}");
+    }
+    assert_eq!(common(&["--review-set", "everything"]).0, 1);
+}
+
+#[test]
+fn a_false_alarm_is_listed_in_full_and_counted_in_json() {
+    let dir = temp("alarms");
+    // The clean draft gets a wrong finding that no check can refute.
+    let alarm = reply(
+        &[[
+            "The audit reveals a stark contrast",
+            "Households living within 800 meters of high-frequency light rail",
+            "",
+            "",
+            "The draft mixes up the two sources.",
+        ]],
+        &[
+            THESIS,
+            ["T3", "", "a cost table for bus corridors", "partial"],
+        ],
+    );
+    let route = Scripted::new(&[&alarm]);
+    let got = run_review_set(&dir.0, "develop", Some((&route, "m")), |_| {}).unwrap();
+    assert_eq!(got.cases[0].false_alarms.len(), 2);
+    let text = got.render_markdown();
+    assert!(text.contains("- 14-0 \"The audit reveals"), "{text}");
+    assert!(text.contains("- 14-0 T3 partial: a cost table"), "{text}");
+    assert_eq!(got.to_json().get_u64("false_alarms"), Some(2));
+}
