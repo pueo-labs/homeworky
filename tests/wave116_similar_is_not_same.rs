@@ -856,7 +856,7 @@ fn the_handoff_names_figures_that_a_first_run_dropped() {
     let (_, handoff) = deliver(&j, &route);
     assert!(
         handoff
-            .contains("- These figures were in an earlier draft and are not in this one: 60%.\n"),
+            .contains("1. These figures were in an earlier draft and are not in this one: 60%.\n"),
         "{handoff}"
     );
 }
@@ -882,7 +882,7 @@ fn the_handoff_names_figures_that_a_retune_dropped() {
     let handoff = fs::read_to_string(res.handoff_path).unwrap();
     assert!(
         handoff.contains(
-            "- These figures were in the previous version and are not in this one: 60%; $2.50.\n"
+            "1. These figures were in the previous version and are not in this one: 60%; $2.50.\n"
         ),
         "{handoff}"
     );

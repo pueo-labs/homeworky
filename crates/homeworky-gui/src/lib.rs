@@ -574,6 +574,7 @@ impl GuiState {
             .map(SharedString::from)
             .collect();
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(cissues)));
+        win.set_qa_check_first_line(SharedString::from(job.check_first.join("\n\n")));
         win.set_qa_claim_sheet_line(SharedString::from(&job.claim_check_line));
         let claim_rows: Vec<SharedString> = job
             .claim_check_items
@@ -648,6 +649,7 @@ impl GuiState {
         win.set_qa_citation_line(SharedString::default());
         win.set_qa_citation_ok(true);
         win.set_qa_citation_issues(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_qa_check_first_line(SharedString::default());
         win.set_qa_claim_sheet_line(SharedString::default());
         win.set_qa_claim_sheet_items(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_qa_harness_line(SharedString::default());
