@@ -157,6 +157,7 @@ fn maybe_record_odt_field(e: &BytesStart<'_>, fields: &mut Vec<FormField>) {
 
 /// Updates `form:current-value` on matched `<form:text>` / `<form:textarea>` controls in an
 /// `.odt` archive, preserving uncompressed `mimetype` as entry 0 per ODF 1.3 Part 2.
+/// Nothing is written when no field matches an answer.
 ///
 /// # Errors
 ///
@@ -221,8 +222,10 @@ pub fn fill_odt_form(
     writer
         .finish()
         .map_err(|e| DocError::Format(e.to_string()))?;
-    ensure_parent_dir(dst_path)?;
-    write_atomic(dst_path, &out_bytes.into_inner())?;
+    if report.fields_filled > 0 {
+        ensure_parent_dir(dst_path)?;
+        write_atomic(dst_path, &out_bytes.into_inner())?;
+    }
     Ok(report)
 }
 

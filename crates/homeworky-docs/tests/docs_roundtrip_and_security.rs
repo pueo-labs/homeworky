@@ -153,6 +153,14 @@ fn docx_sdt_content_control_fill_updates_matched_fields_and_preserves_other_entr
     assert_eq!(before.form_fields[0].name, "student_name");
     assert_eq!(before.form_fields[0].label.as_deref(), Some("Student Name"));
 
+    let other = BTreeMap::from([("T9".to_owned(), "x".to_owned())]);
+    let nothing = fill_docx_form(&template, &filled, &other).expect("fill docx");
+    assert_eq!(nothing.fields_filled, 0);
+    assert!(
+        !filled.exists(),
+        "an unfilled copy must not look like a result"
+    );
+
     let mut answers = BTreeMap::new();
     answers.insert("student_name".into(), "Alex Rivera".into());
     answers.insert("Question 1".into(), "x = 5 & verified".into());
@@ -224,6 +232,14 @@ fn odt_form_extract_and_fill_preserves_uncompressed_mimetype_first() {
     let extracted = extract_odt(&src).expect("extract odt");
     assert!(extracted.text.contains("Chemistry Lab Worksheet"));
     assert_eq!(extracted.form_fields.len(), 2);
+
+    let other = BTreeMap::from([("T9".to_owned(), "x".to_owned())]);
+    let nothing = fill_odt_form(&src, &dst, &other).expect("fill odt");
+    assert_eq!(nothing.fields_filled, 0);
+    assert!(
+        !dst.exists(),
+        "an unfilled copy must not look like a result"
+    );
 
     let mut answers = BTreeMap::new();
     answers.insert(

@@ -1,0 +1,191 @@
+//! A PDF worksheet attached in the desktop app comes back as a filled copy of that PDF.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use homeworky::deliver::{VoiceOptions, run_voice_and_deliver};
+use homeworky::fun::FunTone;
+use homeworky::intake::{IntakeRequest, run_intake};
+use homeworky::paths::DataDir;
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, ProfileStore};
+use homeworky_docs::pdf::extract_pdf;
+use homeworky_gui::GuiState;
+use homeworky_gui::workspace::{build_intake_sources, export_job_docx};
+
+/// A one-page PDF with two questions and, if asked, a box under each.
+fn worksheet(with_boxes: bool) -> Vec<u8> {
+    let content = "BT /F1 14 Tf 72 720 Td (Math Worksheet) Tj ET\n\
+        BT /F1 12 Tf 72 680 Td (1. Solve 2x + 3 = 11.) Tj ET\n\
+        BT /F1 12 Tf 72 600 Td (2. Solve y - 4 = 5.) Tj ET\n";
+    let page = "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+        /Resources << /Font << /F1 5 0 R >> >>";
+    let box_at = |name: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /F 4 /Rect [90 {y} 300 {}] >>",
+            y + 20
+        )
+    };
+    let (catalog, annots) = if with_boxes {
+        (
+            " /AcroForm << /Fields [6 0 R 7 0 R] >>",
+            " /Annots [6 0 R 7 0 R]",
+        )
+    } else {
+        ("", "")
+    };
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R{catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< {page}{annots} >>"),
+        format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    if with_boxes {
+        objects.extend([box_at("Text1", 645), box_at("Text2", 565)]);
+    }
+    let mut out = "%PDF-1.7\n".to_owned();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        let _ = write!(out, "{} 0 obj\n{object}\nendobj\n", index + 1);
+    }
+    let start = out.len();
+    let _ = write!(out, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
+    for offset in &offsets {
+        let _ = writeln!(out, "{offset:010} 00000 n ");
+    }
+    let _ = write!(
+        out,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+        offsets.len() + 1
+    );
+    out.into_bytes()
+}
+
+/// Attaches `pdf`, delivers a draft and exports it. Returns the result and the job's folders.
+fn run(root: &Path, pdf: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
+    let data = DataDir::new(root.join("data"));
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex Rivera".into(),
+        level: EducationLevel::Grade(8),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+    let attached = root.join("math worksheet.pdf");
+    fs::write(&attached, pdf).expect("write");
+    let mut state = GuiState::load(data.clone());
+    state.handle_dropped_paths(&[attached]);
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "math".into(),
+            sources: build_intake_sources(&state.staged_files, "", false),
+            explicit_date: Some("2027-01-05".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2027,
+                month: 1,
+                day: 5,
+            },
+        },
+    )
+    .expect("intake");
+    assert!(
+        intake
+            .requirements
+            .open_gaps
+            .iter()
+            .all(|g| !format!("{g:?}").contains("attachment")),
+        "a readable PDF must not be reported as unread"
+    );
+    fs::write(
+        intake.layout.draft_dir().join("full-draft.md"),
+        "1. x = 4\n2. y = 9\n",
+    )
+    .expect("draft");
+    run_voice_and_deliver(
+        &intake.layout,
+        &intake.requirements,
+        &ProfileBind::read_from_job(&intake.layout).expect("bind"),
+        None,
+        1,
+        &VoiceOptions {
+            retonr_binary: None,
+            export_docx: false,
+            fun_tone: FunTone::Plain,
+        },
+    )
+    .expect("deliver");
+    let state = GuiState::load(data);
+    let job = state.jobs.iter().find(|j| j.job_id == "math").expect("job");
+    let (output, brief) = (job.output_dir.clone(), intake.layout.brief_dir());
+    (export_job_docx(job), output, brief)
+}
+
+fn temp_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("homeworky-pdf-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("mkdir");
+    root
+}
+
+#[test]
+fn attached_pdf_form_is_exported_as_a_filled_copy() {
+    let root = temp_root("form");
+    let pdf = worksheet(true);
+    let (exported, output, brief) = run(&root, &pdf);
+    let exported = exported.expect("export");
+    assert_eq!(exported, output.join("math-filled.pdf"));
+    let fields = extract_pdf(&exported).expect("extract").form_fields;
+    let values: Vec<&str> = fields.iter().map(|f| f.current_value.as_str()).collect();
+    assert_eq!(values, ["x = 4", "y = 9"]);
+    let notes = fs::read_to_string(output.join("math-filled-notes.txt")).expect("notes");
+    assert!(notes.contains("Question 1, Question 2"), "{notes}");
+    let original = fs::read_dir(brief)
+        .expect("brief")
+        .map(|e| e.expect("entry").path())
+        .find(|p| p.extension().is_some_and(|e| e == "pdf"))
+        .expect("original kept");
+    assert_eq!(
+        fs::read(original).expect("read"),
+        pdf,
+        "original must stay as it was"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn attached_flat_pdf_is_filled_on_the_page() {
+    let root = temp_root("flat");
+    let (exported, output, _) = run(&root, &worksheet(false));
+    let exported = exported.expect("export");
+    assert_eq!(exported, output.join("math-filled.pdf"));
+    let text = extract_pdf(&exported).expect("extract").text;
+    assert!(text.contains("x = 4") && text.contains("y = 9"), "{text}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_pdf_that_cannot_be_filled_gives_a_reason_and_a_word_copy() {
+    let root = temp_root("signed");
+    let pdf = String::from_utf8(worksheet(true)).expect("ascii");
+    // Same length, so the offsets stay valid.
+    let signed = pdf.replace("/FT /Tx /T (Text2) /F 4", "/FT/Sig/T(Text2)/V<<>> ");
+    assert_eq!(signed.len(), pdf.len());
+    assert_ne!(signed, pdf);
+    let (exported, output, _) = run(&root, signed.as_bytes());
+    let message = exported.expect_err("must explain");
+    assert!(
+        message.contains("signature") && message.contains("math.docx"),
+        "{message}"
+    );
+    assert!(output.join("math.docx").is_file());
+    assert!(!output.join("math-filled.pdf").exists());
+    let _ = fs::remove_dir_all(&root);
+}

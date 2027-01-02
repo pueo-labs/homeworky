@@ -5,6 +5,7 @@ pub mod docx;
 pub mod ocr;
 pub mod odt;
 pub mod pdf;
+pub mod pdf_form;
 pub mod security;
 pub mod sidecar;
 
@@ -13,7 +14,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use homeworky::intake::{IntakeSource, UnreadSourceKind};
+use homeworky::intake::{IntakeSource, MAX_INTAKE_FILE_BYTES, UnreadSourceKind};
 use homeworky::paths::{MAX_TEXT_FILE_BYTES, read_bounded_text_file};
 
 use crate::docx::extract_docx;
@@ -357,6 +358,8 @@ fn extract_image_document(
 ///
 /// For readable `.pdf`, `.docx`, `.odt`, or OCR-extracted images, returns the extracted text
 /// as an authoritative (or `PriorExample`) text source cleanly labeled after the original file.
+/// A current `.pdf`, `.docx`, or `.odt` assignment is followed by
+/// [`IntakeSource::OriginalDocument`], so the file itself stays in `brief/` and can be filled in.
 /// For scanned PDFs or images without readable text, returns [`IntakeSource::UnreadFile`] so
 /// the unmodified file is preserved in `brief/` and recorded honestly as an open gap.
 ///
@@ -384,13 +387,19 @@ pub fn intake_sources_from_document(
             }
         }
         DocumentKind::PdfText | DocumentKind::Docx | DocumentKind::Odt | DocumentKind::Image => {
-            if let Some(content) = extracted.text {
-                let text_src = if is_prior_example {
-                    IntakeSource::PriorExampleText { label, content }
-                } else {
-                    IntakeSource::PastedText { label, content }
-                };
-                Ok(vec![text_src])
+            if let Some(mut content) = extracted.text {
+                if is_prior_example {
+                    return Ok(vec![IntakeSource::PriorExampleText { label, content }]);
+                }
+                if extracted.kind == DocumentKind::PdfText && !extracted.form_fields.is_empty() {
+                    // The boxes of a fillable PDF are not part of its text, so say they exist.
+                    content.push_str("\n\n[This PDF has boxes to type in. Fill out the form.]");
+                }
+                let mut sources = vec![IntakeSource::PastedText { label, content }];
+                if extracted.kind != DocumentKind::Image && can_keep_original(path) {
+                    sources.push(IntakeSource::OriginalDocument(path.to_path_buf()));
+                }
+                Ok(sources)
             } else {
                 Ok(vec![IntakeSource::UnreadFile {
                     path: path.to_path_buf(),
@@ -407,4 +416,10 @@ pub fn intake_sources_from_document(
             kind: UnreadSourceKind::from_path(path),
         }]),
     }
+}
+
+/// Whether intake accepts a copy of the file at `path` in `brief/`.
+fn can_keep_original(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_INTAKE_FILE_BYTES)
 }

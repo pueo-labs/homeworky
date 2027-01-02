@@ -34,6 +34,7 @@ use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
 use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
 use homeworky_docs::odt::fill_odt_form;
+use homeworky_docs::pdf_form::{PdfAnswers, fill_job_worksheet};
 use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
@@ -1062,6 +1063,8 @@ pub fn toggle_job_pin(data_dir: &DataDir, job_id: &str, pinned: bool) -> Result<
 /// Exports the selected job to a native Office document inside `output/<job-id>/` in pure Rust:
 /// - For Fill-mode jobs with an original `.docx` or `.odt` form template in `brief/` and matching
 ///   `answers.json` entries, produces a filled copy preserving the original template layout.
+/// - For Fill-mode jobs with an original `.pdf`, produces a filled copy of that PDF and a notes
+///   file that lists anything not written at its place.
 /// - Otherwise composes a clean Word-compatible `.docx` from `deliverable.md` (zero `pandoc`).
 ///
 /// # Errors
@@ -1097,6 +1100,7 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     let Ok(entries) = fs::read_dir(&brief_dir) else {
         return Ok(None);
     };
+    let mut pdfs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let ext = path
@@ -1104,6 +1108,7 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         match ext.as_deref() {
+            Some("pdf") => pdfs.push(path),
             Some("docx") => {
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
@@ -1121,7 +1126,30 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             _ => {}
         }
     }
-    Ok(None)
+    if pdfs.is_empty() {
+        return Ok(None);
+    }
+    pdfs.sort();
+    // A PDF that came with an essay is often just the prompt, so it has to take an answer.
+    let only_if_in_place = reqs.output_mode == Some(OutputMode::Both);
+    PdfAnswers::from_answers_json(&raw_answers)
+        .and_then(|pdf_answers| {
+            fill_job_worksheet(
+                &pdfs,
+                &job.output_dir,
+                &job.job_id,
+                &pdf_answers,
+                only_if_in_place,
+            )
+        })
+        .map(|filled| filled.map(|f| f.path))
+        .or_else(|problem| {
+            // Say why, and still leave the draft in a form that can be printed.
+            let name = format!("{}.docx", job.job_id);
+            export_markdown_to_docx(&job.deliverable, &job.title, &job.output_dir.join(&name))
+                .map_err(|e| format!("{problem} ({e})"))?;
+            Err(format!("{problem} The draft was saved as {name} instead."))
+        })
 }
 
 fn parse_answers_map(raw: &str) -> BTreeMap<String, String> {
