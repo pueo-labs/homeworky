@@ -19,6 +19,7 @@ pub mod drafting;
 pub mod edits;
 pub mod embeddings;
 pub mod eval;
+pub mod figures;
 pub mod fun;
 pub mod harness;
 pub mod helpers;

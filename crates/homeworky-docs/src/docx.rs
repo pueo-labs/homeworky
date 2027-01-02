@@ -528,7 +528,10 @@ pub fn export_markdown_to_docx(
     title: &str,
     out_path: &Path,
 ) -> Result<(), DocError> {
-    let document_xml = build_document_xml(markdown);
+    let (markdown, pictures) = crate::picture::Pictures::take(markdown, out_path.parent());
+    let document_xml = pictures.place(build_document_xml(&markdown));
+    let content_types_xml = pictures.content_types(CONTENT_TYPES_XML);
+    let doc_rels_xml = pictures.relationships(DOC_RELS_XML);
     let core_xml = build_core_props_xml(title);
 
     let mut out_bytes = Cursor::new(Vec::new());
@@ -536,9 +539,9 @@ pub fn export_markdown_to_docx(
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     let entries: [(&str, &str); 6] = [
-        ("[Content_Types].xml", CONTENT_TYPES_XML),
+        ("[Content_Types].xml", &content_types_xml),
         ("_rels/.rels", ROOT_RELS_XML),
-        ("word/_rels/document.xml.rels", DOC_RELS_XML),
+        ("word/_rels/document.xml.rels", &doc_rels_xml),
         ("word/styles.xml", STYLES_XML),
         ("docProps/core.xml", &core_xml),
         ("word/document.xml", &document_xml),
@@ -548,6 +551,11 @@ pub fn export_markdown_to_docx(
         zip.start_file(name, opts)
             .map_err(|e| DocError::Format(e.to_string()))?;
         zip.write_all(content.as_bytes())?;
+    }
+    for (name, png) in pictures.parts() {
+        zip.start_file(name, opts)
+            .map_err(|e| DocError::Format(e.to_string()))?;
+        zip.write_all(png)?;
     }
     zip.finish().map_err(|e| DocError::Format(e.to_string()))?;
 
@@ -796,10 +804,12 @@ fn emit_inline_runs(out: &mut String, text: &str, force_italic: bool, doc: &Math
             rest = &after[end + 1..];
             continue;
         }
-        let first = rest.chars().next().map_or(1, char::len_utf8);
-        let next_special = rest[first..]
-            .find(['*', '`'])
-            .map_or(rest.len(), |idx| idx + first);
+        // Skip the first character, not the first byte: it can be a letter such as `é`.
+        let next_special = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| matches!(c, '*' | '`'))
+            .map_or(rest.len(), |(idx, _)| idx);
         emit_text(out, &rest[..next_special], false, force_italic, doc);
         rest = &rest[next_special..];
     }

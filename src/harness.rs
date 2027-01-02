@@ -1432,6 +1432,12 @@ fn evaluate_draft_checks(
         }
     }
 
+    // A figure block that cannot be drawn is repaired now instead of being lost at delivery.
+    for problem in crate::figures::check_blocks(&draft).into_iter().take(3) {
+        let _ = writeln!(out, "  - FIGURE ERROR: {problem}");
+        hard_failures.push(format!("figure block cannot be drawn ({problem})"));
+    }
+
     // Multi-archetype A+ grading checks (Markdown tables, MCQ selection, induction proof
     // structure, and target-language fidelity).
     for tbl_issue in check_markdown_table_integrity(&draft).into_iter().take(3) {
@@ -2278,8 +2284,11 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         .into_iter()
         .filter(|t| t.name != "read_source" || can_read_source)
         .collect();
+    let figure_note = crate::figures::writer_note(&format!("{}\n{}", reqs.title, packet.text))
+        .map_or_else(String::new, |n| format!("\n\n{n}"));
     let sys_prompt =
-        build_harness_system_prompt(plan.archetype, reqs, profile, has_external_readings);
+        build_harness_system_prompt(plan.archetype, reqs, profile, has_external_readings)
+            + &figure_note;
     let brief_snapshot = build_brief_tool_output(layout, reqs, profile, &sources, &packet);
     let initial_sources_preview = if sources.is_empty() || !has_external_readings {
         String::new()
