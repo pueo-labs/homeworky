@@ -8,7 +8,7 @@
 use std::fmt::Write as _;
 
 use super::forms::{
-    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, gaps, is_task,
+    MAX_OPTION, MAX_OPTIONS, NO_STORY, PAPER, UNKNOWN, aloud, card, choice, gaps, is_task, sign_row,
 };
 use super::hear::words;
 use super::lines::{Kind, kind};
@@ -382,12 +382,17 @@ fn one(from: &Card, part: &JsonValue, quote: &str, notes: &str) -> Option<Card> 
         _ => choice(quote, ask.clone(), choices, way == "several").ok()?,
     };
     // A direction that the rules do not understand must be in the question itself.
+    // Saying it again is not enough for more things to count, or for which questions to do.
     let heard = |line: &str| {
-        words(line)
-            .iter()
-            .all(|w| said(w) > 0 || glue(w) || is_task(w))
+        let all = words(line);
+        sign_row(line).is_none()
+            && !all.iter().any(|w| w == "only" || w == "skip")
+            && all.iter().all(|w| said(w) > 0 || glue(w) || is_task(w))
     };
-    let mut doubts = from.above.lines().filter(|l| kind(l) == Kind::Unknown);
+    let mut doubts = from
+        .above
+        .lines()
+        .filter(|l| kind(l) == Kind::Unknown || sign_row(l).is_some());
     let why = needs(part, from)
         .map(str::to_owned)
         .or_else(|| doubts.find(|l| !heard(l)).map(not_understood));

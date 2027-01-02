@@ -454,3 +454,22 @@ fn a_model_is_offered_only_when_something_is_kept() {
     assert!(!is_useful(&read_worksheet("1. Is a dog big or small?\n")));
     assert!(is_useful(&read_worksheet("1. The sky is ___ and blue.\n")));
 }
+
+#[test]
+fn a_model_cannot_answer_for_a_line_by_saying_it_again() {
+    // More stars stand above, and "only" is about which questions to do.
+    let stars =
+        "Count the stars. Write how many.\n\n* * * * *\n* * *            ____\n\n* *    ____\n";
+    let even = "Do Only Even Numbers\n\n1. 3 + 4 = ___\n";
+    for (text, source, ask) in [
+        (stars, "* * * ___", "Count the stars. * * * ___"),
+        (even, "3 + 4 = ___", "Do Only Even Numbers. 3 + 4 = ___"),
+    ] {
+        let sheet = written(text, source, ask, "number", &[]);
+        assert!(KEEP(&sheet.cards[0]), "{:#?}", sheet.cards[0]);
+    }
+    let text = "Say it with a friend please.\n\n1. 3 + 4 = ___\n";
+    let ask = "Say it with a friend please. 3 + 4 = ___";
+    let sheet = written(text, "3 + 4 = ___", ask, "number", &[]);
+    assert_eq!(sheet.cards[0].stand, Stand::Check);
+}
