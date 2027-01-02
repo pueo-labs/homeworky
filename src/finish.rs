@@ -200,7 +200,7 @@ fn repeated(kept: &str, next: &str) -> usize {
 }
 
 /// Parts of an agent's draft that stopped at the output limit and were not written again.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct OpenParts {
     parts: Vec<String>,
     lost_call: bool,
@@ -242,6 +242,21 @@ impl OpenParts {
         self.lost_call || !self.parts.is_empty()
     }
 
+    /// How many saved sections may lack their end.
+    pub(crate) fn cut_short(&self) -> usize {
+        self.parts.len()
+    }
+
+    /// Whether the section called `heading` may lack its end.
+    pub(crate) fn names(&self, heading: &str) -> bool {
+        self.parts.contains(&part_name(heading))
+    }
+
+    /// Goes back to the parts that were open in an earlier draft.
+    pub(crate) fn restore(&mut self, earlier: Self) {
+        self.parts = earlier.parts;
+    }
+
     /// What to tell the agent before it finishes.
     pub(crate) fn request(&self) -> String {
         if self.parts.is_empty() {
@@ -254,14 +269,15 @@ impl OpenParts {
         }
     }
 
-    /// Saves what is still open, leaving out sections that are no longer in the draft.
-    pub(crate) fn save(mut self, layout: &JobLayout, headings: &[String]) {
+    /// Saves and returns what is still open, leaving out sections that are no longer in the draft.
+    pub(crate) fn save(mut self, layout: &JobLayout, headings: &[String]) -> Vec<String> {
         let headings: Vec<String> = headings.iter().map(|h| part_name(h)).collect();
         self.parts.retain(|p| headings.contains(p));
         if self.lost_call {
             self.parts.push("a section that could not be saved".into());
         }
         set_unfinished(layout, &self.parts);
+        self.parts
     }
 }
 
