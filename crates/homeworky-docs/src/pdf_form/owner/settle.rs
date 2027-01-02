@@ -243,7 +243,9 @@ impl PageMap {
             .enumerate()
             .filter_map(|(index, (spot, _))| match spot {
                 Spot::Question { anchor, .. }
-                    if self.slots[index].drawn && self.is_below(index, *anchor) =>
+                    if self.slots[index].drawn
+                        && self.answer_lines[index].is_none()
+                        && self.is_below(index, *anchor) =>
                 {
                     Some((index, *anchor))
                 }
@@ -258,6 +260,7 @@ impl PageMap {
             || self.left(index).is_some_and(|(s, gap)| {
                 gap < NEAR
                     && s.anchor.is_none()
+                    && !is_answer_word(&s.text)
                     && (s.text.trim_end().ends_with(':') || s.text.split_whitespace().count() <= 4)
             })
     }
@@ -278,7 +281,7 @@ impl PageMap {
         let Some((seg, _)) = self.left(index).filter(|(s, _)| s.owner == Some(anchor)) else {
             return false;
         };
-        let finished = seg.text.trim_end().ends_with(['.', '?', '!']);
+        let finished = body(seg).trim_end().ends_with(['.', '?', '!']);
         let after = self.right(index).filter(|(s, gap)| {
             let for_next = self
                 .next(index)

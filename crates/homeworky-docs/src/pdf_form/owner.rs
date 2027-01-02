@@ -8,8 +8,9 @@ use std::collections::BTreeSet;
 
 use super::layout::{Budget, Line, PageLayout, Rect};
 use super::matching::{
-    self, Header, Label, compact, header_label, is_answer_word, is_foreign, is_header_word,
-    is_other_person, is_score_note, question_label, same_question, strip_letter,
+    self, Header, Label, asks_for_marks, compact, header_label, is_about_a_life, is_answer_word,
+    is_foreign, is_header_word, is_other_person, is_score_note, question_label, same_question,
+    strip_letter,
 };
 
 mod settle;
@@ -129,6 +130,8 @@ struct PageMap {
     headings: Vec<usize>,
     /// For each piece of text, whether it is on the row of a button.
     at_button: Vec<bool>,
+    /// For each place, the question above it when every question has its own "Answer:" line.
+    answer_lines: Vec<Option<usize>>,
     /// What each place is for. Worked out once, as every answer looks at all of them.
     found: Vec<(Spot, Option<Header>)>,
     /// Whether the questions leave clear empty space for their answers.
@@ -184,6 +187,7 @@ impl Map {
                 numbers: Numbers::BeforeBlank,
                 headings: Vec::new(),
                 at_button: Vec::new(),
+                answer_lines: Vec::new(),
                 found: Vec::new(),
                 space: false,
             }));
@@ -195,6 +199,10 @@ impl Map {
             if let Some(p) = map.pages[page].as_mut() {
                 p.numbers = numbers;
                 p.note_texts();
+            }
+            let lines = map.pages[page].as_ref().map(|p| map.answer_lines(p, page));
+            if let (Some(p), Some(lines)) = (map.pages[page].as_mut(), lines) {
+                p.answer_lines = lines;
             }
             let found = map.pages[page].as_ref().map(|p| {
                 let all = 0..p.slots.len();
@@ -247,35 +255,115 @@ impl Map {
                 spots.any(|s| matches!(s, Spot::Question { anchor, .. } if *anchor == i))
             })
         };
+        let inner: Vec<bool> = (0..self.anchors.len()).map(|i| self.is_inner(i)).collect();
+        let run_together = |a: &Anchor| prompts.iter().any(|p| is_inside(a, p));
         // An answer that fits no printed question is probably for the one with its number.
         let may_be = |a: &Anchor| {
-            usize::try_from(a.number)
-                .ok()
-                .and_then(|n| self.matched.get(n.checked_sub(1)?))
-                .is_some_and(Option::is_none)
+            let index = usize::try_from(a.number);
+            !run_together(a)
+                && index
+                    .ok()
+                    .and_then(|n| self.matched.get(n.checked_sub(1)?))
+                    .is_some_and(Option::is_none)
         };
         (0..self.anchors.len())
             .filter(|i| {
                 let a = &self.anchors[*i];
-                // A numbered list inside a question, such as choices (1) to (4).
-                let inner = self.anchors[..*i]
-                    .iter()
-                    .rev()
-                    .find(|b| b.page == a.page && b.x0 < a.x0 - 8.0 && b.x0 > a.x0 - COLUMN)
-                    .is_some_and(|b| b.y >= a.y);
-                let part = prompts
-                    .iter()
-                    .any(|p| a.text.chars().count() >= 4 && compact(p).contains(&a.text));
+                let missed = has_place(*i) || run_together(a);
+                let part = !missed
+                    && prompts
+                        .iter()
+                        .any(|p| a.text.chars().count() >= 4 && compact(p).contains(&a.text));
                 // The steps of an instruction, before questions with the same numbers.
                 let step = !has_place(*i)
                     && self.matched.iter().flatten().any(|m| {
                         let b = &self.anchors[*m];
                         b.number == a.number && b.part == a.part
                     });
-                let named = a.text.chars().any(char::is_alphanumeric);
-                !answered(*i) && named && !inner && !part && !step && !may_be(a)
+                let named = missed || a.text.chars().any(char::is_alphanumeric);
+                !answered(*i) && named && !inner[*i] && !part && !step && !may_be(a)
             })
             .collect()
+    }
+
+    /// Whether the prompt of an answer also holds the next printed questions, so that nobody can
+    /// tell which of them the answer is for.
+    pub(super) fn is_run_together(&self, prompt: &str) -> bool {
+        let mut all = self.anchors.iter().enumerate();
+        all.any(|(i, a)| is_inside(a, prompt) && !self.is_inner(i))
+    }
+
+    /// Whether an anchor is in a numbered list inside a question, such as choices (1) to (4).
+    fn is_inner(&self, index: usize) -> bool {
+        let own = &self.anchors[index];
+        // The first number of a row speaks for the others on it.
+        let row = self.anchors[..=index].iter();
+        let row = row.filter(|b| b.page == own.page && (b.y - own.y).abs() < 3.0);
+        let a = row.min_by(|b, c| b.x0.total_cmp(&c.x0)).unwrap_or(own);
+        let mut before = self.anchors[..index].iter().rev();
+        before
+            .find(|b| b.page == a.page && b.x0 < a.x0 - 8.0 && b.x0 > a.x0 - COLUMN)
+            .is_some_and(|b| b.y >= a.y)
+    }
+
+    /// Whether an instruction above a question asks for words to be marked or connected.
+    pub(super) fn wants_marks(&self, anchor: usize) -> bool {
+        self.instructions(anchor).any(asks_for_marks)
+    }
+
+    /// Whether an instruction above a question asks for reasons.
+    pub(super) fn wants_reasons(&self, anchor: usize) -> bool {
+        self.instructions(anchor).any(matching::asks_why)
+    }
+
+    fn instructions(&self, anchor: usize) -> impl Iterator<Item = &str> {
+        let a = &self.anchors[anchor];
+        let map = self.pages[a.page].as_ref();
+        map.into_iter()
+            .flat_map(|m| m.headings.iter().map(|i| &m.segs[*i]))
+            .filter(|s| s.y > a.y)
+            .map(|s| s.text.as_str())
+    }
+
+    /// Pairs each "Answer:" line with the question above it, when the questions and these lines
+    /// take turns over the whole page and a question comes first.
+    fn answer_lines(&self, map: &PageMap, page: usize) -> Vec<Option<usize>> {
+        let mut lines = vec![None; map.slots.len()];
+        // Column, height and either a question or a place.
+        let mut order: Vec<(usize, f64, Result<usize, usize>)> = Vec::new();
+        for (index, a) in self
+            .anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.page == page)
+        {
+            let at = Rect::new(a.x0, a.y, a.x0 + 1.0, a.y + 1.0);
+            order.push((self.column(page, &at), a.y, Ok(index)));
+        }
+        for (index, slot) in map.slots.iter().enumerate() {
+            let label = map.left(index).filter(|(s, gap)| {
+                *gap < NEAR && s.anchor.is_none() && s.owner.is_none() && is_answer_word(&s.text)
+            });
+            if !slot.button
+                && let Some((label, _)) = label
+            {
+                order.push((self.column(page, &slot.rect), label.y, Err(index)));
+            }
+        }
+        order.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+        let pairs: Option<Vec<(usize, usize)>> = order
+            .chunks(2)
+            .map(|pair| match pair {
+                [(a, above, Ok(question)), (b, below, Err(slot))] => {
+                    (a == b && above - below > 3.0).then_some((*question, *slot))
+                }
+                _ => None,
+            })
+            .collect();
+        for (question, slot) in pairs.unwrap_or_default() {
+            lines[slot] = Some(question);
+        }
+        lines
     }
 
     /// The first printed line of a question, without its number.
@@ -605,6 +693,9 @@ impl Map {
             return Spot::Unclear;
         }
         if seg.owner.is_none() && is_answer_word(&seg.text) {
+            if let Some(anchor) = map.answer_lines.get(index).copied().flatten() {
+                return Spot::Question { anchor, key: None };
+            }
             // "Answer:" belongs to the question right above it.
             return match self.place_below(map, page, index, depth) {
                 Spot::Question { anchor, .. } => Spot::Question { anchor, key: None },
@@ -728,11 +819,15 @@ impl Map {
                 && area.y0 - s.rect().y1 < 14.0
                 && (s.text.starts_with('(') || is_other_person(&s.text))
         });
+        // "Name: ____ Date of Birth: ____" is about the person the sheet is about.
+        let life = map.segs.iter().any(|s| {
+            (s.y - label.y).abs() < 30.0 && s.anchor.is_none() && is_about_a_life(&s.text)
+        });
         let heading = map
             .segs
             .iter()
             .any(|s| s.y > label.y + 3.0 && s.y - label.y < 45.0 && is_other_person(&s.text));
-        (!note_below && !heading && map.is_page_header(label)).then_some(header)
+        (!note_below && !heading && !life && map.is_page_header(label)).then_some(header)
     }
 
     /// Text printed next to a slot that has no numbered question: left of it or above it.
@@ -1218,6 +1313,7 @@ impl PageMap {
         let nearest = self
             .headings(area)
             .filter(|s| s.x0 >= area.x0 - 20.0 && s.x1 <= area.x1 + 40.0)
+            .filter(|s| !(s.text.trim_end().ends_with(':') && header_label(&s.text).is_some()))
             .min_by(|a, b| a.y.total_cmp(&b.y));
         nearest.is_some_and(|s| {
             let row = || {
@@ -1442,6 +1538,23 @@ fn find_anchors(page: usize, segs: &mut [Seg], offset: usize) -> Vec<Anchor> {
     anchors
 }
 
+/// Whether `prompt` holds a whole other question with its number, after its own.
+fn is_inside(anchor: &Anchor, prompt: &str) -> bool {
+    let text = anchor.text.as_str();
+    let prompt = compact(prompt);
+    let forms = [
+        format!("{}.{text}", anchor.number),
+        format!("{}){text}", anchor.number),
+    ];
+    anchor.part.is_none()
+        && text.chars().filter(|c| c.is_alphanumeric()).count() >= 2
+        && forms.iter().any(|f| {
+            prompt
+                .match_indices(f.as_str())
+                .any(|(at, _)| at > 1 && !prompt[..at].ends_with(|c: char| c.is_ascii_digit()))
+        })
+}
+
 /// Finds the printed question for each answer's prompt. Unclear matches give `None`.
 fn match_anchors(anchors: &[Anchor], prompts: &[String]) -> Vec<Option<usize>> {
     let wanted: Vec<(Option<u32>, String)> = prompts
@@ -1454,18 +1567,33 @@ fn match_anchors(anchors: &[Anchor], prompts: &[String]) -> Vec<Option<usize>> {
         })
         .collect();
     // The same questions in the same order, which also settles repeated ones.
+    // In a list of bare numbers from top to bottom, the place in the list is the number.
+    let bare = wanted.len() == anchors.len()
+        && wanted
+            .iter()
+            .all(|(number, text)| number.is_none() && text.is_empty())
+        && anchors.iter().enumerate().all(|(i, a)| {
+            let first = &anchors[0];
+            a.text.is_empty()
+                && a.part.is_none()
+                && usize::try_from(a.number) == Ok(i + 1)
+                && (a.page != first.page || (a.x0 - first.x0).abs() < COLUMN)
+        });
     let in_order = wanted.len() == anchors.len()
         && wanted.iter().zip(anchors).all(|((number, text), a)| {
             number.is_none_or(|n| n == a.number) && same_question(&a.text, text)
         });
-    if in_order {
+    if in_order || bare {
         return (0..anchors.len()).map(Some).collect();
     }
     let mut found: Vec<Option<usize>> = (0..prompts.len())
         .map(|index| {
             let (number, text) = &wanted[index];
             if text.is_empty() {
-                return None;
+                let mut same =
+                    (0..anchors.len()).filter(|i| number.is_some_and(|n| n == anchors[*i].number));
+                let only = same.next().filter(|i| anchors[*i].text.is_empty())?;
+                return same.next().is_none().then_some(only);
             }
             let fits = |a: &Anchor| number.is_none_or(|n| n == a.number);
             let hits = |exact: bool| -> Vec<usize> {

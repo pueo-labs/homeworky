@@ -522,33 +522,57 @@ pub(super) fn name_allows_header(name: &str, tooltip: &str, header: Header) -> b
         && header_label(tooltip).is_none_or(|found| found == header)
 }
 
-/// Turns drafted answers into what a person would write on the sheet. Only the draft's own
-/// question numbers, bold marks around whole words and a repeated question are left out. What
-/// the answer says is never changed.
-pub(super) fn clean_answers(answers: &[(&str, &str)], numbers: &[Option<u32>]) -> Vec<String> {
+/// The number of a printed question, with the letter in `2a.`
+pub(super) type Number = (u32, Option<char>);
+
+/// Turns drafted answers into what a person would write on the sheet. Only the number of the
+/// printed question, bold marks around whole words and a repeated question are left out. What
+/// the answer says is never changed. `listed` says that the draft is a numbered list.
+pub(super) fn clean_answers(
+    answers: &[(&str, &str)],
+    numbers: &[Option<Number>],
+    listed: bool,
+) -> Vec<String> {
+    let printed = |index: usize| numbers.get(index).copied().flatten();
     let label = |index: usize| {
-        let (answer, _) = answers[index];
         let own = u32::try_from(index + 1).ok();
-        [own, numbers.get(index).copied().flatten()]
-            .into_iter()
-            .flatten()
-            .find_map(|n| without_number(answer, n))
+        let number = printed(index).map(|(n, _)| n).or(own)?;
+        without_number(answers[index].0, number)
     };
-    let filled = || (0..answers.len()).filter(|i| !answers[*i].0.trim().is_empty());
+    let filled = || {
+        (0..answers.len()).filter(|i| {
+            let (answer, _) = answers[*i];
+            !answer.trim().is_empty() && other_number(answer, printed(*i)).is_none()
+        })
+    };
     // One numbered answer alone could be a date such as "1. April".
-    let numbered = filled().count() > 1 && filled().all(|i| label(i).is_some());
+    let enough = filled().count() > 1 || (listed && answers.len() > 1);
+    let numbered = enough && filled().all(|i| label(i).is_some());
     answers
         .iter()
         .enumerate()
         .map(|(index, (answer, prompt))| {
-            let text = label(index).filter(|_| numbered).unwrap_or(answer);
+            let own = label(index).filter(|_| numbered);
+            let text = own.unwrap_or(answer);
             clean_answer(text, prompt)
         })
         .collect()
 }
 
+/// The question number an answer starts with, if the question it was matched with is printed
+/// with another one.
+pub(super) fn other_number(answer: &str, printed: Option<Number>) -> Option<u32> {
+    let (number, part) = printed?;
+    let answer = answer.trim_start().trim_start_matches('*');
+    let own = question_label(answer)?;
+    // "(5) (3) = 15" is a product.
+    let product = answer.starts_with('(') && answer[own.at..].starts_with('(');
+    let same = own.number == number && (own.part.is_none() || part.is_none() || own.part == part);
+    (!same && !product).then_some(own.number)
+}
+
 /// The rest of an answer that starts with question number `number`.
-pub(super) fn without_number(answer: &str, number: u32) -> Option<&str> {
+fn without_number(answer: &str, number: u32) -> Option<&str> {
     let answer = answer.trim();
     ["**N.**", "**N)**", "N.", "N)"].iter().find_map(|form| {
         answer
@@ -665,6 +689,159 @@ fn labeled(part: &str) -> Option<(String, &str)> {
     (!key.is_empty() && !value.is_empty()).then_some((key, value))
 }
 
+/// What to write in a place that has the label `key` printed in front of it. After `x = ` only a
+/// value can follow.
+pub(super) fn value_for(answer: &str, key: &str) -> Option<String> {
+    let value = match labeled(answer) {
+        Some((label, value)) if label == key => value,
+        _ => answer,
+    };
+    (!is_variable(key) || !value.contains('=')).then(|| value.to_owned())
+}
+
+pub(super) fn is_variable(key: &str) -> bool {
+    (1..=3).contains(&key.chars().count()) && key.chars().all(char::is_alphabetic)
+}
+
+/// Whether `text` is one value, such as `5`, `-3/4`, `60 mph` or `$30`.
+fn is_value(text: &str) -> bool {
+    let text = text.trim();
+    let signs = [
+        '=', '+', '*', '\u{d7}', '\u{f7}', '\u{b7}', ',', ';', '?', '\u{b1}',
+    ];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let inner = text.trim_start_matches(['-', '\u{2212}']);
+    !text.is_empty()
+        && text.chars().count() <= 30
+        && words.len() <= 4
+        && !inner.contains(signs)
+        && !inner.contains(" - ")
+        && !inner.contains(" \u{2212} ")
+        && !inner.contains(" / ")
+        && !words.iter().any(|w| matches!(*w, "or" | "and" | "x"))
+}
+
+/// The last result of an answer that shows its steps. `key` is the label printed in front of the
+/// place. `None` when there is more than one result, or when the end is not a plain value.
+pub(super) fn final_answer(answer: &str, key: Option<&str>) -> Option<String> {
+    let mut text = answer.trim().to_owned();
+    for turn in [
+        ", so ",
+        "; so ",
+        ". So ",
+        ", therefore ",
+        " \u{2192} ",
+        " -> ",
+        "; ",
+    ] {
+        text = text.replace(turn, "\n");
+    }
+    let steps: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let (last, earlier) = steps.split_last()?;
+    let last = last.strip_suffix('.').unwrap_or(last);
+    let sides: Vec<&str> = last.split('=').map(str::trim).collect();
+    let (value, name) = match sides.as_slice() {
+        [only] => {
+            let lower = only.to_ascii_lowercase();
+            let said = ["final answer:", "answer:", "the answer is "];
+            let said = said.iter().find(|s| lower.starts_with(**s))?;
+            (only[said.len()..].trim(), None)
+        }
+        [name, .., value] => (*value, Some(compact(name))),
+        [] => return None,
+    };
+    // Without any steps the answer is all there is.
+    if !is_value(value) || (earlier.is_empty() && sides.len() < 3) {
+        return None;
+    }
+    let result = |line: &str| -> Option<(String, String)> {
+        let (name, value) = line.split_once('=')?;
+        let plain =
+            !name.trim().is_empty() && name.chars().all(|c| c.is_alphabetic() || c.is_whitespace());
+        (plain && is_value(value)).then(|| (compact(name), compact(value)))
+    };
+    // "x = 2" and "x = -2", or a check after the result: no single end.
+    let mut others = earlier.iter().filter_map(|l| result(l));
+    if others.any(|(n, v)| Some(&n) != name.as_ref() || v != compact(value)) {
+        return None;
+    }
+    let named = name.as_deref().filter(|n| is_variable(n));
+    match (key.filter(|k| is_variable(k)), named) {
+        (Some(key), _) if name.as_deref() == Some(key) => Some(value.to_owned()),
+        (Some(_), _) if name.is_some() => None,
+        (None, Some(_)) => Some(format!("{} = {value}", sides[0])),
+        _ => Some(value.to_owned()),
+    }
+}
+
+/// Whether a question asks for the reason of its answer.
+pub(super) fn asks_why(question: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "explain",
+        "why",
+        "reason",
+        "reasons",
+        "reasoning",
+        "justify",
+        "because",
+        "describe",
+        "defend",
+        "evidence",
+        "prove",
+        "support",
+    ];
+    tokens(question).iter().any(|w| WORDS.contains(&w.as_str()))
+}
+
+/// Whether an instruction asks for words on the sheet to be marked or connected.
+pub(super) fn asks_for_marks(instruction: &str) -> bool {
+    const WORDS: [&str; 9] = [
+        "underline",
+        "circle",
+        "highlight",
+        "draw",
+        "connect",
+        "shade",
+        "match",
+        "cross",
+        "trace",
+    ];
+    instruction
+        .split(['.', '?', '!', ':', ';'])
+        .any(|sentence| {
+            let words = tokens(sentence);
+            // "Circle your answer" comes after writing it.
+            words.iter().any(|w| WORDS.contains(&w.as_str()))
+                && !words
+                    .iter()
+                    .any(|w| matches!(w.as_str(), "answer" | "answers"))
+        })
+}
+
+/// Whether a printed label asks for details of a person's life.
+pub(super) fn is_about_a_life(text: &str) -> bool {
+    tokens(text).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "birth"
+                | "birthday"
+                | "birthdate"
+                | "birthplace"
+                | "born"
+                | "died"
+                | "death"
+                | "age"
+                | "occupation"
+                | "nationality"
+                | "famous"
+        )
+    })
+}
+
 /// Splits a choice label off `text`: `B) Paris` gives `b` and `Paris`.
 pub(super) fn strip_letter(text: &str) -> (Option<char>, &str) {
     let text = text.trim();
@@ -742,6 +919,27 @@ pub(super) struct Match {
     pub(super) index: usize,
     /// The answer says more than the choice, such as a reason.
     pub(super) has_more: bool,
+    /// The letter and the words of the answer both name this choice, and a short reason follows.
+    pub(super) agrees: bool,
+}
+
+/// Whether what follows a choice is only a short reason for it.
+fn is_short_reason(answer: &str) -> bool {
+    const DOUBTS: [&str; 10] = [
+        "or", "actually", "wait", "instead", "maybe", "unsure", "sure", "either", "both", "unless",
+    ];
+    let marked = |w: &str| {
+        let w = w.trim_start_matches('(');
+        let mut chars = w.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && matches!(chars.next(), Some(')' | '.'))
+            && chars.next().is_none()
+            && !w.starts_with(['I', 'i'])
+    };
+    answer.chars().count() <= 240
+        && !answer.contains('\n')
+        && !answer.split_whitespace().skip(1).any(marked)
+        && !tokens(answer).iter().any(|w| DOUBTS.contains(&w.as_str()))
 }
 
 /// Finds the one option that `answer` names. Each option lists every text known for it.
@@ -759,6 +957,7 @@ pub(super) fn match_option(answer: &str, options: &[Vec<String>]) -> Option<Matc
         Some(Match {
             index,
             has_more: false,
+            agrees: false,
         })
     };
     let whole = plain(answer);
@@ -805,11 +1004,13 @@ pub(super) fn match_option(answer: &str, options: &[Vec<String>]) -> Option<Matc
         return own(&|t| says_more(&rest, t)).then_some(Match {
             index,
             has_more: true,
+            agrees: is_short_reason(answer),
         });
     }
     only(&|t| says_more(&whole, &plain(strip_letter(t).1))).map(|index| Match {
         index,
         has_more: true,
+        agrees: false,
     })
 }
 
@@ -947,7 +1148,7 @@ mod tests {
     }
 
     fn clean(answer: &str, prompt: &str) -> String {
-        clean_answers(&[(answer, prompt)], &[None]).remove(0)
+        clean_answers(&[(answer, prompt)], &[None], false).remove(0)
     }
 
     #[test]
@@ -967,7 +1168,7 @@ mod tests {
         }
         let five = [("(5) (3) = 15", ""), ("2. b", "")];
         assert_eq!(
-            clean_answers(&five, &[Some(5), None]),
+            clean_answers(&five, &[Some((5, None)), None], false),
             ["(5) (3) = 15", "2. b"]
         );
     }
@@ -975,7 +1176,7 @@ mod tests {
     #[test]
     fn numbers_marks_and_a_repeated_question_are_left_out() {
         let two = [("1. **7**", "3 + 4 = ____"), ("2. 1. wash", "Steps")];
-        assert_eq!(clean_answers(&two, &[None, None]), ["7", "1. wash"]);
+        assert_eq!(clean_answers(&two, &[None, None], false), ["7", "1. wash"]);
         assert_eq!(clean("3 + 4 = 7", "3 + 4 = ____"), "7");
         assert_eq!(clean("Answer: x = 4", "Solve"), "x = 4");
         assert_eq!(clean("It is **gravity**.", "Why?"), "It is gravity.");
@@ -984,7 +1185,14 @@ mod tests {
     #[test]
     fn choices_match_by_letter_or_text_but_never_by_guess() {
         let paris = options(&["A) Rome", "B) Paris", "C) Oslo"]);
-        let hit = |index, has_more| Some(Match { index, has_more });
+        let hit = |index, has_more| {
+            let agrees = false;
+            Some(Match {
+                index,
+                has_more,
+                agrees,
+            })
+        };
         assert_eq!(match_option("B", &paris), hit(1, false));
         assert_eq!(match_option("b) Paris", &paris), hit(1, false));
         assert_eq!(match_option("paris.", &paris), hit(1, false));

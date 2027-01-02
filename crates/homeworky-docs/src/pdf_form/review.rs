@@ -13,6 +13,8 @@ use super::{
 pub struct WorksheetDraft {
     source: PathBuf,
     answers: PdfAnswers,
+    /// Whether the draft is a plain numbered list.
+    listed: bool,
     output_dir: PathBuf,
     job_id: String,
     kept_off: BTreeSet<PdfItem>,
@@ -36,11 +38,11 @@ impl WorksheetDraft {
         answers: &PdfAnswers,
         only_if_in_place: bool,
     ) -> Result<Option<Self>, DocError> {
-        let answers = as_in_the_draft(answers, output_dir);
+        let (answers, listed) = as_in_the_draft(answers, output_dir);
         let mut best: Option<Self> = None;
         let mut problem = refuse("There is no PDF to fill in.");
         for source in sources {
-            match build(source, &answers, &BTreeSet::new(), false) {
+            match build(source, (&answers, listed), &BTreeSet::new(), false) {
                 Ok((bytes, report)) if report.written => {
                     let better = best.as_ref().is_none_or(|b| {
                         (report.answers_in_place(), report.placed.len())
@@ -50,6 +52,7 @@ impl WorksheetDraft {
                         best = Some(Self {
                             source: source.clone(),
                             answers: answers.clone(),
+                            listed,
                             output_dir: output_dir.to_owned(),
                             job_id: job_id.to_owned(),
                             kept_off: BTreeSet::new(),
@@ -88,7 +91,7 @@ impl WorksheetDraft {
     pub fn move_to_answer_page(&mut self, item: PdfItem) -> Result<(), DocError> {
         let mut kept_off = self.kept_off.clone();
         kept_off.insert(item);
-        let (bytes, report) = build(&self.source, &self.answers, &kept_off, false)?;
+        let (bytes, report) = build(&self.source, (&self.answers, self.listed), &kept_off, false)?;
         (self.kept_off, self.bytes, self.report) = (kept_off, bytes, report);
         Ok(())
     }
@@ -99,7 +102,12 @@ impl WorksheetDraft {
     ///
     /// Returns [`DocError`] when the PDF can no longer be read.
     pub fn preview(&self) -> Result<Vec<u8>, DocError> {
-        let (bytes, report) = build(&self.source, &self.answers, &self.kept_off, true)?;
+        let (bytes, report) = build(
+            &self.source,
+            (&self.answers, self.listed),
+            &self.kept_off,
+            true,
+        )?;
         if report.written {
             Ok(bytes)
         } else {

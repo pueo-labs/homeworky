@@ -2,8 +2,11 @@
 
 use std::fmt::Write as _;
 
+use super::grid;
 use super::layout::{Line, PageLayout, Rect};
-use super::matching::{Header, asks_for_drawing, is_about_a_figure, match_option, split_labeled};
+use super::matching::{
+    self, Header, asks_for_drawing, is_about_a_figure, match_option, split_labeled,
+};
 use super::owner::{Blank, Key, Map, Slot, Spot, blank_run};
 use super::pen;
 
@@ -13,9 +16,13 @@ const INK: &str = "0.05 0.15 0.55";
 const PAGE_MARGIN: f64 = 36.0;
 
 /// What happened to an answer that was tried on the page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Placed,
+    /// Only the last step of the answer is in its place.
+    Final(String),
+    /// The choice is marked, without the reason that the answer gives.
+    Marked,
     NoRoom,
     NoBlank,
     Unclear,
@@ -31,6 +38,8 @@ pub(super) struct Board<'a> {
     pub(super) ink: Vec<String>,
     /// Page and area of everything written since [`Board::take_marks`].
     marks: Vec<(usize, Rect)>,
+    /// What the last answer looks like in its one place.
+    written: Option<String>,
 }
 
 impl<'a> Board<'a> {
@@ -41,12 +50,18 @@ impl<'a> Board<'a> {
             map,
             ink,
             marks: Vec::new(),
+            written: None,
         }
     }
 
     /// Where the last name, date or answer was written.
     pub(super) fn take_marks(&mut self) -> Vec<(usize, Rect)> {
         std::mem::take(&mut self.marks)
+    }
+
+    /// What was written for the last answer, when it has one place.
+    pub(super) fn take_written(&mut self) -> Option<String> {
+        self.written.take()
     }
 
     /// Fills the `Name: ____` or `Date: ____` line of each page that has exactly one.
@@ -88,10 +103,16 @@ impl<'a> Board<'a> {
             return Outcome::Drawing;
         }
         if !mine.is_empty() {
-            let Some(parts) = parts_for(text, &keys) else {
-                return Outcome::Unclear;
-            };
-            return self.write_all(page, &mine, &parts);
+            let whole = parts_for(text, &keys).map_or(Outcome::Unclear, |parts| {
+                self.write_all(page, &mine, &parts)
+            });
+            if whole != Outcome::Placed
+                && let Some(last) = last_step(text, &keys)
+                && self.write_all(page, &mine, std::slice::from_ref(&last)) == Outcome::Placed
+            {
+                return Outcome::Final(last);
+            }
+            return whole;
         }
         let Some(layout) = self.pages[page].as_ref() else {
             return Outcome::Unclear;
@@ -114,17 +135,21 @@ impl<'a> Board<'a> {
         let choices = choices(layout, &region);
         if choices.len() > 1 {
             let texts: Vec<Vec<String>> = choices.iter().map(|c| vec![c.0.clone()]).collect();
-            return match match_option(text, &texts).filter(|m| !m.has_more) {
+            return match match_option(text, &texts).filter(|m| !m.has_more || m.agrees) {
                 Some(found) if is_covered(layout, &choices[found.index].1) => Outcome::NoRoom,
                 Some(found) => {
                     circle(&mut self.ink[page], &choices[found.index].1);
                     self.marks.push((page, choices[found.index].1));
-                    Outcome::Placed
+                    if found.has_more {
+                        Outcome::Marked
+                    } else {
+                        Outcome::Placed
+                    }
                 }
                 None => Outcome::Unclear,
             };
         }
-        if drawing {
+        if drawing || map.wants_marks(index) {
             return Outcome::Drawing;
         }
         if !map.leaves_space(index) {
@@ -149,6 +174,9 @@ impl<'a> Board<'a> {
             }
         }
         self.marks.extend(slots.iter().map(|s| (page, s.rect)));
+        if let [only] = parts {
+            self.written = Some(only.clone());
+        }
         Outcome::Placed
     }
 
@@ -452,6 +480,19 @@ pub(super) fn find_slots(layout: &PageLayout) -> Vec<Slot> {
             });
         }
     }
+    for area in grid::answer_cells(layout) {
+        if !slots.iter().any(|s| s.rect.overlaps(&area))
+            && let Some(rows) = box_rows(layout, &area)
+        {
+            slots.push(Slot {
+                rect: area,
+                button: false,
+                outline: true,
+                drawn: true,
+                rows,
+            });
+        }
+    }
     slots
 }
 
@@ -499,13 +540,28 @@ pub(super) fn parts_for(answer: &str, keys: &[Option<Key>]) -> Option<Vec<String
     if let [key] = keys
         && key.as_ref().is_none_or(|k| !k.strict)
     {
-        return Some(vec![answer.to_owned()]);
+        let value = match key {
+            Some(key) => matching::value_for(answer, &key.text)?,
+            None => answer.to_owned(),
+        };
+        return Some(vec![value]);
     }
     let labels: Option<Vec<String>> = keys
         .iter()
         .map(|k| k.as_ref().map(|k| k.text.clone()))
         .collect();
     split_labeled(answer, &labels?)
+}
+
+/// The last step of an answer, for the one place of a question that the whole answer does not fit.
+pub(super) fn last_step(answer: &str, keys: &[Option<Key>]) -> Option<String> {
+    let [key] = keys else {
+        return None;
+    };
+    if key.as_ref().is_some_and(|k| k.strict) {
+        return None;
+    }
+    matching::final_answer(answer, key.as_ref().map(|k| k.text.as_str()))
 }
 
 /// Lettered choices of a question, with the spot to circle for each.
