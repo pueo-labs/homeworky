@@ -95,6 +95,10 @@ pub fn run<R: BufRead, W: Write, E: Write>(
             print_help(stdout);
             return 0;
         }
+        // Drawing a spec needs no profile, job or data directory.
+        Some("figure") if !rest[1..].iter().any(|a| a == "--help" || a == "-h") => {
+            return crate::figures::cli::run_figure_cmd(&rest[1..], stdin, stdout, stderr);
+        }
         None => {
             print_usage(stderr);
             return 2;
@@ -2928,6 +2932,7 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--without-note] [--interactive | --hint | --example | --practice | --switch | --answer <text> | --explain <text> | --local-url <url> --model <model>] | homeworky tutor notes <list|show|edit|delete|export|restore> --profile <id>",
         ),
         "studio" => Some(crate::studio::cli::STUDIO_USAGE),
+        "figure" => Some(crate::figures::cli::FIGURE_USAGE),
         "read" => Some(
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
@@ -4732,7 +4737,7 @@ fn run_course_remember<W: Write, E: Write>(
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
-        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | tutor | studio | read | eval | answer | prune | pin | unpin | --version | --help>"
+        "usage: homeworky [--data-dir <dir>] <stages | profile | course | routes | plan | status | check | workflow | intake | research | run | resume | retune | quiz | tutor | studio | figure | read | eval | answer | prune | pin | unpin | --version | --help>"
     );
 }
 
@@ -4799,6 +4804,10 @@ fn print_help<W: Write>(out: &mut W) {
     let _ = writeln!(
         out,
         "  studio                 Opt-in personal Learning Studio (adaptive plans, time budgets, honest mastery)"
+    );
+    let _ = writeln!(
+        out,
+        "  figure                 Draw a checked graph, diagram or geometry figure from a JSON spec as SVG"
     );
     let _ = writeln!(
         out,
