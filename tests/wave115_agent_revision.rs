@@ -718,3 +718,31 @@ fn ids_with_brackets_work_and_an_unchanged_rewrite_gets_a_sentence_to_drop() {
     assert!(seen[6].contains("Applied replace"), "{}", seen[6]);
     assert!(!draft(&res).contains("Currently, farebox"));
 }
+
+#[test]
+fn cutting_quotations_short_must_leave_one_from_each_document() {
+    // A live run on example 25: told that a section was mostly quotation, the model removed every
+    // quotation, although the assignment asks for short ones.
+    let j = job("quotes-gone", HISTORY_ESSAY);
+    let heading = "Análisis de las fuentes primarias";
+    let paraphrase = "El Documento 1, del Cabildo de Buenos Aires (mayo de 1810), ilustra la justificación institucional de la crisis dinástica: si falta el monarca, los pueblos y los cabildos deciden. En contraste, el Documento 2, de un comerciante criollo de Caracas (1811), muestra el agravio económico y político que dejaron las reformas borbónicas, porque los impuestos subieron y los criollos quedaron fuera del gobierno.";
+    let short = format!(
+        "{paraphrase} El Cabildo sostiene que \u{ab}la soberanía revierte temporalmente a los pueblos\u{bb}, y el comerciante protesta porque los peninsulares ocupan \"los cargos mas altos\"."
+    );
+    let route = Scripted::new(vec![
+        write("Introducción", ESSAY_INTRO),
+        write(heading, ESSAY_SOURCES),
+        write(heading, paraphrase),
+        write(heading, &short),
+    ]);
+    let res = run(&j, &route, 5, None);
+    let seen = route.seen();
+    assert!(seen[3].contains("NOT APPLIED"), "{}", seen[3]);
+    assert!(
+        seen[3].contains("quotation from documento 1; the only quotation from documento 2"),
+        "{}",
+        seen[3]
+    );
+    assert!(seen[4].contains("Saved section"), "{}", seen[4]);
+    assert!(draft(&res).contains("los cargos mas altos"));
+}

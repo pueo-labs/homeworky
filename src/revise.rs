@@ -321,16 +321,21 @@ fn repeats(doc: &IndexedDocument, supplied: &Supplied) -> Vec<(String, String, S
 
 /// Words inside quotation marks that are copied from the supplied text.
 fn copied_quote_words(text: &str, supplied: &Supplied) -> usize {
-    let mut total = 0;
+    copied_quotes(text, supplied, 5)
+        .iter()
+        .map(|q| words_of(q).len())
+        .sum()
+}
+
+/// Quotations of at least `min_words` words that are copied from the supplied text.
+fn copied_quotes(text: &str, supplied: &Supplied, min_words: usize) -> Vec<String> {
+    let mut out = Vec::new();
     let mut open: Option<(char, String)> = None;
     for c in text.chars() {
         if let Some((close, mut span)) = open.take() {
             if c == close {
-                let words = words_of(&span);
-                let parts = shingles(&span);
-                let known = parts.intersection(&supplied.all_shingles).count();
-                if words.len() >= 5 && share(known, parts.len()) >= 0.6 {
-                    total += words.len();
+                if words_of(&span).len() >= min_words && mostly_in(&span, &supplied.all_shingles) {
+                    out.push(span);
                 }
             } else {
                 span.push(c);
@@ -346,7 +351,12 @@ fn copied_quote_words(text: &str, supplied: &Supplied) -> usize {
             open = Some((close, String::new()));
         }
     }
-    total
+    out
+}
+
+fn mostly_in(quote: &str, known: &Shingles) -> bool {
+    let parts = shingles(quote);
+    share(parts.intersection(known).count(), parts.len()) >= 0.6
 }
 
 /// Problems in the wording itself: repeated paragraphs (these must block a finish) and sections
@@ -387,7 +397,7 @@ pub(crate) fn text_problems(
                     what: format!(
                         "section '{name}' is mostly quotation ({copied} of {words} words are copied from the assignment or its sources)"
                     ),
-                    fix: "quote only short phrases and explain in your own words what each one shows"
+                    fix: "keep one short quotation from each text and explain in your own words what it shows"
                         .into(),
                 });
             }
@@ -633,6 +643,8 @@ struct Covered {
     labels: BTreeSet<(String, String)>,
     /// Cited attached readings.
     cited: BTreeSet<String>,
+    /// Texts quoted word for word: a named document, or `a source` for any other.
+    quoted: BTreeSet<String>,
     /// For each task, the task words that the best single section has.
     tasks: Vec<BTreeSet<String>>,
 }
@@ -644,6 +656,8 @@ const MAX_SPARE_SENTENCES: usize = 80;
 pub(crate) struct Guard {
     supplied: Supplied,
     readings: Vec<String>,
+    /// Wording of each named document that the assignment prints.
+    documents: Vec<(String, Shingles)>,
     figures: BTreeSet<String>,
     labels: BTreeSet<(String, String)>,
     tasks: Vec<(String, Vec<String>)>,
@@ -674,6 +688,14 @@ impl Guard {
         figures.retain(|f| !limits.contains(f));
         Self {
             labels: labels_in(&supplied.assignment),
+            documents: supplied
+                .assignment
+                .lines()
+                .filter_map(|line| {
+                    let (stem, id) = labels_in(line).into_iter().next()?;
+                    Some((format!("{stem} {id}"), shingles(line)))
+                })
+                .collect(),
             figures,
             readings: sources
                 .iter()
@@ -737,6 +759,7 @@ impl Guard {
                 .filter(|tag| draft.contains(tag.as_str()))
                 .cloned()
                 .collect(),
+            quoted: self.quoted(draft, 5),
             tasks: self
                 .tasks
                 .iter()
@@ -756,6 +779,19 @@ impl Guard {
         }
     }
 
+    /// Names the texts that `draft` quotes with at least `min_words` words.
+    fn quoted(&self, draft: &str, min_words: usize) -> BTreeSet<String> {
+        copied_quotes(draft, &self.supplied, min_words)
+            .iter()
+            .map(|quote| {
+                self.documents
+                    .iter()
+                    .find(|(_, wording)| mostly_in(quote, wording))
+                    .map_or_else(|| "a source".to_owned(), |(name, _)| name.clone())
+            })
+            .collect()
+    }
+
     /// Records an accepted draft. What it covers must stay covered from now on.
     pub(crate) fn accept(&mut self, draft: &str, open_failures: &str) {
         open_failures.clone_into(&mut self.open_failures);
@@ -763,6 +799,7 @@ impl Guard {
         self.high.figures.extend(now.figures);
         self.high.labels.extend(now.labels);
         self.high.cited.extend(now.cited);
+        self.high.quoted.extend(now.quoted);
         self.high.tasks.resize_with(now.tasks.len(), BTreeSet::new);
         for (high, new) in self.high.tasks.iter_mut().zip(now.tasks) {
             if new.len() > high.len() {
@@ -800,6 +837,13 @@ impl Guard {
                 .difference(&now.cited)
                 .filter(|tag| !open_failures.contains(tag.trim_matches(['[', ']'])))
                 .map(|tag| format!("the reading {tag}")),
+        );
+        // A shorter quotation from the same text is enough.
+        out.extend(
+            self.high
+                .quoted
+                .difference(&self.quoted(draft, 3))
+                .map(|name| format!("the only quotation from {name}")),
         );
         for (((task, _), before), after) in self.tasks.iter().zip(&self.high.tasks).zip(&now.tasks)
         {
