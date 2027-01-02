@@ -1,0 +1,11 @@
+Counting
+
+Count. Write the number.
+
+1. ♥ ♥ ♥ ♥ ♥ ♥   ____
+2. ● ● ● ● ● ● ● ● ●   ____
+3. ★ ★ ★ ○ ○   ____
+4. ▲ ▲ ▲   ____
+
+Count and write the number that comes next.
+5. ■ ■ ■ ■   ____

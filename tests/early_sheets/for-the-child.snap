@@ -817,3 +817,127 @@ x 3 grown-up This one needs a pencil, crayons or scissors. Please do it on paper
 ? 1 number 10 = 8 :: 5 + 3 = ? circle[5, 3]-0 frame
 ? 2 say :: Who Am I?
 ? 1-2 number 10 = 4 :: 2 + 2 = ? circle[2, 2]-0 frame
+
+## u01
+
+- 1 number 10 = 6 :: 9 - 3 = ? circle[9]-3
+- 2 number 10 = 3 :: 8 - 5 = ? circle[8]-5
+- 3 number 10 = 0 :: 7 - 7 = ? circle[7]-7
+- 4 number 10 = 6 :: 10 - 4 = ? circle[10]-4
+- 5 number 10 = 5 :: 6 - 1 = ? circle[6]-1
+- 6 number 10 = 3 :: 5 - 2 = ? circle[5]-2
+
+## u02
+
+- 1 one [octopus|shark|crab] :: Which animal has eight arms?
+- 2 one [in the ocean|in a tree|in a barn] :: Where do whales live?
+- 3 one [fins|wings|wheels] :: What do sharks use to swim?
+
+## u03
+
+! Add. Then subtract 1 from your answer.
+? 1 number 10 = 8 :: 4 + 4 = ? circle[4, 4]-0 frame
+? 2 number 10 = 9 :: 6 + 3 = ? circle[6, 3]-0 frame
+? 3 number 10 = 9 :: 2 + 7 = ? circle[2, 7]-0 frame
+? 4 number 10 = 10 :: 5 + 5 = ? circle[5, 5]-0 frame
+
+## u04
+
+- 1 one [by the pond|at school|in the car] :: Where did Ben find the frog? {story of 150}
+- 2 say :: What color was the frog? {story of 150}
+- 3 one [Yes|No] :: Was the frog sad in the box? {story of 150}
+- 4 say :: Why did Ben take the frog back? {story of 150}
+x 5 grown-up This one needs a pencil, crayons or scissors. Please do it on paper. :: Draw the frog in the pond. {story of 150}
+
+## u05
+
+- 1 number 20 = 11 :: Zoe has 7 shells. She finds 4 more shells. How many shells does Zoe have now? circle[7, 4]-0
+- 2 number 99 = - :: There are 12 cookies on a plate. Dad eats 3 cookies. How many cookies are left?
+- 3 number 20 = 11 :: Omar has 5 red blocks and 6 blue blocks. How many blocks does Omar have in all? circle[5, 6]-0
+? 4 number 99 = - :: He gives 2 blocks to Zoe. How many blocks does he have now?
+- 5 number 99 = - :: Each bike has 2 wheels. There are 3 bikes. How many wheels are there?
+
+## u06
+
+- 1 one [True|False] :: A dog has four legs.
+- 2 one [True|False] :: The moon is made of cheese.
+- 3 one [True|False] :: Fish live in water.
+- 4 one [True|False] :: A triangle has five sides.
+
+## u07
+
+! Circle the noun.
+! Circle the verb.
+? 1 one [run|table|happy] :: Tap the noun.
+? 2 one [cup|sing|slow] :: Tap the noun.
+? 3 one [jump|blue|chair] :: Tap the verb.
+? 4 one [book|eat|tall] :: Tap the verb.
+? 5 one [green|walk|door] :: Which word is a color?
+
+## u08
+
+! Dear Families, / We are learning about shapes this week. Please help your child finish this page by Friday.
+! Thank you, Ms. Rivera
+x 1 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How many sides does a triangle have? ___
+? 2 one [square|circle|triangle] :: Which shape is round?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Find something square at home. What did you find? ___
+
+## u09
+
+! Healthy Habits
+? 1 one [Yes|No] :: Should you wash your hands before you eat?
+? 2 one [apple|candy|soda] :: Which one is a healthy snack?
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: How many times a day do you brush your teeth? ___
+? 4 say :: Tell about your favorite healthy food.
+? 5 some [apple|orange|carrot|pear] :: Tap all the foods that grow on trees.
+
+## u10
+
+! Count and write the number that comes next.
+? 1 number 10 = 6 :: Count. heart[6]-0
+? 2 number 10 = 9 :: Count. circle[9]-0
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: ★ ★ ★ ○ ○   ____
+? 4 number 10 = 3 :: Count. triangle[3]-0
+x 5 grown-up I could not turn this into a question to tap. Please ask it yourself. :: ■ ■ ■ ■   ____
+
+## u11
+
+! Time to Think!
+! Cover the answers with your hand before you start.
+! Check your work with a partner. Cross off the one you got wrong.
+? 1 number 10 = 8 :: 3 + 5 = ? circle[3, 5]-0 frame
+? 2 number 10 = 3 :: 9 - 6 = ? circle[9]-6
+? 3 number 10 = 6 :: 4 + ? = 10
+
+## u12
+
+! Opposite Day
+! On Opposite Day, yes means no and no means yes!
+? 1 one [Yes|No] :: Is snow hot?
+? 2 one [Yes|No] :: Can birds fly?
+? 3 one [Yes|No] :: Is a mouse bigger than a horse?
+
+## u13
+
+- 1 number 20 = 19 :: 14 + 5 = ? circle[14, 5]-0 frame
+- 2 number 20 = 14 :: 20 - 6 = ? circle[20]-6
+- 3 number 99 = 70 :: 30 + 40 = ?
+x 4 grown-up This one needs a pencil, crayons or scissors. Please do it on paper. :: Write the number that is 10 less than 50. ___
+- 5 one [38|83] :: Which number is greater?
+x 6 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Show 25 with tens and ones. ___ tens ___ ones
+? 7 one [10|12|14] :: What is 6 plus 6?
+
+## u14
+
+! Les animaux
+! Entoure la bonne réponse.
+? 1 one [un oiseau|un chat] :: Quel animal peut voler ?
+? 2 number 10 = 6 :: 4 + 2 = ? circle[4, 2]-0 frame
+x 3 grown-up I could not turn this into a question to tap. Please ask it yourself. :: Le chien a ___ pattes.
+
+## u15
+
+! Now read this one. / Snow falls down on the town.
+? 1 one [Tom|the rain|a cat] :: Who wants to play? {story of 70}
+? 2 one [play|rain|Tom] :: Which word rhymes with day? {story of 70}
+? 3 one [leaves|snow|rain] :: What falls down?

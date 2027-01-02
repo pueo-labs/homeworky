@@ -631,7 +631,16 @@ fn stands_alone(toks: &[Tok], text: &str, around: &Around) -> Result<(), &'stati
     if around.proposal {
         return Ok(());
     }
-    if has_word(toks, &SEEN) {
+    // "Was the frog in the box?" can mean the box of the story.
+    let told = around.story.as_deref().map_or_default(words);
+    let on_paper = |w: &str| {
+        let thing = matches!(w, "box" | "boxes" | "line" | "row" | "next");
+        SEEN.contains(&w) && !(thing && told.iter().any(|t| t == w))
+    };
+    if toks
+        .iter()
+        .any(|t| matches!(t, Tok::Word(w) if on_paper(w)))
+    {
         return Err(PICTURE);
     }
     if around.story.is_none() && has_word(toks, &PEOPLE) {
@@ -1596,10 +1605,12 @@ fn wants_many(toks: &[Tok], explicit: bool) -> Option<bool> {
         })
         .collect::<Option<_>>()?;
     let rest = words.get(1..)?;
+    // "Where did Ben find the frog?" picks nothing.
+    let asked = words.last() == Some(&"?");
     if hands_inside(toks)
         || rest
             .iter()
-            .any(|w| SECOND.contains(w) || PICKING.contains(w))
+            .any(|w| SECOND.contains(w) || !asked && PICKING.contains(w))
     {
         return None;
     }

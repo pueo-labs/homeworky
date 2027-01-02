@@ -1,0 +1,7 @@
+Opposite Day
+
+On Opposite Day, yes means no and no means yes!
+
+1. Is snow hot?   yes   no
+2. Can birds fly?   yes   no
+3. Is a mouse bigger than a horse?   yes   no
