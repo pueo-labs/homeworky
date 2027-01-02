@@ -2971,6 +2971,9 @@ struct JobStatusView {
     citation_support: Option<CitationSupportSummary>,
     claim_check_sheet_count: usize,
     unsupported_claims_count: usize,
+    check_first: Option<Vec<String>>,
+    /// What the list does not cover.
+    check_first_note: Option<String>,
     harness_turns: usize,
     total_elapsed_ms: u64,
     coherence_summary: Option<String>,
@@ -3022,6 +3025,18 @@ impl JobStatusView {
                 self.citation_support
                     .as_ref()
                     .map_or(JsonValue::Null, CitationSupportSummary::to_json),
+            ),
+            (
+                "check_first".into(),
+                self.check_first.as_ref().map_or(JsonValue::Null, |lines| {
+                    JsonValue::Array(lines.iter().map(JsonValue::string).collect())
+                }),
+            ),
+            (
+                "check_first_note".into(),
+                self.check_first_note
+                    .as_ref()
+                    .map_or(JsonValue::Null, JsonValue::string),
             ),
             (
                 "claim_check_sheet_count".into(),
@@ -3090,6 +3105,7 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
     let adaptive_decisions_count = read_adaptive_decisions(&layout).len();
     let citation_support = read_citation_support_summary(&layout);
     let claim_sheet = crate::passages::read_claim_check_sheet(&layout);
+    let trust = crate::trust::TrustReport::read(&layout);
     let claim_check_sheet_count = claim_sheet.len();
     let unsupported_claims_count = claim_sheet
         .iter()
@@ -3170,6 +3186,8 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         adaptive_decisions_count,
         citation_support,
         claim_check_sheet_count,
+        check_first: trust.as_ref().map(crate::trust::TrustReport::items),
+        check_first_note: trust.map(|t| t.note()),
         unsupported_claims_count,
         harness_turns,
         total_elapsed_ms,
@@ -3221,6 +3239,15 @@ fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
             "adaptive_decisions: {}",
             view.adaptive_decisions_count
         );
+    }
+    if let Some(ref lines) = view.check_first {
+        let _ = writeln!(stdout, "check these first:");
+        for line in lines {
+            let _ = writeln!(stdout, "  - {}", sanitize_terminal_text(line));
+        }
+        if let Some(note) = view.check_first_note.as_deref().filter(|n| !n.is_empty()) {
+            let _ = writeln!(stdout, "  {}", sanitize_terminal_text(note));
+        }
     }
     if let Some(ref cs) = view.citation_support {
         let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());

@@ -459,6 +459,10 @@ fn repeated_paragraphs_block_the_checks_and_reach_the_handoff() {
         handoff.contains("Known problem in this draft: duplicate text"),
         "{handoff}"
     );
+    // It opens the handoff, and it is there once.
+    let (top, rest) = handoff.split_once("## About this draft").unwrap();
+    assert!(top.contains("Known problem in this draft"), "{top}");
+    assert!(!rest.contains("Known problem in this draft"), "{rest}");
     let log = fs::read_to_string(j.intake.layout.work_dir().join("harness-session.jsonl")).unwrap();
     assert!(log.contains("checks_passed=false"), "{log}");
 }

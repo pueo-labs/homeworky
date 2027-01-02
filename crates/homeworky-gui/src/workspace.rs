@@ -89,6 +89,8 @@ pub struct GuiJob {
     pub citation_issue_lines: Vec<String>,
     /// Claim Check Sheet counts line (`total / unsupported / uncited`).
     pub claim_check_line: String,
+    /// The "Check these first" list of the handoff, one line per item.
+    pub check_first: Vec<String>,
     /// Top formatted Claim Check Sheet rows (`[status] claim (source)`).
     pub claim_check_items: Vec<String>,
     /// Pi-style A+ agent harness session summary line (`harness-session.jsonl`).
@@ -349,6 +351,7 @@ fn load_one_job(data_dir: &DataDir, job_id: &str) -> Option<GuiJob> {
         citation_support_ok,
         citation_issue_lines,
         claim_check_line,
+        check_first: homeworky::trust::TrustReport::read(&layout).map_or_default(|t| t.lines()),
         claim_check_items,
         harness_session_line,
         timing_summary_line,
