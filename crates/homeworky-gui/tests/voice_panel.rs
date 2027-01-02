@@ -15,7 +15,7 @@ use homeworky::paths::DataDir;
 use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
 use homeworky::retention::Config;
 use homeworky::schema::QuestionsFile;
-use homeworky_gui::voice::{LiveRecording, VoiceBackend, phase, target};
+use homeworky_gui::voice::{LiveRecording, SystemVoice, VoiceBackend, phase, target};
 use homeworky_gui::{GuiState, MainWindow, headless_software_window, wire_callbacks};
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
@@ -38,6 +38,10 @@ struct FakeVoice {
     started: AtomicUsize,
     cancelled: Arc<AtomicBool>,
     language: Mutex<String>,
+    /// The recorder stops by itself, as at the time limit.
+    runs_out: AtomicBool,
+    /// The microphone cannot be opened.
+    broken: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -80,11 +84,14 @@ impl VoiceBackend for FakeVoice {
         })
     }
     fn record(&self) -> Result<Box<dyn LiveRecording>, ListenError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(ListenError::NoRecorder("the microphone is busy".into()));
+        }
         self.started.fetch_add(1, Ordering::SeqCst);
         self.live.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(FakeRecording {
             live: Arc::clone(&self.live),
-            over: false,
+            over: self.runs_out.load(Ordering::SeqCst),
         }))
     }
     fn transcribe(
@@ -155,6 +162,8 @@ impl Desk {
             started: AtomicUsize::new(0),
             cancelled: Arc::default(),
             language: Mutex::default(),
+            runs_out: AtomicBool::default(),
+            broken: AtomicBool::default(),
         });
         let mut state = GuiState::load(data.clone());
         state.voice.backend = Arc::clone(&fake) as Arc<dyn VoiceBackend>;
@@ -463,4 +472,44 @@ fn a_missing_speech_tool_opens_the_setup_panel_and_a_network_address_is_refused(
     assert_eq!(d.win.get_voice_phase(), phase::IDLE);
     let saved = Config::load_or_default(&d.data).expect("config");
     assert_eq!(saved.speech_model, Some(model.display().to_string()));
+
+    // With both files chosen the real backend is ready, and silence never reaches the program.
+    let ready = SystemVoice.prepare(&d.data, "es").expect("ready");
+    assert_eq!((ready.language.as_str(), &ready.model), ("es", &model));
+    let silence = Audio {
+        sample_rate: 16_000,
+        samples: vec![0; 16_000],
+    };
+    assert!(matches!(
+        SystemVoice.transcribe(&ready, &silence, &AtomicBool::new(false)),
+        Err(ListenError::NothingHeard)
+    ));
+}
+
+#[test]
+fn the_time_limit_stops_the_microphone_and_keeps_the_words() {
+    let d = Desk::new(Hears::Words("a long story"));
+    d.fake.runs_out.store(true, Ordering::SeqCst);
+    d.win.invoke_voice_press(target::ASSIGNMENT);
+    d.win.invoke_voice_tick();
+    assert_eq!(d.live(), 0);
+    d.wait();
+    assert_eq!(d.win.get_voice_transcript(), "a long story");
+
+    d.win.set_voice_transcript("  ".into());
+    d.win.invoke_voice_use();
+    assert_eq!(d.win.get_voice_phase(), phase::REVIEW);
+    assert!(d.win.get_voice_message().contains("no words"));
+}
+
+#[test]
+fn a_busy_microphone_says_so_and_settings_stay_reachable() {
+    let d = Desk::new(Hears::Nothing);
+    d.fake.broken.store(true, Ordering::SeqCst);
+    d.win.invoke_voice_press(target::QUIZ);
+    assert_ne!(d.win.get_voice_phase(), phase::LISTENING);
+    assert!(d.win.get_voice_message().contains("the microphone is busy"));
+    d.win.invoke_voice_open_setup();
+    assert_eq!(d.win.get_voice_phase(), phase::SETUP);
+    assert!(d.win.get_voice_message().contains("whisper.cpp"));
 }
