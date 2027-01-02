@@ -227,6 +227,8 @@ fn fits_after(low_part: u32, cur: u32, v: u32, lang: Lang, word: &str) -> bool {
     after_tens && (1..10).contains(&v)
         || lang == Lang::Fr
             && (matches!(low_part, 60 | 80) && (10..20).contains(&v)
+                // `dix-sept`, `dix-huit`, `dix-neuf`.
+                || low_part == 10 && (7..10).contains(&v)
                 || low_part == 4 && word.starts_with("vingt"))
 }
 
@@ -696,6 +698,10 @@ mod tests {
             (
                 "Les quatre-vingt-dix-sept élèves et les soixante et onze autres.",
                 &[97.0, 71.0],
+            ),
+            (
+                "Il y a dix-neuf cas dans les villes et sur la route.",
+                &[19.0],
             ),
             ("Le taux est de dix-huit virgule quatre pour cent.", &[18.4]),
             (

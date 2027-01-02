@@ -665,6 +665,7 @@ fn body_of(draft: &str) -> String {
             let plain = l.trim_start_matches(['*', '#', ' ']).to_lowercase();
             !HEADER_LABELS.iter().any(|h| plain.starts_with(h))
                 && !l.starts_with("_Draft to consider")
+                && !l.starts_with(crate::finish::NOTE_START)
         })
         .collect();
     while lines

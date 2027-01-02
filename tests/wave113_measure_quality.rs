@@ -73,7 +73,8 @@ fn intake(dir: &Temp, text: &str) -> IntakeResult {
     .unwrap()
 }
 
-/// Answers with the given replies in order. `DOWN` fails the call.
+/// Answers with the given replies in order. `DOWN` fails the call, and a reply that starts with
+/// `CUT:` stops at the output limit.
 #[derive(Default)]
 struct Scripted {
     replies: Mutex<Vec<String>>,
@@ -113,13 +114,17 @@ impl RouteAdapter for Scripted {
         if text == "DOWN" {
             return Err(RouteError::Protocol("connection closed".into()));
         }
+        let (text, reason) = match text.strip_prefix("CUT:") {
+            Some(cut) => (cut.to_owned(), "length"),
+            None => (text, "stop"),
+        };
         Ok(ModelReply {
             completion_tokens: Some(text.split_whitespace().count() as u64),
             text,
             host: "127.0.0.1".into(),
             model: req.model.clone(),
             prompt_tokens: Some(10),
-            finish_reason: Some("stop".into()),
+            finish_reason: Some(reason.into()),
         })
     }
 }
@@ -1310,4 +1315,201 @@ fn a_worksheet_honors_an_asked_for_review_and_judge() {
 
     let (_, _, err) = cli(&["run", "no-such-job", "--model", "m", "--review"]);
     assert!(!err.contains("needs --mode agent"), "{err}");
+}
+
+/// One comparison trial of example 27: its draft, handoff, saved record and the whole result table.
+fn chemistry_trial(label: &str, mode: &str, route: &Scripted) -> [String; 4] {
+    let dir = temp(label);
+    let mut wanted = options(mode, 1);
+    wanted.examples = vec!["27".into()];
+    let got = run_comparison(&dir.0, route, &wanted, |_| {}).unwrap();
+    let read = |path: String| fs::read_to_string(dir.0.join(path)).unwrap_or_default();
+    [
+        read(format!("27/{mode}-1/draft.md")),
+        read(format!("jobs/output/e27-{mode}-1-a1/handoff.md")),
+        read(format!("27/{mode}-1/trial.json")),
+        got.render_markdown(),
+    ]
+}
+
+const CUT_REPORT: &str = "CUT:## 3. R\u{e9}actif limitant\n\nIl faut 2 mol de HCl pour 1 mol de Mg. La quantit\u{e9} restante de Mg est 0,04";
+
+#[test]
+fn a_cut_off_answer_goes_on_where_it_stopped() {
+    // The second reply repeats the last words, and is cut off as well.
+    let route = Scripted::new(&[
+        CUT_REPORT,
+        "CUT:restante de Mg est 0,0494 mol.\n\n## 4.",
+        "## 4. Volume\n\nV = 0,98 L.",
+        "No corrections needed.",
+    ]);
+    let [draft, handoff, trial, table] = chemistry_trial("goes-on", "fast", &route);
+    assert!(
+        draft.contains(
+            "La quantit\u{e9} restante de Mg est 0,0494 mol.\n\n## 4. Volume\n\nV = 0,98 L."
+        ),
+        "{draft}"
+    );
+    assert_eq!(draft.matches("restante de Mg").count(), 1, "{draft}");
+    assert!(!draft.contains("Unfinished") && !handoff.contains("Unfinished"));
+    assert!(trial.contains(r#""finish_reason": "stop""#), "{trial}");
+    assert!(table.contains("| 27 | fast | 1 of 1 | 0 of 1 |"), "{table}");
+    // The follow-up sees the assignment and the answer so far.
+    let seen = route.seen.lock().unwrap();
+    assert!(seen[1].user.contains("Mg") && seen[1].user.contains("quantit\u{e9} restante"));
+    // There is room for a whole lab report.
+    assert!(
+        seen[0].max_tokens.unwrap() >= 4_000,
+        "{:?}",
+        seen[0].max_tokens
+    );
+}
+
+#[test]
+fn a_draft_that_stays_cut_off_says_so_in_both_files() {
+    let twice = Scripted::new(&[
+        CUT_REPORT,
+        "CUT:0,0494 mol. Le volume est donc",
+        "CUT:de 0,98 L, et la masse",
+        "No corrections needed.",
+    ]);
+    let down = Scripted::new(&[CUT_REPORT, "DOWN", "No corrections needed."]);
+    for (label, route) in [("stays-cut", &twice), ("no-follow-up", &down)] {
+        let [draft, handoff, trial, table] = chemistry_trial(label, "fast", route);
+        assert!(draft.contains("> **Unfinished draft.**"), "{draft}");
+        assert!(draft.contains("restante de Mg est 0,04"), "{draft}");
+        assert!(handoff.contains("**Unfinished draft.**"), "{handoff}");
+        assert!(trial.contains(r#""finish_reason": "length""#), "{trial}");
+        assert!(table.contains("| 27 | fast | 1 of 1 | 1 of 1 |"), "{table}");
+    }
+}
+
+#[test]
+fn a_plain_call_gets_as_much_room_as_the_fast_path() {
+    let plain = Scripted::new(&["CUT:Une r\u{e9}ponse"]);
+    let [_, _, trial, table] = chemistry_trial("plain-room", "one", &plain);
+    assert!(trial.contains(r#""finish_reason": "length""#), "{trial}");
+    assert!(table.contains("| 27 | one | 1 of 1 | 1 of 1 |"), "{table}");
+    let fast = Scripted::new(&[CUT_REPORT, "CUT:0,0494 mol. Le", "CUT:volume est", "Ok."]);
+    chemistry_trial("fast-room", "fast", &fast);
+    let room = |r: &Scripted, n: usize| -> u64 {
+        let seen = r.seen.lock().unwrap();
+        seen.iter().take(n).filter_map(|q| q.max_tokens).sum()
+    };
+    assert_eq!(room(&plain, 1), room(&fast, 3));
+    // Trials saved before this was recorded do not pass as complete.
+    let dir = temp("old-trial");
+    let old = dir.0.join("14/one-1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(dir.0.join("setup.txt"), "model=m").unwrap();
+    fs::write(
+        old.join("trial.json"),
+        r#"{"example":"14","mode":"one","repeat":1,"error":null,"calls":1,"prompt_tokens":9,"output_tokens":9,"elapsed_ms":9}"#,
+    )
+    .unwrap();
+    fs::write(old.join("draft.md"), DRAFT).unwrap();
+    let table = score_saved(&dir.0).unwrap().render_markdown();
+    assert!(
+        table.contains("| 14 | one | 1 of 1 | not recorded |"),
+        "{table}"
+    );
+}
+
+#[test]
+fn an_agent_section_that_was_cut_off_is_asked_for_again() {
+    let section = |heading: &str, body: &str| {
+        format!(r#"{{"tool":"write_section","args":{{"heading":"{heading}","body":"{body}"}}}}"#)
+    };
+    let (first, second) = (
+        section("1. Mole", "n = 1,20 / 24,3 = 0,0494 mol de Mg."),
+        section("2. Volume", "V = 0,98 L de dihydrog\u{e8}ne."),
+    );
+    let finish = r#"{"tool":"finish_draft","args":{"summary":"ok"}}"#;
+    let count = |s: &Scripted| s.calls();
+
+    // A tool call that never closed must not end the run with one section.
+    let lost = format!("CUT:{}", &second[..second.len() - 20]);
+    let route = Scripted::new(&[&first, &lost, &second, finish, finish, "Ok.", "Ok.", "Ok."]);
+    let [draft, _, trial, _] = chemistry_trial("agent-lost", "agent", &route);
+    assert!(
+        draft.contains("0,0494") && draft.contains("V = 0,98 L"),
+        "{draft}"
+    );
+    assert!(!draft.contains("Unfinished"), "{draft}");
+    assert!(
+        trial.contains(r#""finish_reason": "stop""#),
+        "{} {trial}",
+        count(&route)
+    );
+
+    // A section that is never written again is named.
+    let cut = format!("CUT:{second}");
+    let route = Scripted::new(&[&first, &cut, finish, finish, "Ok.", "Ok.", "Ok."]);
+    let [draft, handoff, trial, _] = chemistry_trial("agent-cut", "agent", &route);
+    assert!(draft.contains("Cut short: 2. Volume."), "{draft}");
+    assert!(handoff.contains("Cut short: 2. Volume."), "{handoff}");
+    assert!(trial.contains(r#""finish_reason": "length""#), "{trial}");
+}
+
+/// Stops every section at the output limit, follow-ups included.
+struct ShortOfRoom;
+
+impl RouteAdapter for ShortOfRoom {
+    fn id(&self) -> &'static str {
+        "short-of-room"
+    }
+    fn kind(&self) -> RouteKind {
+        RouteKind::LocalOpenAi
+    }
+    fn billing(&self) -> BillingPool {
+        BillingPool::Local
+    }
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        let section = req.system.starts_with("Write one deliverable section");
+        Ok(ModelReply {
+            text: if section {
+                "The train saves"
+            } else {
+                "No change."
+            }
+            .into(),
+            host: "127.0.0.1".into(),
+            model: req.model.clone(),
+            prompt_tokens: Some(1),
+            completion_tokens: Some(1),
+            finish_reason: Some(if section { "length" } else { "stop" }.into()),
+        })
+    }
+}
+
+#[test]
+fn cut_off_sections_of_the_staged_pipeline_are_named() {
+    use homeworky::deliver::{
+        ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+        run_pipeline_with_policy_and_progress,
+    };
+    let dir = temp("staged-cut");
+    let job = intake(&dir, DBQ);
+    let done = run_pipeline_with_policy_and_progress(
+        &DataDir::new(dir.0.join("data")),
+        &job.layout,
+        &PipelineRunOptions {
+            writer: (&ShortOfRoom, "m".into()),
+            judge: (&ShortOfRoom, "m".into()),
+            versions: 1,
+            max_loops: 1,
+            voice: VoiceOptions::default(),
+            resume: false,
+        },
+        &PipelinePolicyConfig {
+            mode: ExecutionMode::Classic,
+            ..PipelinePolicyConfig::default()
+        },
+        |_| {},
+    )
+    .unwrap();
+    let draft = fs::read_to_string(done.delivery.deliverable_path).unwrap();
+    let handoff = fs::read_to_string(done.delivery.handoff_path).unwrap();
+    assert!(draft.contains("> **Unfinished draft.**"), "{draft}");
+    assert!(handoff.contains("**Unfinished draft.**"), "{handoff}");
 }

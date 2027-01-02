@@ -60,6 +60,9 @@ pub const MAX_TOOL_CALLS_PER_TURN: usize = 8;
 const MAX_SECTION_BODY_BYTES: usize = 32 * 1024;
 /// Maximum character length of a section heading.
 const MAX_SECTION_HEADING_CHARS: usize = 160;
+/// Output tokens of one agent turn.
+const TURN_TOKENS: u64 = 1_600;
+const FALLBACK_TASK: &str = "Complete the student assignment directly in clean Markdown with '## ' section headings. Cite ONLY real [S1], [S2] local source IDs provided below; never leave blank underscores (___) or emit an Answer Key.";
 /// Maximum number of distinct sections allowed in one job draft.
 const MAX_DRAFT_SECTIONS: usize = 24;
 /// Maximum length of a `read_source` query string.
@@ -2277,6 +2280,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
     );
 
     let mut workspace = DraftWorkspace::load_or_new(layout, &reqs.title);
+    let mut open = crate::finish::OpenParts::load(layout, !workspace.sections.is_empty());
     let has_external_readings = sources.iter().any(|s| s.route != "assignment-brief");
     // The model must see the assignment itself, not only the framing summary. Reserve the rest of
     // the window for tools, draft and repairs.
@@ -2425,7 +2429,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
             messages: messages.clone(),
             tools: static_tools.clone(),
             temperature: cfg.temperature,
-            max_tokens: Some(1_600),
+            max_tokens: Some(TURN_TOKENS),
         }) {
             Ok(r) => {
                 let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2531,11 +2535,33 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
             name: None,
         });
 
+        let cut_off = crate::finish::hit_limit(reply.finish_reason.as_deref());
         if reply.tool_calls.is_empty() {
             // Small local models occasionally output the completed draft prose directly without
             // calling write_section. Capture it safely if workspace is still empty!
             let trimmed = reply.content.trim();
             if !trimmed.is_empty() && workspace.sections.is_empty() {
+                let answer = crate::finish::complete(
+                    adapter,
+                    &cfg.model,
+                    &brief_snapshot,
+                    trimmed.to_owned(),
+                    cut_off,
+                    |err| matches!(err, DraftError::Refusal { .. }),
+                    |user| {
+                        crate::drafting::invoke_and_log(
+                            layout,
+                            "harness",
+                            adapter,
+                            &cfg.model,
+                            FALLBACK_TASK,
+                            user,
+                            cfg.temperature,
+                            TURN_TOKENS,
+                        )
+                    },
+                )?;
+                let trimmed = answer.text.trim();
                 let cleaned = if valid_source_ids.is_empty() {
                     trimmed.to_owned()
                 } else {
@@ -2546,6 +2572,9 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                     let _ = workspace.upsert_section(&reqs.title, &cleaned);
                 } else {
                     workspace.sections = parsed;
+                }
+                if let Some(last) = workspace.sections.last() {
+                    open.wrote(&last.title, answer.cut_off);
                 }
                 let _ = workspace.write_to_disk(layout);
                 let verdict =
@@ -2562,6 +2591,14 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                     ),
                 ));
                 continue;
+            }
+            if cut_off {
+                // A tool call that did not fit never arrives, so this is not a finished draft.
+                open.lost();
+                if turn < max_turns {
+                    messages.push(ChatMessage::text(ChatRole::User, open.request()));
+                    continue;
+                }
             }
             if !workspace.sections.is_empty() {
                 final_summary = if trimmed.is_empty() {
@@ -2683,6 +2720,17 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                         &mut workspace,
                         &healed_tc,
                     );
+                    if tool_out.starts_with("Saved section") {
+                        // Only the last call of a reply can be the one that was cut off.
+                        let ends_early = cut_off && tc_idx + 1 == reply.tool_calls.len();
+                        open.wrote(
+                            healed_args.get_str("heading").unwrap_or_default(),
+                            ends_early,
+                        );
+                        if ends_early {
+                            let _ = write!(tool_out, "\n{}", open.request());
+                        }
+                    }
                     if let Some((kind, detail)) = update_best_snapshot_and_detect_loop(
                         layout,
                         reqs,
@@ -2721,6 +2769,9 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                         &mut workspace,
                         &healed_args,
                     );
+                    if !tool_out.starts_with("error") {
+                        open.edited();
+                    }
                     if let Some((kind, detail)) = update_best_snapshot_and_detect_loop(
                         layout,
                         reqs,
@@ -2763,6 +2814,9 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                     );
                     if workspace.sections.is_empty() && turn < max_turns {
                         "FINISH BLOCKED: draft is still empty. Call write_section to draft the assignment before calling finish_draft.".into()
+                    } else if open.any() && !finish_blocked_once && turn < max_turns {
+                        finish_blocked_once = true;
+                        format!("FINISH BLOCKED. {}", open.request())
                     } else if !verdict.hard_ok && !finish_blocked_once && turn < max_turns {
                         finish_blocked_once = true;
                         format!(
@@ -2830,7 +2884,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
             tool_name: "synthesis_fallback".into(),
         });
         let fallback_sys = format!(
-            "Complete the student assignment directly in clean Markdown with '## ' section headings. Cite ONLY real [S1], [S2] local source IDs provided below; never leave blank underscores (___) or emit an Answer Key.\n\n{}",
+            "{FALLBACK_TASK}\n\n{}",
             profile.bounded_route_context_block(
                 reqs.format_rules.citation_style.as_deref(),
                 reqs.output_mode.map(OutputMode::as_str),
@@ -2840,48 +2894,22 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
             "Write the full completed draft now.\n\n{brief_snapshot}{initial_sources_preview}"
         );
         let started = std::time::Instant::now();
-        let reply = adapter
-            .call(&crate::routes::ModelRequest {
-                system: fallback_sys,
-                user: fallback_user,
-                model: cfg.model.clone(),
-                temperature: cfg.temperature,
-                max_tokens: Some(2_400),
-                json_schema: None,
-            })
-            .map_err(|err| match err {
-                RouteError::Refusal {
-                    host,
-                    model,
-                    reason,
-                } => DraftError::Refusal {
-                    host,
-                    model,
-                    reason,
-                },
-                other => DraftError::Route(other),
-            })?;
+        let answer = crate::drafting::write_to_end(
+            layout,
+            "harness",
+            adapter,
+            &cfg.model,
+            &fallback_sys,
+            &fallback_user,
+            cfg.temperature,
+            crate::finish::draft_room(
+                reqs.format_rules
+                    .word_count_max
+                    .or(reqs.format_rules.word_count_min),
+            ),
+        )?;
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let pt = reply.prompt_tokens.unwrap_or(0);
-        let ct = reply.completion_tokens.unwrap_or(0);
-        let _ = append_ledger_entry_with_meta(
-            &layout.ledger_path(),
-            &LedgerEntry {
-                timestamp_epoch_secs: now_epoch_secs(),
-                job_id: layout.job_id().to_owned(),
-                stage: "harness".into(),
-                route_id: adapter.id().to_owned(),
-                host: reply.host.clone(),
-                model: reply.model.clone(),
-                prompt_tokens: pt,
-                completion_tokens: ct,
-                observed_cost_cents: adapter.observed_call_cost_cents(pt, ct),
-                outcome: CallOutcome::Ok,
-            },
-            Some(elapsed_ms),
-            reply.finish_reason.as_deref(),
-        );
-        let raw_text = reply.text.trim();
+        let raw_text = answer.text.trim();
         let cleaned = if valid_source_ids.is_empty() {
             raw_text.to_owned()
         } else {
@@ -2898,6 +2926,9 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         } else {
             workspace.sections = parsed;
         }
+        if let Some(last) = workspace.sections.last() {
+            open.wrote(&last.title, answer.cut_off);
+        }
         let _ = session.record(
             turns_executed + 1,
             "synthesis_fallback",
@@ -2907,8 +2938,8 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
                 workspace.sections.len()
             ),
             Some(elapsed_ms),
-            reply.prompt_tokens,
-            reply.completion_tokens,
+            None,
+            None,
         );
     }
 
@@ -2948,6 +2979,10 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         });
         final_check = evaluate_draft_checks(layout, reqs, &sources, &JsonValue::Object(Vec::new()));
     }
+
+    let headings: Vec<String> = workspace.sections.iter().map(|s| s.title.clone()).collect();
+    let complete = !open.any();
+    open.save(layout, &headings);
 
     // Persist outline & adaptive decision log so downstream QA, delivery, and digest-verified
     // resume share the exact same durable workspace contract.
@@ -3001,7 +3036,7 @@ pub fn run_student_agent_harness_with_hook<H: HarnessHook>(
         &AdaptiveDecision {
             step: turns_executed.max(1),
             action: AdaptiveAction::Stop {
-                status: if final_check.hard_ok {
+                status: if final_check.hard_ok && complete {
                     StopStatus::ReadyForReview
                 } else {
                     StopStatus::PartialAnswer

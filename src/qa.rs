@@ -805,10 +805,7 @@ fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
 /// Returns `true` when the model stopped because it hit its output token limit.
 #[must_use]
 pub fn is_truncated_reply(reply: &crate::routes::ModelReply) -> bool {
-    reply
-        .finish_reason
-        .as_deref()
-        .is_some_and(|r| r.eq_ignore_ascii_case("length") || r.eq_ignore_ascii_case("max_tokens"))
+    crate::finish::hit_limit(reply.finish_reason.as_deref())
 }
 
 /// Sizes a whole-draft completion budget proportionally to the current draft length while

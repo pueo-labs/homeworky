@@ -25,7 +25,6 @@ use crate::routes::{ModelRequest, RouteAdapter};
 pub const COMPARE_SCHEMA: &str = "homeworky.mode-comparison.v1";
 /// Most plain calls spent to match the agent's output tokens.
 const MAX_CANDIDATES: usize = 8;
-const ONE_CALL_MAX_TOKENS: u64 = 1_800;
 
 /// A way of producing a draft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +136,8 @@ pub struct Trial {
     pub output_tokens: u64,
     /// Wall time of the whole trial.
     pub elapsed_ms: u64,
+    /// Why the writer stopped: `length` when the draft was left unfinished. Older trials have none.
+    pub finish_reason: Option<String>,
 }
 
 impl Trial {
@@ -155,6 +156,12 @@ impl Trial {
             ("prompt_tokens".into(), JsonValue::u64(self.prompt_tokens)),
             ("output_tokens".into(), JsonValue::u64(self.output_tokens)),
             ("elapsed_ms".into(), JsonValue::u64(self.elapsed_ms)),
+            (
+                "finish_reason".into(),
+                self.finish_reason
+                    .as_ref()
+                    .map_or(JsonValue::Null, JsonValue::string),
+            ),
         ])
     }
 
@@ -169,6 +176,7 @@ impl Trial {
             prompt_tokens: val.get_u64("prompt_tokens")?,
             output_tokens: val.get_u64("output_tokens")?,
             elapsed_ms: val.get_u64("elapsed_ms")?,
+            finish_reason: val.get_str("finish_reason").map(str::to_owned),
         })
     }
 }
@@ -273,6 +281,7 @@ pub fn run_comparison(
                     prompt_tokens: 0,
                     output_tokens: 0,
                     elapsed_ms: 0,
+                    finish_reason: None,
                 };
                 let bench = Bench {
                     root,
@@ -329,6 +338,10 @@ struct Bench<'a> {
 impl Bench<'_> {
     fn plain_call(&self, trial: &mut Trial) -> Result<String, String> {
         let f = self.fixture;
+        // As much as the fast path may write, follow-up calls included.
+        let bounds = crate::helpers::extract_length_bounds(f.prompt);
+        let room = crate::finish::draft_room(bounds.word_max.or(bounds.word_min))
+            * (1 + crate::finish::MAX_CONTINUATIONS);
         trial.calls += 1;
         let reply = self
             .adapter
@@ -342,12 +355,13 @@ impl Bench<'_> {
                 user: f.prompt.to_owned(),
                 model: self.model.to_owned(),
                 temperature: 0.3,
-                max_tokens: Some(ONE_CALL_MAX_TOKENS),
+                max_tokens: Some(room),
                 json_schema: None,
             })
             .map_err(|e| e.to_string())?;
         trial.prompt_tokens += reply.prompt_tokens.unwrap_or(0);
         trial.output_tokens += reply.completion_tokens.unwrap_or(0);
+        trial.finish_reason = reply.finish_reason;
         if reply.text.trim().is_empty() {
             return Err("empty reply".into());
         }
@@ -366,15 +380,18 @@ impl Bench<'_> {
         if let Some(first) = Trial::read(&one).filter(|t| t.error.is_none())
             && let Ok(text) = fs::read_to_string(one.join("draft.md"))
         {
-            drafts.push(text);
+            drafts.push((text, first.finish_reason));
             trial.calls = first.calls;
             trial.prompt_tokens = first.prompt_tokens;
             trial.output_tokens = first.output_tokens;
             trial.elapsed_ms = first.elapsed_ms;
         }
         while drafts.is_empty() || trial.output_tokens < budget && drafts.len() < MAX_CANDIDATES {
-            drafts.push(self.plain_call(trial)?);
+            let text = self.plain_call(trial)?;
+            drafts.push((text, trial.finish_reason.take()));
         }
+        let (mut drafts, mut reasons): (Vec<String>, Vec<Option<String>>) =
+            drafts.into_iter().unzip();
         for (n, draft) in drafts.iter().enumerate() {
             write_atomic(
                 &self.dir.join(format!("candidate-{}.md", n + 1)),
@@ -383,6 +400,7 @@ impl Bench<'_> {
             .map_err(|e| e.to_string())?;
         }
         let picked = pick_typical(self.fixture.prompt, &drafts);
+        trial.finish_reason = reasons.swap_remove(picked);
         Ok(drafts.swap_remove(picked))
     }
 
@@ -425,6 +443,8 @@ impl Bench<'_> {
             trial.output_tokens += entry.completion_tokens;
         }
         let run = result.map_err(|e| e.to_string())?;
+        let open = crate::finish::unfinished_parts(&intake.layout);
+        trial.finish_reason = Some(if open.is_empty() { "stop" } else { "length" }.to_owned());
         fs::read_to_string(&run.delivery.deliverable_path).map_err(|e| e.to_string())
     }
 }
@@ -583,7 +603,7 @@ impl Comparison {
     /// Renders one table per example and the totals of each mode.
     #[must_use]
     pub fn render_markdown(&self) -> String {
-        const HEAD: &str = "| Example | Mode | Drafts | Facts present | Only in copied text | Unsupported quantities | Wrong equations | Quotations not found | Within word limit | Output tokens | Seconds |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        const HEAD: &str = "| Example | Mode | Drafts | Cut off | Facts present | Only in copied text | Unsupported quantities | Wrong equations | Quotations not found | Within word limit | Output tokens | Seconds |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         let mut out = format!(
             "# Mode comparison\n\nSetup: `{}`. A cell shows the median, then the lowest and highest value when they differ.\n\n{HEAD}",
             self.setup
@@ -632,9 +652,10 @@ fn row(out: &mut String, example: &str, mode: &str, trials: &[&ScoredTrial]) {
     let facts = scored.first().map_or(0, |q| q.facts_total);
     let _ = writeln!(
         out,
-        "| {example} | {mode} | {} of {} | {} of {facts} | {} | {} | {} | {} | {} | {} | {} |",
+        "| {example} | {mode} | {} of {} | {} | {} of {facts} | {} | {} | {} | {} | {} | {} | {} |",
         scored.len(),
         trials.len(),
+        cut_off(trials),
         over(|q| q.facts_present),
         over(|q| q.facts_copied),
         over(|q| q.unsupported.len()),
@@ -651,9 +672,10 @@ fn total_row(out: &mut String, examples: usize, mode: &str, trials: &[&ScoredTri
     let sum = |f: fn(&QualityReport) -> usize| scored.iter().map(|q| f(q)).sum::<usize>();
     let _ = writeln!(
         out,
-        "| {examples} | {mode} | {} of {} | {} of {} | {} | {} | {} | {} | {} | {} | {} |",
+        "| {examples} | {mode} | {} of {} | {} | {} of {} | {} | {} | {} | {} | {} | {} | {} |",
         scored.len(),
         trials.len(),
+        cut_off(trials),
         sum(|q| q.facts_present),
         sum(|q| q.facts_total),
         sum(|q| q.facts_copied),
@@ -667,6 +689,23 @@ fn total_row(out: &mut String, examples: usize, mode: &str, trials: &[&ScoredTri
             .map(|t| t.trial.elapsed_ms / 1000)
             .sum::<u64>(),
     );
+}
+
+/// How many drafts end at the output limit.
+fn cut_off(trials: &[&ScoredTrial]) -> String {
+    let reasons: Vec<&str> = trials
+        .iter()
+        .filter(|t| t.quality.is_some())
+        .filter_map(|t| t.trial.finish_reason.as_deref())
+        .collect();
+    if reasons.is_empty() {
+        return "not recorded".into();
+    }
+    let cut = reasons
+        .iter()
+        .filter(|r| crate::finish::hit_limit(Some(r)))
+        .count();
+    format!("{cut} of {}", reasons.len())
 }
 
 fn limits(scored: &[&QualityReport]) -> String {

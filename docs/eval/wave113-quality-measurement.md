@@ -1,13 +1,14 @@
 # Wave 113: measuring drafts, fewer false alarms, faster worksheets
 
-Live local runs on January 1, 2027, at $0, with `qwen3.6:35b`, an 8K window and thinking off. The laptop was busy with other work, so treat every time as rough. Samples are small. Some checks were changed after a later code review, and no model ran again after that. Each section says which numbers belong to the earlier checks. No second model family was installed, so no other model judged these drafts, and no person graded them.
+Live local runs on January 1, 2027, at $0, with `qwen3.6:35b`, an 8K window and thinking off. The laptop was busy with other work, so treat every time as rough. Samples are small. Some checks were changed after a later code review. Each section says which numbers belong to the earlier checks. No person graded any draft.
 
 **Results**
 
 - A new measurement credits a sorted word list or a copy of the assignment with at most a quarter of the facts in its own words, on all 29 examples that supply facts. The old keyword score gave a word list 100 on the five assignments tried.
 - Reviewer, on drafts held out until the end, with the checks of that day: false alarms went from 13 to 0. Catches went from 7 of 9 to 6 of 9 on the first run, and to 7 of 9 after one fix that the run exposed. The checks are more careful about dropping findings now, and the current ones have not been measured.
 - A short worksheet took 90 seconds instead of 14 minutes, with every answer right. The second worksheet measured contains a proof, and proofs now keep every stage.
-- Agent mode is still not shown to be better than one plain call.
+- No mode is shown to be best, neither by facts nor by a blind reading of 30 drafts.
+- Answers that stop at the output limit are now continued, or marked as unfinished. Before, two fast drafts were delivered without an end and without a warning.
 
 ## What is measured
 
@@ -30,6 +31,8 @@ Limits, stated plainly:
 - Filler sentences that hold the facts score full marks too.
 - A paraphrase can miss a fact because it uses a word the list does not know. The list for 25 first required the documents' own phrases and was widened after the runs.
 - Only the first 2,000 numbers of a draft are traced. The report says how many were left out.
+- It does not see that a draft stops before its end, or repeats or loses a passage. Comparisons show cut-off drafts in a column of their own.
+- A calculation that goes on in the next line is not followed. In a right answer to 04, two steps (`= -48 + 5` and `= -43`) were listed as not supported.
 - Any figure can be "worked out" from enough others, so this check can miss an invented figure.
 
 The old "rubric scoreboard" is now called **requirement keyword coverage**, because that is what it counts. The old names in code still work, and session logs carry both keys.
@@ -67,6 +70,59 @@ homeworky eval --compare one,fast,agent,agent-review,equal-tokens --examples 14 
 No draft had an unsupported figure, a wrong equation or a quotation that was not in the sources. No draft lost a fact. The reviewed draft copied the zoning sentence, with its three figures, from the assignment without quotation marks, and the reviewer raised nothing about that. These drafts were deleted before the number of copied facts was reported on its own, so the table does not show it.
 
 **This is one assignment and one trial of each mode.** It shows that the command works and what each mode costs. It cannot rank them. More repeats are the next step, and a stopped run continues where it was.
+
+## Five assignments, two drafts each
+
+Examples 14, 18, 25, 26 and 27 with one plain call, the fast path and the agent: 30 drafts, same local model, measured again with the current checks.
+
+| Mode | Drafts | Cut off | Facts present | Only in copied text | Unsupported figures | Words in limit | Output tokens | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| One plain call | 10 | 2 | 69 of 74 | 8 | 0 | 2 of 6 | 9,411 | 980 |
+| Fast path | 10 | 2 | 69 of 74 | 22 | 1 | 5 of 6 | 18,193 | 1,925 |
+| Agent | 10 | 0 | 71 of 74 | 20 | 0 | 5 of 6 | 26,943 | 3,372 |
+
+No draft had a wrong equation or a quotation that is not in the sources. Facts present in each draft:
+
+| Assignment | One plain call | Fast path | Agent |
+| --- | ---: | ---: | ---: |
+| 14, of 7 | 7, 7 | 7, 7 | 7, 7 |
+| 18, of 6 | 5, 6 | 6, 6 | 6, 3 |
+| 25, of 7 | 7, 7 | 7, 7 | 7, 7 |
+| 26, of 9 | 7, 7 | 7, 8 | 9, 9 |
+| 27, of 8 | 8, 8 (both cut off) | 7, 7 (both cut off) | 8, 8 |
+
+"Cut off" counts drafts that stopped at the output limit. **All four plain and fast drafts of 27 were cut off**, yet they hold 7 or 8 of the 8 listed facts. The fact list does not see a missing end. The plain call was stopped by a cap of 1,800 tokens in the test itself, which was unfair to it. The fast path was stopped by its own cap of 1,200 tokens and gave no warning.
+
+Both are fixed. A cut-off answer is now continued, at most twice. If it still has no end, the draft and the handoff say so. The plain call now gets as much room as the fast path. The table shows the drafts from before the fix.
+
+After the fix, example 27 was run again with two drafts for each of the two modes, and worksheet 04 once:
+
+| Example and mode | Drafts | Cut off | Facts present | Output tokens | Seconds |
+| --- | ---: | ---: | ---: | --- | --- |
+| 27, one plain call | 2 | 0 | 8, 8 of 8 | 2,014 and 2,255 | 169 and 195 |
+| 27, fast path | 2 | 0 | 8, 8 of 8 | 2,199 and 2,279 | 228 and 231 |
+| 04, auto (one call) | 1 | 0 | 5 of 5 | 1,001 | 96 |
+
+All five drafts have their end, because the larger room was enough. No live draft needed a continuation, so that part is tested only with scripted replies. These five drafts are not part of the blind reading below.
+
+## Blind reading of the same drafts
+
+Fact counts do not judge a draft, so all 30 were also read. Headers, titles and source tags were removed and the modes were shuffled for each assignment. The reader was one hosted model from a different family than the writer. No person read them. It scored how useful each draft is to the student, from 0 to 10, in two full passes, and the mean is shown. The passes differed by at most 0.5, but the reader says that the second was not truly independent.
+
+| Assignment | One plain call | Fast path | Agent |
+| --- | ---: | ---: | ---: |
+| 14, essay (English) | 6.75, 6.0 | 7.0, 7.25 | 7.0, 6.0 |
+| 18, policy brief (English) | 6.0, 4.5 | 7.0, 7.25 | 3.5, 4.25 |
+| 25, essay (Spanish) | 6.5, 6.0 | 6.0, 8.0 | 4.25, 6.25 |
+| 26, essay (Japanese) | 5.75, 7.25 | 7.0, 5.5 | 6.75, 7.75 |
+| 27, lab report (French) | 4.75, 6.75 (both cut off) | 4.0, 3.5 (both cut off) | 9.0, 8.0 |
+| **Mean** | **6.03** | **6.25** | **6.28** |
+| **Mean without 27** | **6.09** | **6.88** | **5.72** |
+
+- **No mode is shown to be best.** Five assignments with two drafts each are too few, and the order changes when 27 is left out.
+- Agent drafts kept the word limit more often than plain calls, and were the only complete ones on 27.
+- Agent drafts were the worst on 18. Revision had duplicated or deleted required text there.
+- The fact counts are not a safe sign of that. The lowest scored draft of all those with an end, an agent draft of 18, has all six facts. The other agent draft of 18 has three.
 
 ## Reviewer
 
