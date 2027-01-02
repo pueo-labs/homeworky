@@ -1,7 +1,8 @@
 //! Defects that a review found, and lines that must not keep a page from a child.
 
 use homeworky::early::{
-    Answer, Card, Checked, Help, Stand, Task, Worksheet, proposed, read_worksheet, understand,
+    Answer, Card, Checked, Help, Stand, Task, Worksheet, is_useful, proposed, read_worksheet,
+    understand,
 };
 
 const KEEP: fn(&Card) -> bool = |c| matches!(c.stand, Stand::Kept(_));
@@ -446,4 +447,10 @@ fn common_directions_give_questions() {
         offered("Answer the questions about the story.\n\n1. Do cats sleep?   yes   no\n").len(),
         0
     );
+}
+
+#[test]
+fn a_model_is_offered_only_when_something_is_kept() {
+    assert!(!is_useful(&read_worksheet("1. Is a dog big or small?\n")));
+    assert!(is_useful(&read_worksheet("1. The sky is ___ and blue.\n")));
 }

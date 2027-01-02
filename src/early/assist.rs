@@ -51,10 +51,11 @@ fn not_heard(card: &Card) -> Option<&str> {
     card.above.lines().find(|l| kind(l) == Kind::Unknown)
 }
 
-/// Whether there is a question that a local model could write better.
+/// Whether there is a question that the child does not get and a local model could write better.
 #[must_use]
 pub fn is_useful(sheet: &Worksheet) -> bool {
-    sheet.cards.iter().any(wants_help)
+    let kept = |c: &&Card| matches!(c.stand, Stand::Kept(_));
+    sheet.cards.iter().filter(kept).any(wants_help)
 }
 
 /// What to ask a model on this computer about the worksheet `text`, which `sheet` was read from.
