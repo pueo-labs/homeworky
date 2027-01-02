@@ -117,7 +117,8 @@ fn start_loopback_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
     let call_count = Arc::new(AtomicUsize::new(0));
     let count_clone = Arc::clone(&call_count);
     let handle = thread::spawn(move || {
-        for _ in 0..16 {
+        // 16 requests, and one question about the model.
+        for _ in 0..17 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
@@ -126,6 +127,13 @@ fn start_loopback_server() -> (u16, Arc<AtomicUsize>, thread::JoinHandle<()>) {
             let req_text = String::from_utf8_lossy(&buf[..n]);
             if req_text.contains("STOP_SERVER") {
                 break;
+            }
+            // Like a server that is not Ollama, it has no page about the model.
+            if req_text.starts_with("POST /api/show") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
             }
             count_clone.fetch_add(1, Ordering::Relaxed);
 
