@@ -39,6 +39,9 @@ The packaged MCP profile is limited to deterministic math, SI and table checks o
    - `homeworky research --job <job-id> [--preview] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--nemalo-root <dir> --nemalo-query "<q>"]` (optional preview, dated web evidence, or read-only local Nemalo library lookup)
    - `homeworky course remember <course-id> --job <job-id>`
    - `homeworky retune <job-id> --feedback "<one-line adjustment>" [--source-changed <S<n>>...] [--mode auto|fast|agent|classic] [--max-turns <n>]`
+   - `homeworky check --formulas <draft.md>` (works out calculations written in math notation again and lists mismatches)
+   - `homeworky figure <spec.json> [--out <file.svg>]` (draws an exact graph, number line, shape or diagram; `--list` names the kinds and `--example <kind>` prints a spec to start from)
+   - `homeworky listen --file <speech.wav>` (turns speech into text on this computer with `whisper-cli`)
    - `homeworky quiz <job-id> [--sheet | --interactive] [--tone plain|chill|hype|unhinged]`
    - `homeworky tutor <job-id> [--plain | --buddy <pip|byte|nibble|kitsune>] [--course <id>] [--interactive | --hint | --example | --practice]` (optional secondary tutor with in-session BKT mastery and `LearnLM` pedagogy checks; memory stays session-only unless approved in `tutor-notes/`)
    - `homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>]]`
