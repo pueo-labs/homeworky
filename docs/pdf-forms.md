@@ -34,21 +34,25 @@ cargo run -p homeworky-docs --example fill_pdf -- worksheet.pdf answers.json out
 An answer in the wrong box is worse than one on an extra page. So an answer is written in only when the printed question, the position of the box and the name of the box in the form all fit together. In every other case it goes on an answer page that repeats the question, and the notes say why. Some examples:
 
 - A box printed under question 1 but named `Answer2` is left empty.
-- Boxes for a score, points, comments, a teacher, a parent or a due date are left empty.
+- Boxes for a score, points, comments, a teacher, a parent or a due date are left empty. So is every box in a column with such a heading, and a blank followed by `/ 5` or `out of 4`.
+- One box beside several questions is left empty.
 - A question with several boxes is filled only when the answer names them, such as `a) 4; b) 5` or `x = 3, y = 5`. An answer such as `6, 10` for two blanks goes on an answer page.
-- A choice is ticked or circled only when the answer is one of the printed choices and it is clear which side the labels are on.
+- A choice is ticked or circled only when the answer is one of the printed choices and it is clear which side the labels are on. If the answer is `A` and the choices are `A) O` and `B) A`, neither is marked.
+- Words are never written into a figure or a space for a drawing, for example when a question says "draw" or "shade", or asks about a rectangle and there is an empty outline below it.
 - The name and the date go only on a line for the student's own name or today's date, above the first question.
 
-What an answer says is never changed. Only the number of the question, bold marks and a repeated question are left out.
+What an answer says is never changed. Only the number of the question, bold marks and a repeated question are left out. An answer that the draft's answer list had to shorten is not written at all.
+
+If the draft has no answer for a question, its box stays empty, the file is called `partly-filled` and the notes name the question. The same happens when no questions were found and only the name and date were written.
 
 ## What does not work
 
 - **Scanned or rotated pages** have no text positions to rely on, so answers go on answer pages.
-- **Tables** drawn on a page without form fields are not filled in cell by cell.
+- **Tables** work when they are form fields with one answer box per question. Tables drawn on a page without form fields are not filled in cell by cell.
 - **Boxes above their question** are left empty, because they look the same as boxes below the question before.
 - **Questions without a printed number** are filled only when the form itself describes the box with the same words.
 - **Answers with several lines** are not squeezed into a box for one line.
-- **Letters.** Western and Central European letters, Greek and common math signs are drawn. Japanese, Chinese, Korean, Arabic, Hebrew, Cyrillic and emoji are not. Such an answer is left out of the PDF and listed in the notes. Raised digits other than 1, 2 and 3 are written like `x^4`.
+- **Letters.** Western and Central European letters, Greek and common math signs are drawn. Japanese, Chinese, Korean, Arabic, Hebrew, Cyrillic and emoji are not. Such an answer is left out of the PDF and listed in the notes. Raised digits other than 1, 2 and 3 are written like `x^4`, and lowered digits like `log_2 8`, except in chemical formulas such as `H2O`.
 - **Boxes that already hold text or a choice**, read-only boxes and signature boxes are left alone.
 - **Form scripts** do not run, so a total that the form calculates does not update until a viewer recalculates it.
 

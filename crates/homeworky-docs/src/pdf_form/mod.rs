@@ -382,7 +382,7 @@ pub fn fill_job_worksheet(
     answers: &PdfAnswers,
     only_if_in_place: bool,
 ) -> Result<Option<FilledWorksheet>, DocError> {
-    let restored = with_line_breaks(answers, output_dir);
+    let restored = as_in_the_draft(answers, output_dir);
     let answers = &restored;
     let mut best: Option<(Vec<u8>, PdfFillReport)> = None;
     let mut problem = refuse("There is no PDF to fill in.");
@@ -426,11 +426,12 @@ pub fn fill_job_worksheet(
     }))
 }
 
-/// Puts back the line breaks that `answers.json` stores as " | ".
+/// Puts back the line breaks that `answers.json` stores as " | ", and takes the question number
+/// off a lone answer.
 ///
-/// The draft next to it shows which ones are part of an answer, as in P(A | B). Without the
+/// The draft next to it shows which marks are part of an answer, as in P(A | B). Without the
 /// draft nothing is changed.
-fn with_line_breaks(answers: &PdfAnswers, output_dir: &Path) -> PdfAnswers {
+fn as_in_the_draft(answers: &PdfAnswers, output_dir: &Path) -> PdfAnswers {
     const MARK: &str = " | ";
     let mut out = answers.clone();
     let draft = output_dir.join("filled-draft.md");
@@ -455,6 +456,18 @@ fn with_line_breaks(answers: &PdfAnswers, output_dir: &Path) -> PdfAnswers {
         if pieces.len() > 1 && lines.iter().all(|l| draft.contains(l.as_str())) {
             answer.answer = lines.join("\n");
         }
+    }
+    // In a numbered list "2. y = 9" is the answer to question 2. Below a heading, a lone "1.
+    // April" can be a date.
+    let list = !draft.iter().any(|l| l.starts_with("## "));
+    let several = out.answers.len() > 1;
+    let mut filled = (1..)
+        .zip(&mut out.answers)
+        .filter(|(_, a)| !a.answer.trim().is_empty());
+    if let (true, Some((number, lone)), None) = (list && several, filled.next(), filled.next())
+        && let Some(text) = matching::without_number(&lone.answer, number).map(str::to_owned)
+    {
+        lone.answer = text;
     }
     out
 }

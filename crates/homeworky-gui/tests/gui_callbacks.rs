@@ -76,7 +76,9 @@ fn export_and_wait(win: &MainWindow) -> SharedString {
     for _ in 0..600 {
         let events = std::mem::take(&mut *EVENTS.lock().expect("events"));
         if !events.is_empty() {
-            events.into_iter().for_each(|event| event());
+            for event in events {
+                event();
+            }
             return win.get_status_message();
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
