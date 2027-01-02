@@ -7,6 +7,7 @@
 mod export;
 mod fields;
 mod grid;
+mod labels;
 mod layout;
 mod matching;
 mod owner;
@@ -102,7 +103,7 @@ impl PdfAnswers {
                 .iter()
                 .map(|item| PdfAnswer {
                     id: text(item, "task_id"),
-                    prompt: text(item, "prompt"),
+                    prompt: labels::with_label(item, &text(item, "prompt")),
                     answer: text(item, "proposed_answer"),
                 })
                 .collect(),
@@ -126,7 +127,7 @@ pub enum PdfItem {
     Name,
     /// The date.
     Date,
-    /// The answer with this position in [`PdfAnswers::answers`].
+    /// An answer, by its position. The lettered parts of one question count as one answer.
     Answer(usize),
 }
 
@@ -339,13 +340,29 @@ fn labels(map: &Map, answers: &[PdfAnswer]) -> Vec<String> {
         .collect();
     let words = |index: usize| {
         let line = answers[index].prompt.lines().next().unwrap_or_default();
+        let line = matching::question_label(line).map_or(line, |l| &line[l.at..]);
         let line: String = line.replace('_', "").trim().chars().take(40).collect();
         line.trim_end().to_owned()
     };
     let part = |index: usize| map.matched[index].and_then(|a| map.section_of(a));
+    // The number that the draft's list has for a question that was not found on the page.
+    let own_name = |index: usize| {
+        let label = matching::question_label(&answers[index].prompt)?;
+        let letter = label.part.map_or_default(String::from);
+        Some(format!("Question {}{letter}", label.number))
+    };
     (0..answers.len())
         .map(|index| {
             let Some(name) = &names[index] else {
+                if let Some(own) = own_name(index)
+                    && !names.iter().flatten().any(|n| *n == own)
+                    && (0..answers.len())
+                        .filter(|i| own_name(*i).as_ref() == Some(&own))
+                        .count()
+                        == 1
+                {
+                    return own;
+                }
                 let taken = map
                     .anchors
                     .iter()
@@ -393,9 +410,13 @@ fn prepare(label: String, answer: &PdfAnswer, text: String) -> Item {
             "It uses characters this tool cannot draw in a PDF ({some}). Copy it from the draft."
         )
     });
+    // "Question 3" does not need "3." in front of its text as well.
+    let printed = matching::question_label(&answer.prompt)
+        .filter(|l| label.starts_with(&format!("Question {}", l.number)));
+    let prompt = printed.map_or(answer.prompt.as_str(), |l| &answer.prompt[l.at..]);
     Item {
         label,
-        prompt: answer.prompt.clone(),
+        prompt: prompt.to_owned(),
         text,
         drawn,
         undrawable,
@@ -469,6 +490,7 @@ fn as_in_the_draft(answers: &PdfAnswers, output_dir: &Path) -> (PdfAnswers, bool
     let mut out = answers.clone();
     let draft = output_dir.join("filled-draft.md");
     let Ok(draft) = read_bounded_text_file(&draft, MAX_TEXT_FILE_BYTES) else {
+        labels::join_parts(&mut out.answers);
         return (out, false);
     };
     let draft: BTreeSet<&str> = draft.lines().map(str::trim).collect();
@@ -493,6 +515,7 @@ fn as_in_the_draft(answers: &PdfAnswers, output_dir: &Path) -> (PdfAnswers, bool
     // In a numbered list "2. y = 9" is the answer to question 2. Below a heading, a lone "1.
     // April" can be a date.
     let listed = !draft.iter().any(|l| l.starts_with("## "));
+    labels::join_parts(&mut out.answers);
     (out, listed)
 }
 
@@ -1137,8 +1160,11 @@ impl Filler<'_> {
         {
             return None;
         }
-        let mut hits =
-            (0..self.prompts.len()).filter(|i| matching::compact(&self.prompts[*i]) == tip);
+        let mut hits = (0..self.prompts.len()).filter(|i| {
+            let prompt = self.prompts[*i].as_str();
+            let at = matching::question_label(prompt).map_or(0, |l| l.at);
+            matching::compact(&prompt[at..]) == tip
+        });
         let (Some(index), None) = (hits.next(), hits.next()) else {
             return None;
         };

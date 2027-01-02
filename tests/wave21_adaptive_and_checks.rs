@@ -109,7 +109,7 @@ fn short_worksheet_intake(tag: &str, job_id: &str) -> (DataDir, homeworky::intak
         ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
-    let intake = run_intake(
+    let mut intake = run_intake(
         &data,
         &profile,
         &IntakeRequest {
@@ -128,6 +128,14 @@ fn short_worksheet_intake(tag: &str, job_id: &str) -> (DataDir, homeworky::intak
         },
     )
     .expect("intake");
+    // A sheet with a known question is answered in one call. These tests need the full pipeline,
+    // which still runs when intake found none.
+    assert_eq!(intake.requirements.tasks.len(), 1);
+    intake.requirements.tasks.clear();
+    intake
+        .requirements
+        .write_to_file(&intake.layout.requirements_path())
+        .expect("write requirements");
     (data, intake)
 }
 

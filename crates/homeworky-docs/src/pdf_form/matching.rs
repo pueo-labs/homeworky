@@ -536,13 +536,15 @@ pub(super) fn clean_answers(
     let printed = |index: usize| numbers.get(index).copied().flatten();
     let label = |index: usize| {
         let own = u32::try_from(index + 1).ok();
-        let number = printed(index).map(|(n, _)| n).or(own)?;
+        let number = printed(index).or(own.map(|n| (n, None)))?;
         without_number(answers[index].0, number)
     };
     let filled = || {
         (0..answers.len()).filter(|i| {
             let (answer, _) = answers[*i];
-            !answer.trim().is_empty() && other_number(answer, printed(*i)).is_none()
+            // "a) 4" has the letter of its part, and says nothing about the number.
+            let lettered = strip_letter(answer).0 == Some('a') && answer.contains("\nb) ");
+            !answer.trim().is_empty() && !lettered && other_number(answer, printed(*i)).is_none()
         })
     };
     // One numbered answer alone could be a date such as "1. April".
@@ -571,15 +573,19 @@ pub(super) fn other_number(answer: &str, printed: Option<Number>) -> Option<u32>
     (!same && !product).then_some(own.number)
 }
 
-/// The rest of an answer that starts with question number `number`.
-fn without_number(answer: &str, number: u32) -> Option<&str> {
+/// The rest of an answer that starts with this question number, with or without its letter.
+fn without_number(answer: &str, (number, part): Number) -> Option<&str> {
     let answer = answer.trim();
-    ["**N.**", "**N)**", "N.", "N)"].iter().find_map(|form| {
-        answer
-            .strip_prefix(form.replace('N', &number.to_string()).as_str())
-            .filter(|rest| rest.starts_with(char::is_whitespace))
-            .map(str::trim)
-            .filter(|rest| !rest.is_empty())
+    let lettered = part.map(|letter| format!("{number}{letter}"));
+    let names = [Some(number.to_string()), lettered];
+    names.iter().flatten().find_map(|name| {
+        ["**N.**", "**N)**", "N.", "N)"].iter().find_map(|form| {
+            answer
+                .strip_prefix(form.replace('N', name).as_str())
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+                .map(str::trim)
+                .filter(|rest| !rest.is_empty())
+        })
     })
 }
 

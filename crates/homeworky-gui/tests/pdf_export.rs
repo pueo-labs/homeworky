@@ -297,7 +297,91 @@ fn ordinary_sheets_go_all_the_way_from_pdf_to_filled_copy() {
             &[],
         ),
     ];
-    for (tag, lines, draft, file, notes) in cases {
+    check(&cases);
+}
+
+/// The same with the numbers of the sheet: several on a row, left out, odd, bare or with parts.
+#[test]
+fn answers_stay_at_their_printed_number_from_pdf_to_filled_copy() {
+    let cases: [Case; 5] = [
+        (
+            "rows",
+            &[
+                (740, "Math Worksheet"),
+                (700, "1. 3 + 4 = ________   2. 5 + 1 = ________"),
+                (660, "3. 2 + 8 = ________   4. 9 + 9 = ________"),
+            ],
+            "1. 7\n2. 6\n3. 10\n4. 18\n",
+            "math-filled.pdf",
+            &[
+                "Question 1: page 1, '7'",
+                "Question 2: page 1, '6'",
+                "Question 3: page 1, '10'",
+                "Question 4: page 1, '18'",
+            ],
+        ),
+        (
+            "left-out",
+            &[
+                (740, "Spanish Worksheet"),
+                (700, "1. ser (yo) ________   2. ser (ella) ________"),
+                (660, "3. ir (yo) ________   4. ir (ella) ________"),
+            ],
+            "1. soy\n2. es\n4. va\n",
+            "math-partly-filled.pdf",
+            // The answer after the missing one stays at its own number.
+            &[
+                "Question 2: page 1, 'es'",
+                "Question 4: page 1, 'va'",
+                "- Question 3",
+            ],
+        ),
+        (
+            "odd",
+            &[
+                (740, "Math Worksheet. Odd problems only."),
+                (700, "1. 7 x 8 = ________"),
+                (670, "3. 9 x 6 = ________"),
+                (640, "5. 12 x 4 = ________"),
+            ],
+            "1. 56\n3. 54\n5. 48\n",
+            "math-filled.pdf",
+            &["Question 3: page 1, '54'", "Question 5: page 1, '48'"],
+        ),
+        (
+            "spelling",
+            &[
+                (740, "Spelling Worksheet"),
+                (700, "1. ________________   4. ________________"),
+                (660, "2. ________________   5. ________________"),
+                (620, "3. ________________   6. ________________"),
+            ],
+            "1. because\n2. friend\n3. school\n4. people\n5. thought\n6. enough\n",
+            "math-filled.pdf",
+            &[
+                "Question 2: page 1, 'friend'",
+                "Question 4: page 1, 'people'",
+            ],
+        ),
+        (
+            "parts",
+            &[
+                (740, "Exit Ticket Worksheet"),
+                (700, "1. What is the slope of y = 3x + 2? ________"),
+                (670, "2. A line passes through two points."),
+                (650, "a) Find the slope. ________"),
+                (630, "b) Find the height at zero. ________"),
+            ],
+            "1. 3\n2. a) 2; b) 1\n",
+            "math-filled.pdf",
+            &["Question 1: page 1, '3'", "Question 2: page 1, 'a) 2 b) 1'"],
+        ),
+    ];
+    check(&cases);
+}
+
+fn check(cases: &[Case]) {
+    for &(tag, lines, draft, file, notes) in cases {
         let root = temp_root(tag);
         let (exported, output, _) = run_draft(&root, "sheet.pdf", &printed(lines), draft);
         assert_eq!(exported.expect("export"), output.join(file), "{tag}");

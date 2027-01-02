@@ -1414,8 +1414,26 @@ fn build_section_task_block(
         return String::new();
     }
     let mut out = String::from("Exact assignment items for this section:\n");
+    let by_label =
+        crate::pairing::is_answered_by_label(reqs) && crate::pairing::has_labels(&reqs.tasks);
+    let labels = crate::pairing::expected_labels(&reqs.tasks);
+    let parts = crate::pairing::needs_parts(&labels);
     for task in matched {
-        let _ = writeln!(out, "- [{}] {}", task.id, task.description);
+        let label = reqs.tasks.iter().position(|t| t.id == task.id);
+        match label.map(|at| &labels[at]).filter(|_| by_label) {
+            Some(label) if parts => {
+                let _ = writeln!(out, "- {label}. {}", task.description);
+            }
+            Some(label) => {
+                let _ = writeln!(out, "- {}. {}", label.short(), task.description);
+            }
+            None => {
+                let _ = writeln!(out, "- [{}] {}", task.id, task.description);
+            }
+        }
+    }
+    if by_label {
+        out.push_str("Start the answer to each item on a new line with the label of the item, exactly as it stands here. Start no other line with a number.\n");
     }
     out.push('\n');
     out

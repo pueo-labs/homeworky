@@ -21,6 +21,8 @@ Before the PDF is saved, the app lists every answer that is on the worksheet, su
 
 The notes have the same list. Check the sheet before handing it in.
 
+When the app is not sure what kind of work an assignment is, it asks. The PDF is filled only if the answer is to fill in the sheet.
+
 If no answer has a clear place on the PDF, or the draft has no answers for it, the export is the whole draft as a Word file and not a PDF with only your name on it.
 
 You can export again at any time. A filled file or its notes that you changed is never overwritten: the new export gets a number, such as `<job-id>-filled-2.pdf`. An earlier export that nobody changed is replaced. If the new one has a different name, the earlier one is renamed to `<job-id>-older-copy.pdf`.
@@ -64,7 +66,7 @@ If the draft has no answer for a question, or the worksheet prints a question th
 
 - **Scanned or rotated pages** have no text positions to rely on, so answers go on answer pages.
 - **Tables** work when they are form fields with one answer box per question. A table drawn on a page without form fields is filled only when each row has a numbered question first and one empty cell last, as under `Question` and `Your answer`.
-- **Lists with only numbers**, as for a spelling test, are filled when they are in one column or the draft's questions keep their numbers.
+- **Lists with only numbers**, as for a spelling test, are filled when they are in one column or the numbers in the draft's answer list are the printed ones.
 - **Boxes above their question** are left empty, because they look the same as boxes below the question before.
 - **Lines to measure, number lines, timelines and single small boxes** are treated as figures, so those answers go on an answer page.
 - **Questions without a printed number** are filled only when the form itself describes the box with the same words.

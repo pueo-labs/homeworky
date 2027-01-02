@@ -6,7 +6,7 @@
 mod pdf_fixtures;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use homeworky_docs::pdf::extract_pdf;
@@ -50,6 +50,7 @@ fn fill(mut sheet: Sheet, list: &[(&str, &str)]) -> Filled {
     fs::create_dir_all(&dir).expect("mkdir");
     let source = dir.join("sheet.pdf");
     sheet.save(&source);
+    let source = [source];
     let answer = |(prompt, answer): &(&str, &str)| PdfAnswer {
         id: String::new(),
         prompt: (*prompt).into(),
@@ -60,7 +61,41 @@ fn fill(mut sheet: Sheet, list: &[(&str, &str)]) -> Filled {
         date: Some("May 9".into()),
         answers: list.iter().map(answer).collect(),
     };
-    let saved = WorksheetDraft::prepare(&[source], &dir.join("out"), "job", &answers, false)
+    save(&source, &dir, &answers)
+}
+
+/// Fills a sheet from an `answers.json` whose items are number, letter, prompt and answer.
+fn fill_labeled(mut sheet: Sheet, list: &[(&str, &str, &str, &str)]) -> Filled {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("homeworky-labels-{}-{n}", std::process::id()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let source = dir.join("sheet.pdf");
+    sheet.save(&source);
+    let items: Vec<String> = list
+        .iter()
+        .map(|(number, sub, prompt, answer)| {
+            let sub = if sub.is_empty() {
+                "null".to_owned()
+            } else {
+                format!("{sub:?}")
+            };
+            format!(
+                "{{\"label\": {{\"part\": null, \"number\": {number:?}, \"sub\": {sub}}}, \
+                 \"prompt\": {prompt:?}, \"proposed_answer\": {answer:?}}}"
+            )
+        })
+        .collect();
+    let raw = format!("{{\"answers\": [{}]}}", items.join(","));
+    save(
+        &[source],
+        &dir,
+        &PdfAnswers::from_answers_json(&raw).expect("json"),
+    )
+}
+
+fn save(source: &[PathBuf], dir: &Path, answers: &PdfAnswers) -> Filled {
+    let saved = WorksheetDraft::prepare(source, &dir.join("out"), "job", answers, false)
         .expect("fill")
         .expect("worksheet")
         .save()
@@ -71,7 +106,7 @@ fn fill(mut sheet: Sheet, list: &[(&str, &str)]) -> Filled {
         text: extract_pdf(&saved.path).expect("text").text,
         report: saved.report,
     };
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir);
     filled
 }
 
@@ -535,4 +570,86 @@ fn a_heading_over_the_boxes_says_what_they_are_for() {
     // The date line of the page is not such a heading.
     let (sheet, list) = boxes_below("Date:");
     assert_eq!(fill(sheet, &list).answers(), ["apple", "banana", "kiwi"]);
+}
+
+#[test]
+fn lettered_parts_kept_as_separate_questions_find_their_blanks() {
+    let sheet = || {
+        lines(&[
+            (700, "1. Use the fraction 6/8."),
+            (676, "a) Simplify it. __________"),
+            (652, "b) Write it as a decimal. __________"),
+            (628, "2. What is 1/2 + 1/4? __________"),
+        ])
+    };
+    let stem = "(This is part a of: Use the fraction 6/8.)";
+    let a = format!("Simplify it. __________\n{stem}");
+    let b = format!(
+        "Write it as a decimal. __________\n{}",
+        stem.replace("part a", "part b")
+    );
+    let list = |first, second| {
+        [
+            ("1", "a", a.as_str(), first),
+            ("1", "b", b.as_str(), second),
+            ("2", "", "What is 1/2 + 1/4? __________", "2. 3/4"),
+        ]
+    };
+    let filled = fill_labeled(sheet(), &list("1. a) 3/4", "b) 0.75"));
+    assert_eq!(filled.answers(), ["a) 3/4 b) 0.75", "3/4"]);
+    assert_eq!(filled.file, "job-filled.pdf");
+    // One part is missing, or carries the letter of the other one.
+    for (first, second) in [("1. a) 3/4", ""), ("b) 0.75", "a) 3/4")] {
+        let filled = fill_labeled(sheet(), &list(first, second));
+        assert_eq!(filled.answers(), [""; 0], "{first} {second}");
+        assert_ne!(filled.file, "job-filled.pdf");
+    }
+}
+
+#[test]
+fn a_printed_number_from_the_draft_finds_a_line_without_words() {
+    let sheet = || {
+        let mut s = lines(&[(700, "1. ____"), (660, "2. ____"), (620, "3. ____")]);
+        for (at, y) in [(4, 700), (5, 660), (6, 620)] {
+            s.text(330, y, 12, &format!("{at}. ______________"));
+        }
+        s
+    };
+    let words = ["because", "friend", "school", "people", "thought", "enough"];
+    let numbers = ["1", "2", "3", "4", "5", "6"];
+    let mut list: Vec<(&str, &str, &str, &str)> = (0..6)
+        .map(|i| (numbers[i], "", "______________", words[i]))
+        .collect();
+    let filled = fill_labeled(sheet(), &list);
+    for (number, word) in numbers.iter().zip(words) {
+        assert_eq!(filled.at(&format!("Question {number}")), Some(word));
+    }
+    // An answer that has no place keeps the number of its question.
+    let other = ("12", "", "What is a noun?", "a naming word");
+    let report = fill_labeled(sheet(), &[list[0], list[1], other]).report;
+    let named = report.on_answer_pages.iter().map(|n| n.label.as_str());
+    assert!(named.clone().any(|l| l == "Question 12"), "{report:?}");
+    // Two answers for one number: neither is certain.
+    list[1].0 = "1";
+    let filled = fill_labeled(sheet(), &list);
+    assert_eq!(filled.at("Question 1"), None);
+    assert_eq!(filled.at("Question 2"), None);
+}
+
+#[test]
+fn a_number_with_its_letter_is_not_written_into_the_blank() {
+    let sheet = lines(&[
+        (700, "1a. Name a planet. ____"),
+        (660, "1b. Name a moon. ____"),
+        (620, "2. Name a star. ____"),
+    ]);
+    let list = [
+        ("1", "a", "Name a planet. ____", "1a. Mars"),
+        ("1", "b", "Name a moon. ____", "1b) Titan"),
+        ("2", "", "Name a star. ____", "2. Vega"),
+    ];
+    assert_eq!(
+        fill_labeled(sheet, &list).answers(),
+        ["Mars", "Titan", "Vega"]
+    );
 }
