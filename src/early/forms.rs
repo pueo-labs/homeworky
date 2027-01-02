@@ -683,7 +683,9 @@ fn is_known(text: &str, story: Option<&str>) -> bool {
         .filter(|w| !w.is_empty())
         .collect();
     let lower: Vec<String> = all.iter().map(|w| w.to_lowercase()).collect();
-    if told.is_none() && lower.iter().any(|w| PAST.contains(&w.as_str())) {
+    // "What did you like today?" asks the child. "What did Tom lose?" asks about a story.
+    let asks_child = lower.iter().any(|w| w == "you" || w == "your");
+    if told.is_none() && !asks_child && lower.iter().any(|w| PAST.contains(&w.as_str())) {
         return false;
     }
     // "Circle the fruits" means the choices.

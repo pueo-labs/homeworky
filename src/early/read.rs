@@ -22,7 +22,7 @@ const MAX_PART: usize = 16;
 const MAX_TIDY: usize = 4 * 1024;
 
 const LOOK_FIRST: &str =
-    "The page has a line that I do not understand. It may change this question. Please look.";
+    "A line on the page may change this one, and I do not understand that line. Please look.";
 const OTHER_LANGUAGE: &str =
     "I can only ask questions in English for now. Please ask this one yourself.";
 const NO_NUMBER: &str =

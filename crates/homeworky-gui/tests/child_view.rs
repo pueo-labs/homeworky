@@ -790,11 +790,11 @@ fn earlier_answers_are_listed_after_the_worksheet_changed() {
     let rows = d.page().get_rows();
     assert_eq!(rows.row_count(), 2);
     let row = rows.row_data(1).expect("row");
-    assert!(row.old && row.question.contains("2 + 3") && row.child.contains("chose 5"));
+    assert!(row.old && row.source.contains("2 + 3") && row.child.contains("chose 5"));
     assert!(
         d.page()
             .get_summary()
-            .contains("before the worksheet changed: 1")
+            .contains("before the questions changed: 1")
     );
     d.look("61-earlier");
 }
@@ -876,4 +876,151 @@ fn an_answer_that_cannot_be_saved_is_said_and_not_lost() {
     d.tap("Next");
     assert_eq!(d.page().get_page(), 1);
     assert_eq!(d.answers()[0].1, Some(Answer::Number(7)));
+}
+
+const PASSAGE: &str = "The Big Storm
+
+Sam and his dog Max were at the park. The sky got dark. They ran to the barn.
+
+1. Where did Sam run?
+   A. the barn
+   B. the school
+2. Was the sky dark?   yes   no
+3. 2 + 2 = ___
+4. Draw the storm.
+5. Which animal can fly? Pick one.   bird   cow
+";
+
+#[test]
+fn nothing_uncertain_reaches_the_child_before_the_grown_up_looks() {
+    let d = Desk::new(PASSAGE, EducationLevel::Grade(1), Tools::All);
+    assert!(d.page().get_offer(), "one tap makes some of it ready");
+    d.tap("Open Child View");
+    d.look("70-check-first");
+    assert!(!d.see("Start"), "nothing is ready yet");
+    assert_eq!(d.page().get_lines().row_count(), 2);
+    let summary = d.page().get_summary();
+    assert!(
+        summary.starts_with("Ready for your child: 0. Please look: 3. For you: 2."),
+        "{summary}"
+    );
+
+    // The title, then the story.
+    d.page().invoke_settle_line(0, 0);
+    d.look("71-check-story");
+    d.page().invoke_settle_line(0, 1);
+    assert_eq!(d.page().get_lines().row_count(), 0);
+    d.look("72-check-ready");
+    let rows = d.page().get_rows();
+    let states: Vec<i32> = rows.iter().map(|r| r.state).collect();
+    assert_eq!(states, [0, 0, 0, 2, 2]);
+    let first = rows.row_data(0).expect("row");
+    assert_eq!(first.asks, "Where did Sam run?");
+    assert_eq!(first.answers, "Choices: the barn, the school");
+    assert!(first.story.contains("dog Max"));
+    assert_eq!(
+        rows.row_data(1).expect("row").story,
+        "",
+        "the story stands there once"
+    );
+
+    // One for the grown-up, and one written anew.
+    d.page().invoke_keep_for_me(2);
+    let wrong = d
+        .page()
+        .invoke_change_question(4, "Which one can fly?".into(), 0, "bird".into());
+    assert!(wrong.contains("two choices"), "{wrong}");
+    let fine =
+        d.page()
+            .invoke_change_question(4, "Which one can fly?".into(), 0, "bird\ncow\n".into());
+    assert_eq!(fine, "");
+    assert!(d.page().get_changed());
+    d.tap("Start");
+    assert_eq!(d.page().get_pages(), 4, "three questions and the end");
+    d.hears("They ran to the barn.");
+    d.look("73-question-with-story");
+    d.tap("the barn");
+    d.tap("Next");
+    d.tap("Yes");
+    d.tap("Next");
+    assert_eq!(d.page().get_question(), "Which one can fly?");
+    d.tap("bird");
+    d.tap("Next");
+    d.hold_to_leave();
+    d.look("74-check-answered");
+    let rows = d.page().get_rows();
+    assert!(rows.row_data(4).expect("row").child.contains("chose bird"));
+    assert_eq!(rows.row_count(), 5, "no answer is left over");
+
+    // All of it is still there after the app was closed.
+    *d.state.lock().expect("lock") = Desk::state(&d.data, &d.speaker, &d.ears);
+    d.tap("Close");
+    d.tap("Open Child View");
+    let states: Vec<i32> = d.page().get_rows().iter().map(|r| r.state).collect();
+    assert_eq!(states, [0, 0, 1, 2, 0]);
+    assert!(d.page().get_rows().row_data(2).expect("row").kept);
+    d.tap("Undo My Changes");
+    assert_eq!(d.page().get_lines().row_count(), 2);
+    assert!(!d.page().get_changed());
+}
+
+#[test]
+fn the_check_works_by_tapping_what_is_on_screen() {
+    let d = Desk::new(
+        "Winter Fun Sheet\n\n1. 2 + 2 = ___\n",
+        EducationLevel::Grade(1),
+        Tools::All,
+    );
+    d.tap("Open Child View");
+    d.tap("Ask It Like This");
+    assert!(d.see("Start"));
+    d.tap("Keep It For Me");
+    assert!(!d.see("Start"));
+    d.tap("Ask It Like This");
+    d.tap("Change It");
+    d.look("75-change");
+    d.tap("One choice");
+    d.look("76-change-choices");
+    d.tap("Ask This");
+    assert!(d.see("Please write two choices or more, each on its own line."));
+    d.look("77-change-problem");
+    d.tap("A number");
+    d.tap("Ask This");
+    assert!(!d.see("Ask This"));
+    d.tap("It Changes No Question");
+    d.tap("Start");
+    d.tap("4");
+    d.tap("Next");
+    assert_eq!(d.page().get_kind(), kind::END);
+}
+
+#[test]
+fn a_sheet_that_is_understood_needs_no_check() {
+    let d = Desk::new(
+        "Solve.\n1. 2 + 2 = ___\n",
+        EducationLevel::Grade(1),
+        Tools::All,
+    );
+    d.tap("Open Child View");
+    assert_eq!(d.page().get_lines().row_count(), 0);
+    assert_eq!(
+        d.page().get_summary(),
+        "Ready for your child: 1. Please look: 0. For you: 0."
+    );
+    d.tap("Start");
+    assert_eq!(d.page().get_question(), "2 + 2 = ?");
+}
+
+#[test]
+fn a_long_question_is_on_screen_to_its_last_word() {
+    let text = "1. On Saturday morning Grandma took Rosa and her little brother to the farm on the hill to pick big red apples from the old trees. Rosa put 12 apples in her basket and her little brother put 7 apples in his own small basket before lunch. How many apples did they pick?";
+    let d = Desk::new(text, EducationLevel::Grade(2), Tools::All);
+    d.begin();
+    assert!(
+        d.page()
+            .get_question()
+            .ends_with("How many apples did they pick?")
+    );
+    d.hears("How many apples did they pick?");
+    d.look("78-long");
 }

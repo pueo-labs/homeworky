@@ -10,14 +10,35 @@ export struct ChildChoice {
 }
 
 export struct ChildRow {
-    question: string,
+    // 0 = ready for the child, 1 = ready when the grown-up agrees, 2 = for the grown-up
+    state: int,
+    number: string,
+    // What the child sees: the question, and how it is answered.
+    asks: string,
+    answers: string,
+    // The words on the page, when they are not the same.
+    source: string,
+    above: string,
+    story: string,
     // What the child did, in words.
     child: string,
-    // Why this question is for the grown-up, or empty.
+    // Why this question is not ready, or empty.
     why: string,
     note: string,
     // An answer to a question that is no longer on the worksheet.
     old: bool,
+    // What a change starts with.
+    text: string,
+    options: string,
+    way: int,
+    // The grown-up wants to do this one.
+    kept: bool,
+}
+
+// A line of the page that the app does not understand.
+export struct ChildLine {
+    text: string,
+    may-be-story: bool,
 }
 
 export global ChildPage {
@@ -68,6 +89,9 @@ export global ChildPage {
     in-out property <bool> all-done: false;
     in-out property <bool> finished: false;
     in-out property <[ChildRow]> rows;
+    in-out property <[ChildLine]> lines;
+    in-out property <string> notes;
+    in-out property <bool> changed: false;
 
     callback open();
     callback decline();
@@ -91,6 +115,13 @@ export global ChildPage {
     callback tap-thing(int);
     callback done-counting();
     callback save-note(int, string);
+    // What a line is: 0 = it changes nothing, 1 = the story
+    callback settle-line(int, int);
+    callback ask-as-shown(int);
+    callback keep-for-me(int);
+    // Gives back what is wrong, or nothing.
+    callback change-question(int, string, int, string) -> string;
+    callback undo-changes();
     callback print-page();
     callback open-folder();
 }
@@ -762,11 +793,91 @@ component PlainButton inherits Rectangle {
     }
 }
 
+component Words inherits Text {
+    color: StudioTheme.fg-primary;
+    font-size: 14px;
+    wrap: word-wrap;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component TextBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> label;
+    in property <bool> lines: false;
+    callback accepted();
+    height: lines ? max(64px, box.preferred-height + 20px) : 38px;
+    border-radius: 8px;
+    background: StudioTheme.bg-root;
+    border-width: box.has-focus ? 2px : 1px;
+    border-color: box.has-focus ? StudioTheme.accent : StudioTheme.border-strong;
+    clip: true;
+    box := TextInput {
+        x: 10px;
+        y: root.lines ? 10px : 0px;
+        width: parent.width - 20px;
+        height: root.lines ? parent.height - 20px : parent.height;
+        text <=> root.text;
+        color: StudioTheme.fg-primary;
+        font-size: 14px;
+        single-line: !root.lines;
+        wrap: root.lines ? word-wrap : no-wrap;
+        vertical-alignment: root.lines ? top : center;
+        accessible-role: text-input;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
+// The grown-up's own wording of a question, with its choices.
+component ChangeQuestion inherits VerticalLayout {
+    in property <int> index;
+    in property <ChildRow> item;
+    in-out property <string> text;
+    in-out property <string> options;
+    in-out property <int> way;
+    property <string> problem;
+    callback done();
+    spacing: 8px;
+    Words { text: "Question"; font-weight: 600; }
+    TextBox { label: "Question for your child"; lines: true; text <=> root.text; }
+    Words { text: "Your child answers with"; font-weight: 600; }
+    FlexboxLayout {
+        spacing: 8px;
+        flex-wrap: wrap;
+        for name[i] in ["One choice", "Several choices", "A number", "Own words"] : PlainButton {
+            label: name;
+            primary: root.way == i;
+            clicked => { root.way = i; }
+        }
+    }
+    if root.way < 2 : Words { text: "Choices, one on each line"; font-weight: 600; }
+    if root.way < 2 : TextBox { label: "Choices, one on each line"; lines: true; text <=> root.options; }
+    if root.problem != "" : Words { text: root.problem; color: StudioTheme.status-warn; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        PlainButton {
+            label: "Ask This";
+            primary: true;
+            clicked => {
+                root.problem = ChildPage.change-question(root.index, root.text, root.way, root.options);
+                if root.problem == "" { root.done(); }
+            }
+        }
+        PlainButton { label: "Cancel"; clicked => { root.done(); } }
+    }
+}
+
 component GrownUpRow inherits Rectangle {
     in property <ChildRow> item;
     in property <int> index;
-    property <bool> editing: false;
+    property <bool> noting: false;
+    property <bool> changing: false;
     property <string> typed;
+    property <string> text;
+    property <string> options;
+    property <int> way;
     border-radius: 10px;
     background: StudioTheme.bg-surface;
     border-width: 1px;
@@ -774,64 +885,92 @@ component GrownUpRow inherits Rectangle {
     VerticalLayout {
         padding: 14px;
         spacing: 7px;
-        Text {
-            text: item.question;
-            color: StudioTheme.fg-secondary;
+        if !item.old : Words {
+            text: item.number + ". " + (item.state == 0 ? "Ready" : item.state == 1 && !item.kept ? "Please look" : "For you");
+            color: item.state == 0 ? StudioTheme.fg-secondary : StudioTheme.status-warn;
             font-size: 13px;
-            wrap: word-wrap;
-        }
-        Text {
-            text: item.why != "" ? item.why : item.child;
-            color: item.why != "" ? StudioTheme.status-warn : StudioTheme.fg-primary;
-            font-size: 15.5px;
             font-weight: 600;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
         }
-        if item.note != "" && !root.editing : Text {
-            text: "You wrote: " + item.note;
-            color: StudioTheme.fg-primary;
-            font-size: 14px;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
-        if !root.editing && !item.old : HorizontalLayout {
-            alignment: start;
+        if item.above != "" : Words { text: "Above it: " + item.above; color: StudioTheme.fg-secondary; font-size: 13px; }
+        if item.story != "" : Words { text: "Story: " + item.story; color: StudioTheme.fg-secondary; font-size: 13px; }
+        if item.source != "" : Words { text: (item.state < 2 && !item.old ? "On the page: " : "") + item.source; color: StudioTheme.fg-secondary; font-size: 13px; }
+        if item.why != "" : Words { text: item.why; }
+        if item.state == 1 : Words { text: "Your child would see:"; color: StudioTheme.fg-secondary; font-size: 13px; }
+        if item.asks != "" : Words { text: item.asks; font-size: 16px; font-weight: 600; }
+        if item.answers != "" : Words { text: item.answers; }
+        if item.child != "" : Words { text: item.child; font-size: 15.5px; font-weight: 600; }
+        if item.note != "" && !root.noting : Words { text: "You wrote: " + item.note; }
+        if !root.noting && !root.changing && !item.old : FlexboxLayout {
+            spacing: 8px;
+            flex-wrap: wrap;
+            if item.state == 1 : PlainButton {
+                label: "Ask It Like This";
+                primary: true;
+                clicked => { ChildPage.ask-as-shown(root.index); }
+            }
             PlainButton {
+                label: item.state == 2 ? "Make It A Question" : "Change It";
+                clicked => {
+                    root.text = item.text;
+                    root.options = item.options;
+                    root.way = item.way;
+                    root.changing = true;
+                }
+            }
+            if item.state == 0 : PlainButton {
+                label: "Keep It For Me";
+                clicked => { ChildPage.keep-for-me(root.index); }
+            }
+            if item.state > 0 || ChildPage.started : PlainButton {
                 label: item.note != "" ? "Change Your Note" : "Write An Answer";
-                clicked => { root.typed = item.note; root.editing = true; }
+                clicked => { root.typed = item.note; root.noting = true; }
             }
         }
-        if root.editing : HorizontalLayout {
+        if root.changing : ChangeQuestion {
+            index: root.index;
+            item: root.item;
+            text <=> root.text;
+            options <=> root.options;
+            way <=> root.way;
+            done => { root.changing = false; }
+        }
+        if root.noting : HorizontalLayout {
             spacing: 8px;
-            Rectangle {
-                height: 38px;
+            TextBox {
                 horizontal-stretch: 1;
-                border-radius: 8px;
-                background: StudioTheme.bg-root;
-                border-width: box.has-focus ? 2px : 1px;
-                border-color: box.has-focus ? StudioTheme.accent : StudioTheme.border-strong;
-                clip: true;
-                box := TextInput {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    height: 100%;
-                    text <=> root.typed;
-                    color: StudioTheme.fg-primary;
-                    font-size: 14px;
-                    single-line: true;
-                    vertical-alignment: center;
-                    accessible-role: text-input;
-                    accessible-label: "Your answer or note";
-                    accepted => { root.editing = false; ChildPage.save-note(root.index, root.typed); }
-                }
+                label: "Your answer or note";
+                text <=> root.typed;
+                accepted => { root.noting = false; ChildPage.save-note(root.index, root.typed); }
             }
             PlainButton {
                 label: "Save";
                 primary: true;
-                clicked => { root.editing = false; ChildPage.save-note(root.index, root.typed); }
+                clicked => { root.noting = false; ChildPage.save-note(root.index, root.typed); }
+            }
+        }
+    }
+}
+
+component UnclearLine inherits Rectangle {
+    in property <ChildLine> item;
+    in property <int> index;
+    border-radius: 10px;
+    background: StudioTheme.accent-soft;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+        Words { text: "I do not understand this line. Questions near it wait until you say what it is."; }
+        Words { text: item.text; font-size: 16px; font-weight: 600; }
+        FlexboxLayout {
+            spacing: 8px;
+            flex-wrap: wrap;
+            PlainButton {
+                label: "It Changes No Question";
+                clicked => { ChildPage.settle-line(root.index, 0); }
+            }
+            if item.may-be-story : PlainButton {
+                label: "It Is The Story";
+                clicked => { ChildPage.settle-line(root.index, 1); }
             }
         }
     }
@@ -891,6 +1030,10 @@ component GrownUpPage inherits Rectangle {
                     primary: true;
                     clicked => { ChildPage.start(); }
                 }
+                if ChildPage.changed : PlainButton {
+                    label: "Undo My Changes";
+                    clicked => { ChildPage.undo-changes(); }
+                }
                 PlainButton {
                     label: "Make A Page To Print";
                     clicked => { ChildPage.print-page(); }
@@ -924,6 +1067,8 @@ component GrownUpPage inherits Rectangle {
                 padding-bottom: 20px;
                 spacing: 10px;
                 alignment: start;
+                for line[i] in ChildPage.lines : UnclearLine { item: line; index: i; }
+                if ChildPage.notes != "" : Words { text: ChildPage.notes; color: StudioTheme.fg-secondary; }
                 for row[i] in ChildPage.rows : GrownUpRow { item: row; index: i; }
             }
         }

@@ -250,6 +250,7 @@ fn a_question_about_something_only_the_page_shows_is_not_asked() {
         "What is the opposite of up?",
         "Is the sun hot?   yes   no",
         "What do bees make?",
+        "What did you like today?",
     ] {
         assert_eq!(shown(&format!("1. {question}\n")).len(), 1, "{question}");
     }

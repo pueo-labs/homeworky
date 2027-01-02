@@ -94,7 +94,7 @@ mod slint_ui {
 }
 
 pub use slint_ui::{
-    ChildChoice, ChildPage, ChildRow, CourseOptionRow, JobRow, MainWindow, MdBlock,
+    ChildChoice, ChildLine, ChildPage, ChildRow, CourseOptionRow, JobRow, MainWindow, MdBlock,
     OpenQuestionRow, ProfileRow, RouteRow, StagedFileRow, StudioTheme,
 };
 
