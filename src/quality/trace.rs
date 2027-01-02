@@ -63,7 +63,7 @@ impl Trace {
 pub(crate) fn trace_draft(assignment: &str, sources: &[String], body: &str) -> Trace {
     let draft = Draft::new(body, &HashSet::new());
     let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
-    let found = find_support(assignment, sources, &draft);
+    let found = find_support(assignment, sources, body, &draft);
     let text = Text::new(body, &draft.norm, &draft.numbers);
     let mut out = Trace { ..Trace::default() };
     let task = Norm::new(assignment);

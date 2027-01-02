@@ -719,13 +719,18 @@ impl TrustReport {
                 .any(|s| s.id == *id && s.route == "assignment-brief")
         };
         let listed = |row: &ClaimCheckRow| traced.entries.iter().any(|e| e.contains(&row.sentence));
+        let sums: Vec<String> = self.calculations().collect();
+        let has_listed_sum = |row: &ClaimCheckRow| {
+            let bare = bare_math(&row.sentence);
+            sums.iter().any(|sum| bare.contains(sum))
+        };
         let mut open = Vec::new();
         for row in rows {
             let assignment_only = row.status == ClaimSupportStatus::Supported
                 && row.cited_ids.iter().all(from_assignment);
             let supports = traced.trace.supports(&row.sentence);
             let bin = match row.status {
-                ClaimSupportStatus::UncitedFactualClaim if listed(row) => {
+                ClaimSupportStatus::UncitedFactualClaim if listed(row) || has_listed_sum(row) => {
                     // Already at the top, or known. A piece of a reference is not a statement.
                     continue;
                 }

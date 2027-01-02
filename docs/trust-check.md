@@ -6,7 +6,7 @@ Every `handoff.md` opens with a short list of things to look at before anything 
 
 Most serious first, at most ten items, each with the exact words of the draft. Each kind of problem gets a place before one kind fills the list.
 
-1. A draft that stops early, and problems that an earlier step reports.
+1. A draft that stops early, questions of a worksheet without an answer, and problems that an earlier step reports.
 2. Sources that are not in the assignment or in the supplied files: entries of a reference list, citations such as `(Smith, 2019)`, "according to a 2023 study", web addresses and DOIs. All of them are one item. A number such as `[S2]` is listed when it points to notes that the AI model wrote during the run.
 3. Quotations that are not in the materials, including block quotes.
 4. A price or measure that differs from the one in the assignment.
@@ -27,7 +27,8 @@ Words of the draft are shown as plain text, so a link or an image in a draft doe
 - It does not list dates, plain counts or names without a source. It does not know whether a fact from general knowledge is true.
 - An invented work by an author whom your materials name counts as known, unless the year differs from the years given there.
 - A right number given to the wrong thing is found only when the assignment ties the number to a clear word, such as "$1.00 off-peak".
-- Some sources in running text are missed, above all a person without a work or year ("as one critic argues") and, in Japanese and Korean, works named in the middle of a sentence. In a trial with invented sources written by an AI model, the list showed about four of five.
+- Some sources in running text are missed, above all a person without a work or year ("as one critic argues") and, in Japanese and Korean, works named in the middle of a sentence. In a trial with 72 invented sources in 20 drafts written by an AI model, the list missed 9.
+- A title in quotation marks is listed as a quotation.
 - A famous quotation written from memory is listed, because memory gets words wrong.
 - When the assignment asks you to write a story, words in quotation marks are speech and are not compared. The list says so.
 - The source patterns cover English, Spanish, French, German, Japanese and Korean. Other languages get the number checks and the plain reference list check only.

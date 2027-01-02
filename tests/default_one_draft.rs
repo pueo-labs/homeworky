@@ -19,9 +19,12 @@ use homeworky::routes::{
 
 const ESSAY: &str = "# City parks\nWrite a 400 to 600 word essay.\n1. Explain two benefits of parks.\n2. Explain one cost.\n3. Recommend a policy.\n";
 
+const PARKS: &str = "Parks give people a free place to exercise and meet. They cost money to keep clean. The city should fund one new park each year.";
+
 /// Answers every call, except that the first `failures` calls fail.
 struct Route {
     failures: usize,
+    reply: &'static str,
     calls: AtomicUsize,
     stages_seen: Mutex<Vec<&'static str>>,
     prompts: Mutex<Vec<String>>,
@@ -31,6 +34,7 @@ impl Route {
     fn new(failures: usize) -> Self {
         Self {
             failures,
+            reply: PARKS,
             calls: AtomicUsize::new(0),
             stages_seen: Mutex::new(Vec::new()),
             prompts: Mutex::new(Vec::new()),
@@ -58,7 +62,7 @@ impl RouteAdapter for Route {
             });
         }
         Ok(ModelReply {
-            text: "Parks give people a free place to exercise and meet. They cost money to keep clean. The city should fund one new park each year.".into(),
+            text: self.reply.into(),
             host: "127.0.0.1:11434".into(),
             model: req.model.clone(),
             prompt_tokens: Some(100),
@@ -148,6 +152,22 @@ fn a_moderate_essay_gets_one_direct_draft_by_default() {
     let decisions = read_adaptive_decisions(&intake.layout);
     assert_eq!(decisions[0].action, "direct_answer");
     let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn a_direct_draft_gets_its_formulas_checked_in_the_handoff() {
+    let (data, intake) = job("direct-math", pasted(ESSAY));
+    let route = Route {
+        reply: "Upkeep is $\\frac{12}{4} = 3$ dollars a visit.\n\n$$5 \\times 3 = 16$$\n\nThe city should fund parks.",
+        ..Route::new(0)
+    };
+    let stages = run(&data, &intake, &route, ExecutionMode::Auto, false).expect("run");
+    assert!(!stages.contains(&"outline"), "{stages:?}");
+    let handoff = fs::read_to_string(intake.layout.handoff_path()).expect("handoff");
+    let check = handoff.split("## Math check").nth(1).expect("math check");
+    let check = check.split("\n## ").next().unwrap_or_default();
+    assert!(check.contains("the left side works out to 15"), "{check}");
+    assert!(!check.contains("12"), "{check}");
 }
 
 #[test]

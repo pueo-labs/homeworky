@@ -94,6 +94,40 @@ fn arithmetic_recomputes_in_plain_text_and_latex() {
     }
 }
 
+#[test]
+fn the_formula_check_and_the_score_agree_on_latex() {
+    let wrong = |draft: &str| score_draft("", &[], &[], draft).equations_wrong.len();
+    // Right, or not for a program to judge: the handoff does not flag these, so the score may not.
+    for fine in [
+        "So $1 \\text{ m} + 50 \\text{ cm} = 1.5 \\text{ m}$.",
+        "$5\\text{ km} + 300\\text{ m} = 5300\\text{ m}$",
+        "$12 \\times 3 = 3 \\text{ dozen}$",
+        "On a 12-hour clock, $9 + 5 = 2$.",
+        "In binary, $1 + 1 = 10$.",
+        "$200 - 20\\% = 160$",
+        "$1.33 - 1.25 = 0.083$",
+    ] {
+        let report = crate::math::recompute::recompute_markdown(fine);
+        assert_eq!(report.mismatches, Vec::<String>::new(), "{fine}");
+        assert_eq!(equation_counts(fine).1, 0, "{fine}");
+        assert_eq!(wrong(fine), 0, "{fine}");
+    }
+    // Wrong in the handoff, so wrong in the score, and counted once.
+    for bad in [
+        "$5\\% \\times 200 = 1000$",
+        "$\\frac{3}{4} = 0.75\\%$",
+        "$5\\text{ km} + 300\\text{ m} = 305$",
+        "$5 \\text{ km} = 500 \\text{ m}$",
+        "$5 \\times 3 = 16$",
+    ] {
+        assert_eq!(equation_counts(bad), (1, 1), "{bad}");
+        assert_eq!(wrong(bad), 1, "{bad}");
+    }
+    // Plain text next to a formula keeps its own verdict.
+    let mixed = "In base 5, $3 + 4 = 12$.\n\n23 + 14 = 36\n\n$2 + 2 = 4$";
+    assert_eq!(equation_counts(mixed), (2, 1));
+}
+
 fn words_of(text: &str) -> Vec<String> {
     let mut words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
     words.sort();

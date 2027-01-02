@@ -30,6 +30,7 @@ pub mod inventory;
 pub mod json;
 mod language;
 pub mod listen;
+pub mod math;
 pub mod passages;
 pub mod paths;
 pub mod planner;

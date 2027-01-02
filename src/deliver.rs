@@ -14,7 +14,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -24,6 +24,7 @@ use crate::drafting::{
 use crate::fun::FunTone;
 use crate::helpers::count_words;
 use crate::json::JsonValue;
+use crate::math::{MathDocument, MathSpan};
 use crate::paths::{DataDir, JobLayout, write_atomic};
 use crate::planner::{
     CallOutcome, PlanInput, PlanOverrides, compute_plan_with_overrides, read_ledger,
@@ -971,22 +972,28 @@ fn fill_header_date_blank(body: &str, date: &str) -> String {
 fn try_export_docx(markdown_path: &Path) -> Option<PathBuf> {
     let pandoc = find_in_path("pandoc")?;
     let docx_path = markdown_path.with_extension("docx");
+    // Pandoc reads `$x$` but not `\\(x\\)` or `$ x $`, so give every formula plain delimiters.
+    let doc = MathDocument::parse(&fs::read_to_string(markdown_path).ok()?);
+    let markdown = doc.render(&doc.text, MathSpan::to_dollar_tex);
     let mut out_arg = OsString::from("--output=");
     out_arg.push(&docx_path);
 
     let mut cmd = Command::new(pandoc);
     strip_api_key_env(&mut cmd);
-    let out = cmd
+    let mut child = cmd
         .args(["--sandbox", "--from=markdown-raw_html"])
         .arg(&out_arg)
-        .arg("--")
-        .arg(markdown_path)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    if out.status.success() && docx_path.is_file() {
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(markdown.as_bytes()).is_ok());
+    let status = child.wait().ok()?;
+    if sent && status.success() && docx_path.is_file() {
         Some(docx_path)
     } else {
         None
@@ -1167,6 +1174,9 @@ fn build_handoff_md(
     let (mut trust, traced) =
         crate::trust::check_and_trace(&materials, draft_text, unfinished.as_deref());
     trust.add_unanswered(unanswered(layout, mode, draft_text));
+    // A wrong calculation is shown once, in the list at the top.
+    let formulas = crate::math::recompute::recompute_markdown(draft_text);
+    trust.add_calculations(&formulas.mismatches);
     trust.add_problems(known_problems);
     let claim_rows = claim_check_rows(layout, draft_text, sources);
     let open_claims = trust.settle_claims(&traced, sources, &claim_rows);
@@ -1225,6 +1235,11 @@ fn build_handoff_md(
 
     if let Some(body) = crate::review::read_review_markdown(layout) {
         let _ = writeln!(out, "## Independent review");
+        let _ = writeln!(out, "{body}");
+    }
+
+    if let Some(body) = formulas.to_markdown_listed_above() {
+        let _ = writeln!(out, "## Math check");
         let _ = writeln!(out, "{body}");
     }
 

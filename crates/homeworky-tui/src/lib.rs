@@ -18,6 +18,7 @@ use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::read_course_bind_summary;
 use homeworky::fun::{FunTone, StudyBuddy, render_local_meme_card};
 use homeworky::harness::read_harness_session;
+use homeworky::math::markdown_math_to_unicode;
 use homeworky::passages::{
     ClaimSupportStatus, read_citation_support_summary, read_claim_check_sheet,
 };
@@ -753,7 +754,7 @@ impl TuiApp {
     ) {
         let body = self.current_job().map_or_else(
             || "No deliverable selected. Run a job first.".into(),
-            |j| j.deliverable.clone(),
+            |j| markdown_math_to_unicode(&j.deliverable),
         );
         let para = Paragraph::new(body)
             .scroll((self.scroll, 0))
@@ -787,8 +788,11 @@ impl TuiApp {
         let raw = self.current_job().map_or_else(
             || "No study guide available for this job yet.".into(),
             |j| {
-                let slice_text =
-                    slice_study_guide(&j.study_guide, self.guide_slice, self.reveal_answer);
+                let slice_text = markdown_math_to_unicode(&slice_study_guide(
+                    &j.study_guide,
+                    self.guide_slice,
+                    self.reveal_answer,
+                ));
                 format!(
                     "{slice_text}\n\n---\nOptional tutor: press `u` here or run `homeworky tutor {}`.",
                     j.job_id

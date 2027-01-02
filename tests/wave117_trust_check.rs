@@ -367,6 +367,21 @@ fn a_question_without_an_answer_opens_the_handoff() {
     assert!(!handoff.contains("No answer:"), "{handoff}");
 }
 
+#[test]
+fn a_wrong_formula_is_shown_once() {
+    let (_temp, data, intake) = start("Write 100 words on how to add and multiply.\n");
+    let draft = "First, $2(3) = 7$ and then 12 + 4 = 17. Also $5 \\times 4 = 20$.";
+    let (handoff, _) = deliver(&data, &intake, draft);
+    let (top, rest) = handoff.split_once("## About this draft").unwrap();
+    assert_eq!(top.matches("Calculation:").count(), 2, "{top}");
+    assert!(top.contains("the left side works out to 6"), "{top}");
+    assert!(rest.contains("to check, listed at the top"), "{rest}");
+    assert!(!rest.contains("- Check:"), "{rest}");
+    for sum in ["2(3) = 7", "12 + 4 = 17"] {
+        assert_eq!(handoff.matches(sum).count(), 1, "{sum}: {handoff}");
+    }
+}
+
 /// The rubric comment for a row, from a run without supplied readings.
 fn rubric_comment(row: &str) -> String {
     let task = format!(
