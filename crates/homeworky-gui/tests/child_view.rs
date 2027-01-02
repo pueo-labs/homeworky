@@ -926,6 +926,11 @@ fn nothing_uncertain_reaches_the_child_before_the_grown_up_looks() {
 
     // One for the grown-up, and one written anew.
     d.page().invoke_keep_for_me(2);
+    let summary = d.page().get_summary();
+    assert!(
+        summary.starts_with("Ready for your child: 2. Please look: 0. For you: 3."),
+        "{summary}"
+    );
     let wrong = d
         .page()
         .invoke_change_question(4, "Which one can fly?".into(), 0, "bird".into());

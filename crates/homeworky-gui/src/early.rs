@@ -171,6 +171,14 @@ impl ChildDesk {
         self.cards = self.sheet.for_child().cloned().collect();
     }
 
+    /// Whether the grown-up wants to do `card`.
+    fn is_kept(&self, card: &Card) -> bool {
+        self.work.as_ref().is_some_and(|w| {
+            let mut all = w.checked().cards.iter();
+            all.any(|c| c.0 == card.id && c.1 == card.source && c.2 == Choice::Mine)
+        })
+    }
+
     fn card(&self) -> Option<&Card> {
         self.cards.get(self.page)
     }
@@ -425,10 +433,6 @@ fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
         Task::Choose { options, .. } => format!("{asks} {}", options.join(" ")),
         _ => asks.to_owned(),
     };
-    let kept = desk.work.as_ref().is_some_and(|w| {
-        let mut all = w.checked().cards.iter();
-        all.any(|c| c.0 == card.id && c.1 == card.source && c.2 == Choice::Mine)
-    });
     ChildRow {
         state: if ready {
             0
@@ -457,7 +461,7 @@ fn row_for(desk: &ChildDesk, card: &Card) -> ChildRow {
         text: text.into(),
         options: options.into(),
         way,
-        kept,
+        kept: desk.is_kept(card),
         ..ChildRow::default()
     }
 }
@@ -501,7 +505,7 @@ fn show_grown_up(guard: &GuiState, win: &MainWindow) {
         .sheet
         .cards
         .iter()
-        .filter(|c| c.proposal.is_some())
+        .filter(|c| c.proposal.is_some() && !desk.is_kept(c))
         .count();
     let mut summary = if given.is_empty() {
         let mut text = format!(
@@ -1256,8 +1260,9 @@ pub(crate) fn wire_child_callbacks(win: &MainWindow, state: &Arc<Mutex<GuiState>
         win.global::<ChildPage>()
             .on_change_question(move |i, text, way, options| {
                 weak.upgrade()
-                    .map(|w| change_question(&mut lock_state(&st), &w, i, &text, way, &options))
-                    .unwrap_or_default()
+                    .map_or_default(|w| {
+                        change_question(&mut lock_state(&st), &w, i, &text, way, &options)
+                    })
                     .into()
             });
     }
