@@ -216,6 +216,9 @@ pub struct StatusOutput {
     /// Total rows in the persisted Claim Check Sheet (`notes/citation-support.json`).
     #[serde(default)]
     pub claim_check_sheet_count: usize,
+    /// The "Check these first" list of the handoff, one plain line per item. Empty before delivery.
+    #[serde(default)]
+    pub check_first: Vec<String>,
     /// Unsupported or unknown-source claims in the Claim Check Sheet.
     #[serde(default)]
     pub unsupported_claims_count: usize,
@@ -860,6 +863,8 @@ impl HomeworkyMcpServer {
                 adaptive_decisions_count,
                 citation_support,
                 claim_check_sheet_count,
+                check_first: homeworky::trust::TrustReport::read(&layout)
+                    .map_or_default(|t| t.lines()),
                 unsupported_claims_count,
                 harness_turns,
                 coherence_summary,

@@ -299,7 +299,8 @@ fn has_author_page_citation(text: &str) -> bool {
                 let author = parts[0];
                 let page = parts[1];
                 let author_ok = author.chars().next().is_some_and(char::is_uppercase)
-                    && author.chars().all(|c| c.is_alphabetic() || c == '-');
+                    && author.chars().all(|c| c.is_alphabetic() || c == '-')
+                    && !is_numbered_thing(author);
                 let page_ok =
                     (1..=3).contains(&page.len()) && page.bytes().all(|c| c.is_ascii_digit());
                 if author_ok && page_ok {
@@ -309,6 +310,104 @@ fn has_author_page_citation(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Words that carry a number without being an author, such as `(Licence 1)` or `(Grade 9)`.
+fn is_numbered_thing(word: &str) -> bool {
+    const THINGS: &[&str] = &[
+        "licence",
+        "license",
+        "master",
+        "grade",
+        "level",
+        "year",
+        "class",
+        "unit",
+        "week",
+        "day",
+        "lab",
+        "part",
+        "section",
+        "chapter",
+        "page",
+        "table",
+        "figure",
+        "fig",
+        "item",
+        "question",
+        "problem",
+        "exercise",
+        "step",
+        "stage",
+        "phase",
+        "task",
+        "trial",
+        "group",
+        "sample",
+        "document",
+        "doc",
+        "source",
+        "act",
+        "scene",
+        "version",
+        "model",
+        "module",
+        "lesson",
+        "room",
+        "period",
+        "appendix",
+        "niveau",
+        "semestre",
+        "annee",
+        "partie",
+        "chapitre",
+        "tableau",
+        "exercice",
+        "etape",
+        "groupe",
+        "annexe",
+        "essai",
+        "tp",
+        "td",
+        "parte",
+        "seccion",
+        "capitulo",
+        "tabla",
+        "figura",
+        "pregunta",
+        "ejercicio",
+        "grado",
+        "curso",
+        "unidad",
+        "tema",
+        "nivel",
+        "anexo",
+        "grupo",
+        "documento",
+        "bachillerato",
+        "klasse",
+        "stufe",
+        "teil",
+        "abschnitt",
+        "kapitel",
+        "tabelle",
+        "abbildung",
+        "aufgabe",
+        "seite",
+        "gruppe",
+        "dokument",
+        "quelle",
+        "anhang",
+        "semester",
+        "phd",
+        "math",
+        "physics",
+        "chemistry",
+        "biology",
+        "history",
+        "english",
+    ];
+    THINGS.contains(&fold_latin_diacritics(word).as_str())
 }
 
 fn has_numeric_bracket_citation(text: &str) -> bool {

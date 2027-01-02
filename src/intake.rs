@@ -1951,7 +1951,11 @@ fn collect_implied_requirements(
         ));
     }
     if mode == Some(OutputMode::Compose) && rules.citation_style.is_some() {
-        items.push("Include a Works Cited / References section matching the citation style".into());
+        // The style is no licence to fill a list: with nothing supplied, a model invents entries.
+        items.push(
+            "Use the citation style for sources that were supplied; write [add your source] where one is still missing"
+                .into(),
+        );
     }
     if !rubric.is_empty() {
         items.push(format!(

@@ -1,0 +1,298 @@
+//! Wave 117 tests: the "Check these first" list through a real run, and the prompts and checks
+//! that used to push a writer to invent sources.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use homeworky::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress,
+};
+use homeworky::helpers::detect_citation_styles;
+use homeworky::intake::{IntakeRequest, IntakeResult, IntakeSource, run_intake};
+use homeworky::paths::DataDir;
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use homeworky::routes::{
+    BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind,
+};
+use homeworky::trust::TrustReport;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read(relative: &str) -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(relative))
+        .unwrap()
+        .replace("\r\n", "\n")
+}
+
+/// Answers every writing call with the same draft and keeps the prompts.
+struct Writer {
+    draft: String,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl RouteAdapter for Writer {
+    fn id(&self) -> &'static str {
+        "local-openai"
+    }
+    fn kind(&self) -> RouteKind {
+        RouteKind::LocalOpenAi
+    }
+    fn billing(&self) -> BillingPool {
+        BillingPool::Local
+    }
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        self.prompts
+            .lock()
+            .unwrap()
+            .push(format!("{}\n{}", req.system, req.user));
+        let review = req.system.to_lowercase().contains("review");
+        Ok(ModelReply {
+            text: if review {
+                "NONE".into()
+            } else {
+                self.draft.clone()
+            },
+            host: "127.0.0.1:11434".into(),
+            model: req.model.clone(),
+            prompt_tokens: Some(30),
+            completion_tokens: Some(25),
+            finish_reason: Some("stop".into()),
+        })
+    }
+}
+
+fn start(assignment: &str) -> (Temp, DataDir, IntakeResult) {
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("homeworky-wave117-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let data = DataDir::new(&root);
+    let profile = Profile {
+        id: "alex".into(),
+        name: "Alex".into(),
+        level: EducationLevel::Undergraduate,
+        language: "fr".into(),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).unwrap();
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: "tp".into(),
+            sources: vec![IntakeSource::PastedText {
+                label: "task.md".into(),
+                content: assignment.into(),
+            }],
+            explicit_date: Some("2026-12-15".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 15,
+            },
+        },
+    )
+    .unwrap();
+    (Temp(root), data, intake)
+}
+
+/// Runs the fast mode and returns the handoff and every prompt.
+fn deliver(data: &DataDir, intake: &IntakeResult, draft: &str) -> (String, Vec<String>) {
+    let writer = Writer {
+        draft: draft.into(),
+        prompts: Mutex::new(Vec::new()),
+    };
+    run_pipeline_with_policy_and_progress(
+        data,
+        &intake.layout,
+        &PipelineRunOptions {
+            writer: (&writer, "local-mock".into()),
+            judge: (&writer, "local-mock".into()),
+            versions: 1,
+            max_loops: 1,
+            voice: VoiceOptions::default(),
+            resume: false,
+        },
+        &PipelinePolicyConfig {
+            mode: ExecutionMode::Fast,
+            ..PipelinePolicyConfig::default()
+        },
+        |_| {},
+    )
+    .unwrap();
+    let handoff = fs::read_to_string(intake.layout.handoff_path()).unwrap();
+    (handoff, writer.prompts.into_inner().unwrap())
+}
+
+#[test]
+fn an_invented_textbook_opens_the_handoff_and_correct_numbers_are_one_count() {
+    let (_temp, data, intake) = start(&read(
+        "examples/27-undergrad-french-chimie-stoechiometrie-fr.md",
+    ));
+    let (handoff, prompts) = deliver(
+        &data,
+        &intake,
+        &read("tests/fixtures/trust/saved-27-fast.md"),
+    );
+
+    let list = handoff.find("## Check these first").expect("list");
+    let about = handoff.find("## About this draft").expect("about");
+    assert!(
+        list < about && handoff[..list].lines().count() <= 2,
+        "{handoff}"
+    );
+    let top = &handoff[list..about];
+    let first = top
+        .lines()
+        .find(|l| l.starts_with("1. "))
+        .expect("first item");
+    assert!(first.contains("Chang, Raymond"), "{top}");
+    assert!(
+        first.contains("This source is not in your materials. Check that it exists, or remove it.")
+    );
+    assert!(
+        top.contains("every number and quotation is in your materials or was recalculated"),
+        "{top}"
+    );
+
+    // The calculations used to fill a table of more than twenty rows.
+    let rows = handoff
+        .lines()
+        .filter(|l| l.starts_with('|') && l.contains("| uncited"))
+        .count();
+    assert!(rows <= 2, "{rows} rows\n{handoff}");
+    // `sources d'erreur` are causes of error, not references.
+    assert!(!handoff.contains("Cite grounded"), "{handoff}");
+    // The assignment is the only stored source, so there is nothing to cite.
+    assert!(!handoff.contains("add `[S<n>]` citations"), "{handoff}");
+
+    // The writer is told not to invent a source and is never asked for a reference list.
+    assert!(prompts[0].contains("Never invent a source, author, year, study or quotation"));
+    assert!(prompts[0].contains("[add your source]"));
+    for prompt in &prompts {
+        assert!(!prompt.contains("Works Cited"), "{prompt}");
+        assert!(!prompt.contains("Citation style: MLA"), "{prompt}");
+    }
+
+    // The saved report, the command line and its JSON show the same list.
+    let report = TrustReport::read(&intake.layout).expect("saved report");
+    assert!(report.matched.len() >= 5, "{report:?}");
+    let root = data.root().to_string_lossy().into_owned();
+    let status = |extra: &[&str]| {
+        let mut args = vec!["--data-dir", &root, "status", "tp"];
+        args.extend(extra);
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = homeworky::cli::run(&args, &mut Cursor::new(""), &mut out, &mut err);
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        String::from_utf8(out).unwrap()
+    };
+    let text = status(&[]);
+    assert!(text.contains("check these first:"), "{text}");
+    for line in report.lines() {
+        assert!(text.contains(&line), "{line}\n{text}");
+    }
+    let json = homeworky::json::parse(&status(&["--json"])).unwrap();
+    let listed = json.get_array("check_first").expect("check_first");
+    assert_eq!(listed.len(), report.lines().len());
+}
+
+#[test]
+fn a_clean_answer_says_so_in_one_sentence() {
+    let (_temp, data, intake) = start("Solve 2x + 3 = 11 for x. Show each step.\n");
+    let (handoff, _) = deliver(&data, &intake, "1. 2x + 3 = 11 gives 2x = 8, so x = 4.");
+    let list = handoff.find("## Check these first").unwrap();
+    let about = handoff.find("## About this draft").unwrap();
+    assert!(
+        handoff[list..about].contains("found nothing to point out"),
+        "{handoff}"
+    );
+    assert!(handoff[list..about].contains("cannot tell whether an argument is good"));
+}
+
+#[test]
+fn a_level_or_a_label_with_a_number_is_not_an_author_with_a_page() {
+    for plain in [
+        "Compte Rendu de TP de Chimie (Licence 1)",
+        "Algebra (Grade 9)",
+        "Read the chart (Figure 2).",
+        "Ensayo (Parte 2)",
+        "Aufsatz (Klasse 10)",
+    ] {
+        assert_eq!(detect_citation_styles(plain), Vec::new(), "{plain}");
+    }
+    assert_eq!(
+        detect_citation_styles("As argued by the author (Lowry 42).").len(),
+        1
+    );
+}
+
+#[test]
+fn a_named_style_without_sources_does_not_ask_for_a_reference_list() {
+    let (_temp, _data, intake) =
+        start("Write a 300 word essay in APA style on why cities plant trees.\n");
+    let framing = fs::read_dir(intake.layout.work_dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .chain(
+            fs::read_dir(intake.layout.notes_dir())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path()),
+        )
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .map(|p| fs::read_to_string(p).unwrap_or_default())
+        .collect::<String>();
+    assert!(framing.contains("[add your source]"), "{framing}");
+    assert!(!framing.contains("Include a Works Cited"), "{framing}");
+}
+
+/// The rubric comment for a row, from a run without supplied readings.
+fn rubric_comment(row: &str) -> String {
+    let task = format!(
+        "Write a 100 word lab note on rust.\n\nRubric:\n| Criterion | Weight |\n| --- | --- |\n| {row} | 100% |\n"
+    );
+    let (_temp, data, intake) = start(&task);
+    let (_, _) = deliver(
+        &data,
+        &intake,
+        "Iron reacts with water and air and turns into rust.",
+    );
+    fs::read_to_string(intake.layout.qa_report_path()).unwrap()
+}
+
+#[test]
+fn only_a_rubric_row_about_sources_asks_for_sources() {
+    for row in [
+        "Analyse critique des sources d'erreur experimentale",
+        "Accuracy of the sources of error",
+        "Accurate evidence from the experiment",
+    ] {
+        let report = rubric_comment(row);
+        assert!(
+            !report.contains("Cite grounded") && !report.contains("asks for sources"),
+            "{row}: {report}"
+        );
+    }
+    let asked = rubric_comment("Use of outside sources and citations");
+    assert!(
+        asked.contains("none were supplied. Add your own"),
+        "{asked}"
+    );
+    let unique: HashSet<&str> = asked.matches("Cite grounded").collect();
+    assert!(unique.is_empty());
+}

@@ -2963,6 +2963,7 @@ struct JobStatusView {
     citation_support: Option<CitationSupportSummary>,
     claim_check_sheet_count: usize,
     unsupported_claims_count: usize,
+    check_first: Option<Vec<String>>,
     harness_turns: usize,
     total_elapsed_ms: u64,
     coherence_summary: Option<String>,
@@ -3014,6 +3015,12 @@ impl JobStatusView {
                 self.citation_support
                     .as_ref()
                     .map_or(JsonValue::Null, CitationSupportSummary::to_json),
+            ),
+            (
+                "check_first".into(),
+                self.check_first.as_ref().map_or(JsonValue::Null, |lines| {
+                    JsonValue::Array(lines.iter().map(JsonValue::string).collect())
+                }),
             ),
             (
                 "claim_check_sheet_count".into(),
@@ -3162,6 +3169,7 @@ fn inspect_job_status(data_dir: &DataDir, job_id: &str) -> Result<JobStatusView,
         adaptive_decisions_count,
         citation_support,
         claim_check_sheet_count,
+        check_first: crate::trust::TrustReport::read(&layout).map(|t| t.lines()),
         unsupported_claims_count,
         harness_turns,
         total_elapsed_ms,
@@ -3213,6 +3221,12 @@ fn print_job_status_text<W: Write>(stdout: &mut W, view: &JobStatusView) {
             "adaptive_decisions: {}",
             view.adaptive_decisions_count
         );
+    }
+    if let Some(ref lines) = view.check_first {
+        let _ = writeln!(stdout, "check these first:");
+        for line in lines {
+            let _ = writeln!(stdout, "  - {}", sanitize_terminal_text(line));
+        }
     }
     if let Some(ref cs) = view.citation_support {
         let _ = writeln!(stdout, "citation_support: {}", cs.one_line_summary());

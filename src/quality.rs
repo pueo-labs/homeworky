@@ -12,6 +12,7 @@
 //! essay is good. They say whether it used what it was given and got its numbers right.
 
 mod text;
+mod trace;
 mod words;
 
 use std::collections::HashSet;
@@ -21,6 +22,7 @@ use crate::helpers::{count_words, extract_length_bounds};
 use crate::json::{self, JsonValue};
 pub(crate) use text::is_cjk;
 use text::{Norm, Number, close, equations, numbers, results, unit_after, written};
+pub(crate) use trace::{Trace, trace_draft};
 
 /// Schema label of [`QualityReport::to_json`].
 pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
@@ -845,21 +847,22 @@ fn first_support(
     (support, how)
 }
 
-fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
+/// What supports each number of a draft, and the equations the draft writes out.
+struct Supports {
+    support: Vec<Support>,
+    how: Vec<Option<String>>,
+    equations: Vec<text::Equation>,
+}
+
+fn find_support(assignment: &str, sources: &[String], draft: &Draft) -> Supports {
     let mut pool = number_pool(&without_rubric(assignment));
     for s in sources {
         pool.extend(number_pool(s));
     }
     pool.truncate(MAX_KNOWN);
     let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
-    report.numbers_skipped = draft.numbers.len() - nums.len();
     let (mut support, mut how) = first_support(assignment, nums, &pool);
     let eqs = equations(&draft.norm, &written(nums));
-    report.equations = eqs.len();
-    for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
-        let line = draft.norm.slice(e.left.0, e.right.1);
-        report.equations_wrong.push(line.trim().to_owned());
-    }
     let within = |range: (usize, usize)| {
         let first = nums.partition_point(|n| n.start < range.0);
         first..nums.partition_point(|n| n.start < range.1)
@@ -906,6 +909,26 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
         if support == before {
             break;
         }
+    }
+    Supports {
+        support,
+        how,
+        equations: eqs,
+    }
+}
+
+fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
+    let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
+    report.numbers_skipped = draft.numbers.len() - nums.len();
+    let Supports {
+        support,
+        how,
+        equations: eqs,
+    } = find_support(assignment, sources, draft);
+    report.equations = eqs.len();
+    for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
+        let line = draft.norm.slice(e.left.0, e.right.1);
+        report.equations_wrong.push(line.trim().to_owned());
     }
 
     let mut seen: Vec<&Number> = Vec::new();
