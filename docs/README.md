@@ -2,6 +2,7 @@
 
 - [Running local $0 models](local-models.md): Ollama, LM Studio, Apple Silicon MLX (`mlx-lm` / `vllm-mlx`), `llama-server`, vLLM, and `mistral.rs` setup guide.
 - [CLI and surfaces reference](cli-and-surfaces.md): complete CLI commands, Agent Skill, Agent Plugins 1.1, MCP `2026-07-28`, native TUI, and pure native Slint desktop GUI.
+- [Voice input](voice-input.md): talk instead of typing, with a speech tool that runs on your computer. Setup, privacy and limits.
 - [Desktop screenshots](screenshots.md): gallery of all six Slint desktop views in Dark and Light themes.
 - [Architecture](architecture.md): intake and framing brief, 9 stages, job folder, per-class context, adapter layer, quota planner, adaptive checks, authority boundaries, and packaging surfaces.
 - [A+ Student agentic workflow](design/a-plus-student-workflow.md): 7-step study-first workflow across 8 assignment archetypes.
@@ -18,7 +19,7 @@
 - [Why homeworky](why.md) and [Origin](origin.md): rationale, individual choice, responsibility, and origin story.
 - [Non-goals](non-goals.md): privacy, credentials, money, and scope boundaries.
 - [Open questions](open-questions.md): resolved decisions and remaining future items.
-- [Local evaluation reports](eval/wave25-k-to-phd-local-eval.md): [Wave 8](eval/wave8-local-eval.md), [Wave 17](eval/wave17-local-eval.md), and [Wave 25](eval/wave25-k-to-phd-local-eval.md), [Wave 78](eval/wave78-agent-harness-local-eval.md), [Wave 85](eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](eval/wave100-nemalo-and-harness2-eval.md), [Wave 105](eval/wave105-multilingual-local-eval.md) and [Wave 112](eval/wave112-assignment-text-and-review.md) `$0` local results.
+- [Local evaluation reports](eval/wave25-k-to-phd-local-eval.md): [Wave 8](eval/wave8-local-eval.md), [Wave 17](eval/wave17-local-eval.md), and [Wave 25](eval/wave25-k-to-phd-local-eval.md), [Wave 78](eval/wave78-agent-harness-local-eval.md), [Wave 85](eval/wave85-kv-cache-and-agent-eval.md), [Wave 91](eval/wave91-srar-attach-and-cross-family-eval.md), [Wave 100](eval/wave100-nemalo-and-harness2-eval.md), [Wave 105](eval/wave105-multilingual-local-eval.md), [Wave 112](eval/wave112-assignment-text-and-review.md) and [Wave 113](eval/wave113-quality-measurement.md) `$0` local results.
 - [Methodology and benchmarks](research/methodology-and-benchmarks.md): Okapi BM25 retrieval, `FActScore`/`VeriScore` atomic verification, `src/stats.rs` psychometric tests, debiased judging, BKT mastery, and `LearnLM` pedagogy audits.
 - [Research notes](research/README.md): cited sources, adapter conformance, multi-model survey, methodology note, and GUI spike.
 - [Changelog](../CHANGELOG.md) and [AGENTS.md](../AGENTS.md): release history and contributor invariants.

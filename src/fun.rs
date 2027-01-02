@@ -359,7 +359,7 @@ impl StudyBuddy {
             }
             (Self::Byte, BuddyMood::Delivered) => &[
                 "Build green. Deliverable written to permanent output/.",
-                "Export .docx or hit Retune for a one-line adjustment anytime.",
+                "Export the file or hit Retune for a one-line adjustment anytime.",
             ],
             (Self::Byte, BuddyMood::NeedsAttention) => {
                 &["Halt logged cleanly in receipt.json. Zero auto-reroute."]

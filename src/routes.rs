@@ -292,7 +292,7 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };

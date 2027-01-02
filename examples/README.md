@@ -50,4 +50,12 @@ homeworky eval --suite full-30 --writer-model qwen3.5:9b --judge-model gemma4:e4
 homeworky eval --suite full-30 --filter ja --writer-model qwen3.5:4b --judge-model gemma4:e4b
 homeworky eval --suite full-30 --filter es --writer-model qwen3.5:4b --judge-model gemma4:e4b
 homeworky eval --suite full-30 --filter fr --writer-model qwen3.5:4b --judge-model gemma4:e4b
+
+# Measure one draft against an example, no model needed
+homeworky eval --score my-draft.md --example 14
+
+# Compare one plain call with the agent, three times each. Run again to continue.
+homeworky eval --compare one,agent,equal-tokens --examples 14,26 --repeats 3 --writer-model qwen3.6:35b
 ```
+
+[`facts.json`](facts.json) lists, for each example, the facts a good answer needs. They were written from the assignments, not from drafts. [`review-set/`](review-set/) holds checked drafts and planted errors for testing the reviewer.

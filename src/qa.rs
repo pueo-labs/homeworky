@@ -792,7 +792,7 @@ fn format_qa_length_budget(reqs: &Requirements, current_words: u64) -> String {
     }
 }
 
-fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
+pub(crate) fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
     let raw = fs::read_to_string(layout.notes_dir().join("retune-feedback.md")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -805,10 +805,7 @@ fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
 /// Returns `true` when the model stopped because it hit its output token limit.
 #[must_use]
 pub fn is_truncated_reply(reply: &crate::routes::ModelReply) -> bool {
-    reply
-        .finish_reason
-        .as_deref()
-        .is_some_and(|r| r.eq_ignore_ascii_case("length") || r.eq_ignore_ascii_case("max_tokens"))
+    crate::finish::hit_limit(reply.finish_reason.as_deref())
 }
 
 /// Sizes a whole-draft completion budget proportionally to the current draft length while
@@ -1231,29 +1228,57 @@ pub fn run_qa_stage(
         }
     }
 
+    record_qa_checks(layout, reqs, profile, &draft, &critique_reply.text)
+}
+
+/// Runs the program-only part of Stage 7 on the current draft: citations, coherence, rubric
+/// structure and claims to verify. No model is called and the draft is not changed.
+///
+/// # Errors
+///
+/// Returns [`DraftError`] on I/O error.
+pub fn run_qa_checks_only(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+) -> Result<QaReport, DraftError> {
+    let draft = fs::read_to_string(layout.draft_dir().join("full-draft.md"))?;
+    record_qa_checks(
+        layout,
+        reqs,
+        profile,
+        &draft,
+        "Checked by program only. No second model read this worksheet, so check each answer yourself.",
+    )
+}
+
+/// Writes the deterministic QA findings for `draft` next to the reviewer's `critique`.
+fn record_qa_checks(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    profile: &ProfileBind,
+    draft: &str,
+    critique: &str,
+) -> Result<QaReport, DraftError> {
+    let sources = read_source_records(&layout.sources_path())?;
+    let valid_ids: HashSet<String> = sources.iter().map(|s| s.id.clone()).collect();
     let support_audit =
-        crate::passages::verify_draft_citation_support(layout.work_dir(), &draft, &sources);
+        crate::passages::verify_draft_citation_support(layout.work_dir(), draft, &sources);
     let check_sheet =
         crate::passages::build_claim_check_sheet(layout.work_dir(), &support_audit, &sources);
     write_citation_support_artifact(layout, &support_audit, &check_sheet)?;
-    let coherence_report = crate::coherence::audit_document_coherence(&draft);
+    let coherence_report = crate::coherence::audit_document_coherence(draft);
     let _ = crate::coherence::write_coherence_report(layout, &coherence_report);
     let conflict_resolution = crate::synthesis::load_evidence_matrix(layout)
         .filter(|m| m.total_conflicts > 0)
         .map(|matrix| {
-            let audit = crate::synthesis::audit_conflict_resolution(&matrix, &draft);
+            let audit = crate::synthesis::audit_conflict_resolution(&matrix, draft);
             let _ = crate::synthesis::write_conflict_resolution_report(layout, &audit);
             audit
         });
 
-    let mut report = build_deterministic_qa_report(
-        layout.job_id(),
-        &draft,
-        reqs,
-        profile,
-        &valid_ids,
-        &critique_reply.text,
-    );
+    let mut report =
+        build_deterministic_qa_report(layout.job_id(), draft, reqs, profile, &valid_ids, critique);
     if !support_audit.unsupported_claims.is_empty() {
         report.deterministic_ok = false;
         for bad in &support_audit.unsupported_claims {
@@ -1284,7 +1309,7 @@ pub fn run_qa_stage(
             }
         }
     }
-    write_qa_stage_artifacts(layout, reqs, profile, &draft, &report, &critique_reply.text)?;
+    write_qa_stage_artifacts(layout, reqs, profile, draft, &report, critique)?;
 
     Ok(report)
 }
