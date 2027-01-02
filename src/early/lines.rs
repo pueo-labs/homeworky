@@ -94,7 +94,8 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         "solve each|the|these|all subtraction problem|problems",
         &[Direction::Subtract],
     ),
-    ("write|find the answer|answers|total", &[Direction::Solve]),
+    ("write|find the answer|answers", &[Direction::Any]),
+    ("write|find the total", &[Direction::Solve]),
     ("write|find the sum|sums", &[Direction::Add]),
     (
         "write|find the difference|differences",
@@ -107,7 +108,11 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
         &[Direction::Add, Direction::Subtract],
     ),
     (
-        "write|find|fill in~ the missing number|numbers",
+        "write|find|fill in~ the missing number|numbers|part|parts",
+        &[Direction::Missing],
+    ),
+    (
+        "count|skip by|count ( by )~ ones|twos|threes|fours|fives|tens",
         &[Direction::Missing],
     ),
     (
@@ -127,6 +132,10 @@ const DIRECTIONS: &[(&str, &[Direction])] = &[
     ("write how many ( there are )~", &[Direction::Count]),
     (
         "circle|choose|pick|mark|tick|check the|one best|right|correct answer|word|one",
+        &[Direction::One],
+    ),
+    (
+        "circle|choose|pick|mark|tick|check|write the best|right|correct word to|that complete|completes|finish|finishes|fits each|every|the sentence|blank",
         &[Direction::One],
     ),
     (

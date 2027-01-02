@@ -881,8 +881,15 @@ impl Page {
             .directions()
             .filter(|(line, kind)| {
                 // The question says it itself, or it only tells where the choices are.
-                let said = words(&for_one_row(without_label(line))).iter().all(|w| {
-                    heard.contains(w) || is_task(w) || matches!(w.as_str(), "the" | "that" | "or")
+                // Each sentence for itself: "Where does it live? Circle the answer."
+                let bare = for_one_row(without_label(line));
+                let said = sentences(&bare).iter().all(|s| {
+                    words(s).iter().all(|w| {
+                        heard.contains(w)
+                            || is_task(w)
+                            || matches!(w.as_str(), "the" | "that" | "or")
+                    }) || direction(s)
+                        .is_some_and(|d| !d.contains(&Direction::Read) && fits_under(&d, card))
                 });
                 let place = from_bank
                     && card.show.contains("___")

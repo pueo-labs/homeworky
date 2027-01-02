@@ -187,8 +187,8 @@ x 7 paper (I do not understand this line of the page, and it may change the answ
 
 ## 19
 
-x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 10 = 6 + ___
-x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 10 = ___ + 2
+? 1 number 10 = 4 :: 6 + ? = 10
+? 2 number 10 = 8 :: ? + 2 = 10
 ? 3 number 10 = 10 :: 5 + 5 = ? circle[5, 5]-0 frame
 x 4 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: True or false?  4 + 6 = 11
 x 5 one [9|3|12] (These may need a picture, a story or another question. I see only the words.) :: Put these numbers in order from least to greatest.
@@ -511,7 +511,7 @@ x 1 paper (I could not turn this into something to tap. Press Change to write it
 x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Count by 10s: 10, 20, ___, 40, ___
 x 3 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 47 = ___ tens ___ ones
 ? 4 number 99 = 36 :: 30 + 6 = ?
-x 5 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Is 9 odd or even?
+? 5 one [odd|even] :: Is 9 odd or even?
 x 6 say (These may need a picture, a story or another question. I see only the words.) :: What number comes after 99?
 x 7 say (These may need a picture, a story or another question. I see only the words.) :: What number comes before 50?
 
@@ -538,7 +538,7 @@ x 2 paper (I could not turn this into something to tap. Press Change to write it
 ? 1c number 10 = 7 :: 10 - 3 = ? circle[10]-3
 ? 1d number 10 = 3 :: 10 - 7 = ? circle[10]-7
 x 1 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: Mark the true number sentence. / 4 + 4 = 9 / 5 + 2 = 7 / 6 - 1 = 4
-x 2 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 8 = 5 + ___
+? 2 number 10 = 3 :: 5 + ? = 8
 x 3 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 3 + 4 + 2 = ___
 x 4 paper (I could not turn this into something to tap. Press Change to write it yourself, or do it on paper.) :: 5 + 5 = 3 + ___
 

@@ -572,3 +572,71 @@ fn sounds_and_day_and_night_need_no_picture() {
     let text = "Word Bank:   who   what   when\n\nFill in the blank with a word from the word bank.\n\n1. ___ is your name?\n";
     assert_eq!(options(&cards(text)[0]).len(), 3);
 }
+
+#[test]
+fn a_question_under_true_or_false_is_not_true_or_false() {
+    let text = "Circle True or False.\n\n1. Ice is cold.   True   False\n2. What do bees make? ____\n3. Do cats bark? ____\n";
+    let all = cards(text);
+    assert_eq!(options(&all[0]).len(), 2);
+    for card in &all[1..] {
+        assert!(options(card).is_empty() || KEEP(card), "{card:#?}");
+    }
+}
+
+#[test]
+fn an_answer_that_has_no_button_is_not_asked_for() {
+    for text in [
+        "1. What is 100 more than 250? ____\n",
+        "1. What is 10 more than 95? ____\n",
+        "1. Ana has 60 cents. Ben has 50 cents. How many cents do they have in all?\n",
+    ] {
+        assert_eq!(offered(text).len(), 0, "{text}");
+    }
+    assert_eq!(offered("1. What is 10 more than 25? ____\n").len(), 1);
+}
+
+#[test]
+fn more_directions_that_teachers_write() {
+    let gaps = "Choose the correct word to complete each sentence.\n\n1. I ______ a big dog.   (see, sea)\n";
+    assert_eq!(offered(gaps), ["I ___ a big dog."]);
+    let count = "Count by ones. Fill in the missing numbers.\n\n1. 11, 12, ____, 14\n";
+    assert_eq!(offered(count).len(), 1);
+    let float = "Will it sink or float in water? Write S for sink or F for float.\n\n____ rock\n";
+    assert_eq!(
+        offered(float),
+        ["Rock. Will it sink or float in water? Tap S for sink or F for float."]
+    );
+    let homes =
+        &cards("Where does each animal live? Circle the answer.\n\n1. bird   nest   cave   pond\n")
+            [0];
+    assert_eq!(options(homes), ["nest", "cave", "pond"]);
+    assert_eq!(homes.show, "Bird. Where does each animal live?");
+    assert_eq!(homes.stand, Stand::Check);
+    assert_eq!(
+        offered("Write the answer.\n\n1. Is 15 odd or even? ___\n").len(),
+        1
+    );
+    assert_eq!(
+        offered("Write the number that comes before.\n\n1. ___ 0\n").len(),
+        0
+    );
+    assert_eq!(offered("1. 10, 20, ____, 40, 50\n").len(), 1);
+    assert_eq!(
+        offered("Write the missing part.\n\n1. 9 = 4 + ____\n"),
+        ["4 + ? = 9"]
+    );
+    assert_eq!(offered("1. ____ = 3 + 4\n"), ["3 + 4 = ?"]);
+    let odd = &cards("1. Is 15 odd or even? ____\n")[0];
+    assert!(options(odd) == ["odd", "even"] && !KEEP(odd));
+    // These still wait.
+    for line in [
+        "Look at the picture. Write S for sink or F for float.",
+        "Choose the wrong word to complete each sentence.",
+    ] {
+        assert_eq!(
+            offered(&format!("{line}\n\n1. ____ rock\n")).len(),
+            0,
+            "{line}"
+        );
+    }
+}

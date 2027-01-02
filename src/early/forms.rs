@@ -751,10 +751,17 @@ fn row_to_pick_from(text: &str, source: &str, told: &str) -> Option<Result<Card,
     // "tree   L   N" under "Circle L for living or N for nonliving."
     let named = words(told);
     let is_named = |cell: &String| words(cell).iter().all(|w| named.contains(w));
+    let of_each = fits(
+        "where|what does|do each|every {x} {x} {x}~ ?",
+        &tokens(sentences(told).first().map_or("", String::as_str)),
+    )
+    .is_some();
     let (item, row) = match &row[..] {
         [item, rest @ ..] if rest.len() > 1 && !is_named(item) && rest.iter().all(is_named) => {
             (item.as_str(), rest)
         }
+        // "bird   nest   cave   pond" under "Where does each animal live?"
+        [item, rest @ ..] if rest.len() > 1 && of_each => (item.as_str(), rest),
         all => ("", all),
     };
     Some(
@@ -823,7 +830,7 @@ fn named_in_direction(text: &str, source: &str, told: &str) -> Option<Result<Car
         let n: u32 = item.parse().ok()?;
         let before = has_word(&toks, &["before"]);
         let side = text.starts_with("___") == before && text.ends_with("___") != before;
-        if places != 1 || !side || n >= HIGHEST_NUMBER {
+        if places != 1 || !side || n >= HIGHEST_NUMBER || before && n == 0 {
             return Some(Err(UNKNOWN));
         }
         let side = if before { "before" } else { "after" };
@@ -836,23 +843,33 @@ fn named_in_direction(text: &str, source: &str, told: &str) -> Option<Result<Car
             Task::Number { highest },
         )));
     }
+    // "Will it sink or float? Write S for sink or F for float."
+    let all = sentences(told);
+    let (last, front) = all.split_last()?;
+    let mut toks = tokens(last);
+    without_answer_space(&mut toks);
     let found = fits_any(&TWO, &toks)?;
+    if !front.iter().all(|s| s.ends_with('?')) {
+        return None;
+    }
     // As on the page: "L", and not "l".
     let as_written = |name: char| {
         let wanted = slot(&found, name)?;
-        told.split(|c: char| !c.is_alphanumeric())
+        last.split(|c: char| !c.is_alphanumeric())
             .find(|w| w.to_lowercase() == wanted)
             .map(str::to_owned)
     };
     let options = vec![as_written('a')?, as_written('b')?];
+    let before = front.join(" ");
     if places != 1 || item.is_empty() {
         return Some(Err(UNKNOWN));
     }
     if item.contains("___") {
         return Some(choose(text, "", options, source));
     }
-    let lead = told.trim_start_matches(|c: char| c.is_alphabetic());
-    Some(choose(&format!("Tap{lead}"), item, options, source))
+    let lead = last.trim_start_matches(|c: char| c.is_alphabetic());
+    let lead = format!("{before} Tap{lead}");
+    Some(choose(lead.trim(), item, options, source))
 }
 
 /// "doctor" or "the dog", which a direction above asks about.
@@ -1045,6 +1062,18 @@ impl Sum {
 
 /// Nothing but sums, after a plain instruction.
 fn sums(text: &str, source: &str) -> Cards {
+    // "9 = 4 + ___" is "4 + ___ = 9".
+    let turned = match text.split('=').collect::<Vec<_>>()[..] {
+        [left, right]
+            if !left.contains(['+', '-', '?'])
+                && matches!(tokens(left)[..], [Tok::Num(_) | Tok::Blank])
+                && right.contains(['+', '-']) =>
+        {
+            Some(format!("{} = {}", right.trim(), left.trim()))
+        }
+        _ => None,
+    };
+    let text = turned.as_deref().unwrap_or(text);
     let start = text
         .find(|c: char| c.is_ascii_digit() || matches!(c, '_' | '['))
         .ok_or(UNKNOWN)?;
@@ -1604,6 +1633,7 @@ fn this_or_that(toks: &[Tok], text: &str, source: &str) -> Option<Result<Card, &
     let found = fits_any(
         &[
             "is|are a|an|the~ {N} {a} or {b} ?",
+            "is the~ number~ {n} {a} or {b} ?",
             AT_A_TIME,
             "which is {c}~ {x}~ ,~ a|an|the~ {a} or a|an|the~ {b} ?",
         ],
@@ -1671,17 +1701,17 @@ fn yes_or_true(text: &str, source: &str, told: &str) -> Option<Result<Card, &'st
     let (rest, mut pair) = without_pair(text);
     let toks = tokens(rest);
     let asked = AUX.contains(&first_word(&toks)) && !has_word(&toks, &OPEN);
+    let question = rest.trim_end_matches(['_', ' ']).ends_with('?');
     if pair.is_none() {
         let by = direction(told).unwrap_or_default();
         let marks = [Direction::TrueFalse, Direction::YesNo];
         pair = marks
             .iter()
             .position(|m| by.contains(m))
-            // "Is the sun hot or cold?"
-            .filter(|_| asked || !AUX.contains(&first_word(&toks)))
+            // "Is the sun hot or cold?" and "What warms the water?" are neither.
+            .filter(|i| asked && *i == 1 || !question && !AUX.contains(&first_word(&toks)))
             .map(|i| [["True", "False"], ["Yes", "No"]][i])
-            .or((asked && rest.trim_end_matches(['_', ' ']).ends_with('?'))
-                .then_some(["Yes", "No"]));
+            .or((asked && question).then_some(["Yes", "No"]));
     }
     Some(judge(rest, source, &pair?.map(str::to_owned)))
 }
@@ -1845,7 +1875,11 @@ pub(super) fn leans(card: &Card, from_bank: bool) -> Option<&'static str> {
             let enough = amounts(&toks).len() > 1 || card.story.is_some();
             let known = fits(PARTS, &toks).is_some()
                 || fits("what number comes before|after {n} ?", &toks).is_some();
-            !(enough || known)
+            let amounts = amounts(&toks);
+            let too_big = amounts.iter().any(|n| *n > HIGHEST_NUMBER)
+                || has_word(&toks, &["than"]) && amounts.iter().sum::<u32>() > HIGHEST_NUMBER;
+            too_big
+                || !(enough || known)
                 || has_word(&toks, &["your"])
                 || has_word(&first[..first.len().min(3)], &PEOPLE)
                 || has_word(&toks, &SEEN[..SEEN.len() - 4])
@@ -2014,7 +2048,13 @@ fn points(card: &Card, options: &[String]) -> bool {
             w.contains(&"there".to_owned())
                 && (w[0] == "is" || w[1] == "is" || w.contains(&"are".to_owned()))
         });
-        if has(&PEOPLE) || there || has(&PAST) && !has(&["you", "your"]) {
+        let parts = sentences(&text);
+        // "Rock. Will it sink or float?" says what "it" is.
+        let named = parts.len() > 1 && parts[0].ends_with('.') && words(&parts[0]).len() <= 3;
+        let someone = lower
+            .iter()
+            .any(|w| PEOPLE.contains(&w.as_str()) && !(named && w == "it"));
+        if someone || there || has(&PAST) && !has(&["you", "your"]) {
             return true;
         }
     }
