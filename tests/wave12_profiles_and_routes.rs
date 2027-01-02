@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use homeworky::cli;
 use homeworky::deliver::{
-    PipelineRunOptions, StageProgress, VoiceOptions, run_full_pipeline_with_progress,
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, StageProgress, VoiceOptions,
+    run_pipeline_with_policy_and_progress,
 };
 use homeworky::drafting::profile_pitch_instructions;
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
@@ -254,7 +255,7 @@ fn route_resolution_enforces_opt_in_and_pipeline_emits_stage_progress() {
 
     let route = MockProgressRoute;
     let mut seen: Vec<StageProgress> = Vec::new();
-    let res = run_full_pipeline_with_progress(
+    let res = run_pipeline_with_policy_and_progress(
         &data,
         &intake.layout,
         &PipelineRunOptions {
@@ -264,6 +265,10 @@ fn route_resolution_enforces_opt_in_and_pipeline_emits_stage_progress() {
             max_loops: 1,
             voice: VoiceOptions::default(),
             resume: false,
+        },
+        &PipelinePolicyConfig {
+            mode: ExecutionMode::Classic,
+            ..PipelinePolicyConfig::default()
         },
         |ev| seen.push(ev),
     )
