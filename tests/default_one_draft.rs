@@ -1,0 +1,276 @@
+//! By default, moderate homework gets one direct draft and its checks. Long work, work with
+//! supplied readings and explicitly staged runs keep the section-by-section path.
+
+use std::fs;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use homeworky::adaptive::{one_draft_is_enough, read_adaptive_decisions};
+use homeworky::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions,
+    run_pipeline_with_policy_and_progress,
+};
+use homeworky::intake::{IntakeRequest, IntakeResult, IntakeSource, run_intake};
+use homeworky::paths::DataDir;
+use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileStore};
+use homeworky::routes::{
+    BillingPool, ModelReply, ModelRequest, RouteAdapter, RouteError, RouteKind,
+};
+
+const ESSAY: &str = "# City parks\nWrite a 400 to 600 word essay.\n1. Explain two benefits of parks.\n2. Explain one cost.\n3. Recommend a policy.\n";
+
+/// Answers every call, except that the first `failures` calls fail.
+struct Route {
+    failures: usize,
+    calls: AtomicUsize,
+    stages_seen: Mutex<Vec<&'static str>>,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl Route {
+    fn new(failures: usize) -> Self {
+        Self {
+            failures,
+            calls: AtomicUsize::new(0),
+            stages_seen: Mutex::new(Vec::new()),
+            prompts: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl RouteAdapter for Route {
+    fn id(&self) -> &'static str {
+        "local-openai"
+    }
+    fn kind(&self) -> RouteKind {
+        RouteKind::LocalOpenAi
+    }
+    fn billing(&self) -> BillingPool {
+        BillingPool::Local
+    }
+    fn call(&self, req: &ModelRequest) -> Result<ModelReply, RouteError> {
+        self.prompts.lock().expect("lock").push(req.user.clone());
+        if self.calls.fetch_add(1, Ordering::AcqRel) < self.failures {
+            return Err(RouteError::QuotaExhausted {
+                route: "local-openai".into(),
+                resets_at: None,
+                detail: "stand-in failure".into(),
+            });
+        }
+        Ok(ModelReply {
+            text: "Parks give people a free place to exercise and meet. They cost money to keep clean. The city should fund one new park each year.".into(),
+            host: "127.0.0.1:11434".into(),
+            model: req.model.clone(),
+            prompt_tokens: Some(100),
+            completion_tokens: Some(40),
+            finish_reason: Some("stop".into()),
+        })
+    }
+}
+
+fn job(tag: &str, sources: Vec<IntakeSource>) -> (DataDir, IntakeResult) {
+    let root =
+        std::env::temp_dir().join(format!("homeworky-one-draft-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let data = DataDir::new(root);
+    let profile = Profile {
+        id: "sam".into(),
+        name: "Sam".into(),
+        level: EducationLevel::Grade(10),
+        language: "en".into(),
+        locale: "en-US".into(),
+        ..Profile::default()
+    };
+    ProfileStore::new(&data).save(&profile).expect("save");
+    let intake = run_intake(
+        &data,
+        &profile,
+        &IntakeRequest {
+            job_id: tag.into(),
+            sources,
+            explicit_date: Some("2026-12-07".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 7,
+            },
+        },
+    )
+    .expect("intake");
+    (data, intake)
+}
+
+fn pasted(text: &str) -> Vec<IntakeSource> {
+    vec![IntakeSource::PastedText {
+        label: "assignment.md".into(),
+        content: text.into(),
+    }]
+}
+
+/// Runs the job and returns the stage names, or the error text.
+fn run(
+    data: &DataDir,
+    intake: &IntakeResult,
+    route: &Route,
+    mode: ExecutionMode,
+    resume: bool,
+) -> Result<Vec<&'static str>, String> {
+    route.stages_seen.lock().expect("lock").clear();
+    run_pipeline_with_policy_and_progress(
+        data,
+        &intake.layout,
+        &PipelineRunOptions {
+            writer: (route, "writer".into()),
+            judge: (route, "judge".into()),
+            versions: 1,
+            max_loops: 1,
+            voice: VoiceOptions::default(),
+            resume,
+        },
+        &PipelinePolicyConfig {
+            mode,
+            ..PipelinePolicyConfig::default()
+        },
+        |p| route.stages_seen.lock().expect("lock").push(p.stage_name),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(route.stages_seen.lock().expect("lock").clone())
+}
+
+#[test]
+fn a_moderate_essay_gets_one_direct_draft_by_default() {
+    let (data, intake) = job("moderate", pasted(ESSAY));
+    let route = Route::new(0);
+    let stages = run(&data, &intake, &route, ExecutionMode::Auto, false).expect("run");
+    assert!(!stages.contains(&"outline"), "{stages:?}");
+    assert!(route.calls.load(Ordering::Acquire) <= 3);
+    let decisions = read_adaptive_decisions(&intake.layout);
+    assert_eq!(decisions[0].action, "direct_answer");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn classic_mode_still_writes_section_by_section() {
+    let (data, intake) = job("classic", pasted(ESSAY));
+    let route = Route::new(0);
+    let stages = run(&data, &intake, &route, ExecutionMode::Classic, false).expect("run");
+    assert!(stages.contains(&"outline"), "{stages:?}");
+    let decisions = read_adaptive_decisions(&intake.layout);
+    assert_eq!(decisions[0].action, "draft_multi_section");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn a_long_paper_keeps_the_staged_path() {
+    let long = ESSAY.replace("400 to 600 word", "2500 to 3000 word");
+    let (data, intake) = job("long", pasted(&long));
+    let route = Route::new(0);
+    let stages = run(&data, &intake, &route, ExecutionMode::Auto, false).expect("run");
+    assert!(stages.contains(&"outline"), "{stages:?}");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn a_failed_direct_draft_restarts_the_same_way_on_resume() {
+    let (data, intake) = job("resume", pasted(ESSAY));
+    let route = Route::new(1);
+    run(&data, &intake, &route, ExecutionMode::Auto, false).expect_err("first call fails");
+    let stages = run(&data, &intake, &route, ExecutionMode::Auto, true).expect("resume");
+    assert!(!stages.contains(&"outline"), "{stages:?}");
+    assert!(intake.layout.output_dir().join("deliverable.md").is_file());
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn resuming_a_staged_run_keeps_its_outline() {
+    let (data, intake) = job("staged-resume", pasted(ESSAY));
+    fs::create_dir_all(intake.layout.outline_path().parent().expect("parent")).expect("dir");
+    fs::write(
+        intake.layout.outline_path(),
+        "# Outline\n\n## Benefits\n- Exercise\n\n## Cost\n- Upkeep\n",
+    )
+    .expect("outline");
+    let route = Route::new(0);
+    run(&data, &intake, &route, ExecutionMode::Auto, true).expect("resume");
+    let outline = fs::read_to_string(intake.layout.outline_path()).expect("outline");
+    assert!(!outline.contains("Fast Path"), "{outline}");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+/// A job with the essay and one attached reading that holds a distinctive fact.
+fn job_with_reading(tag: &str, assignment: &str) -> (DataDir, IntakeResult) {
+    let file =
+        std::env::temp_dir().join(format!("homeworky-reading-{tag}-{}.md", std::process::id()));
+    fs::write(
+        &file,
+        "# City parks survey\n\nThe city parks survey found that 7413 residents visit parks each week, and that parks cost 2 dollars per resident.\n",
+    )
+    .expect("reading");
+    let mut sources = pasted(assignment);
+    sources.push(IntakeSource::ReadingFile(file.clone()));
+    let made = job(tag, sources);
+    let _ = fs::remove_file(file);
+    made
+}
+
+#[test]
+fn an_attached_reading_keeps_the_staged_path_on_the_first_run() {
+    let (data, intake) = job_with_reading("reading-auto", ESSAY);
+    let route = Route::new(0);
+    let stages = run(&data, &intake, &route, ExecutionMode::Auto, false).expect("run");
+    assert!(stages.contains(&"outline"), "{stages:?}");
+    let _ = fs::remove_dir_all(data.root());
+}
+
+#[test]
+fn a_direct_draft_sees_the_attached_reading() {
+    let short = "In no more than 100 words, explain what the city parks survey found.";
+    for (tag, text, mode) in [
+        ("reading-fast", ESSAY, ExecutionMode::Fast),
+        ("reading-short", short, ExecutionMode::Auto),
+    ] {
+        let (data, intake) = job_with_reading(tag, text);
+        let route = Route::new(0);
+        run(&data, &intake, &route, mode, false).expect("run");
+        let first = route.prompts.lock().expect("lock")[0].clone();
+        assert!(first.contains("7413 residents"), "{tag}: {first}");
+        let _ = fs::remove_dir_all(data.root());
+    }
+}
+
+#[test]
+fn length_and_kind_of_work_decide() {
+    let cases = [
+        ("a-600", "Write a 400 to 600 word essay on tides.", true),
+        ("b-900", "Write at least 900 words on tides.", true),
+        ("c-2000", "Write at least 2000 words on tides.", false),
+        ("d-2p", "Write a 2 page essay on tides.", true),
+        ("e-10p", "Write a 10 page essay on tides.", false),
+        (
+            "f-none",
+            "Explain how tides work and solve the three problems.",
+            true,
+        ),
+        ("g-term", "Write a term paper on tides.", false),
+        (
+            "h-memoire",
+            "Rédigez votre mémoire de master sur les marées.",
+            false,
+        ),
+        (
+            "i-short-review",
+            "Write a 500 word literature review on tides.",
+            true,
+        ),
+    ];
+    for (tag, text, expected) in cases {
+        let (data, intake) = job(tag, pasted(text));
+        assert_eq!(
+            one_draft_is_enough(&intake.requirements, text),
+            expected,
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(data.root());
+    }
+}
