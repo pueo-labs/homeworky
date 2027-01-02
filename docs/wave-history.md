@@ -286,3 +286,17 @@ What each finished wave shipped, oldest first. Entries are kept as they were wri
 - Agent Plugins 1.1.0 contract tests, changed-input sensitivity for copied balances, and the Paper & Ink palette (`v0.17.0`, #53, #55, #57).
 - Cell-level dependency tracing and display-rounding tolerance for inventory tables (`v0.18.0`, #55).
 - Learning Studio, in two parts: private storage, time-budgeted plans and honest mastery states (`v0.19.0`), then the local agent harness with source checks, revocation and resume (#51).
+
+### Wave 112: Read the whole assignment, then get a second opinion (`v0.20.0`, complete)
+
+- The agent writer, the fast path and the outline perspectives had been given a short excerpt of the framing note. They now get the assignment text itself, and so does QA.
+- Added the optional fresh-context reviewer. Results are in the [Wave 112 report](eval/wave112-assignment-text-and-review.md).
+
+### Wave 113: Measure quality, and change the default (`v0.21.0`, first part)
+
+- Scored facts, sums, quotations and length, compared modes with one plain call, and read drafts blind ([report](eval/wave113-quality-measurement.md)). The staged default lost, so ordinary homework now gets one checked draft.
+- Reading the drafts, not the scores, showed the invented textbook references and the lost text in agent mode. Both are fixed.
+
+### Wave 114: Any assignment in, any answer out (`v0.21.0`, first part)
+
+- Voice input, exact figures, and typeset math with Word equations. Each was tested by an independent reviewer before it was merged.

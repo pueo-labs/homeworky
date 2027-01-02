@@ -2,28 +2,27 @@
 
 homeworky should be the homework tool you wish you had, from kindergarten to your fifth PhD: the best help available for finishing the work, private by default, and without a lecture. Learning the material fast is the optional second half, there when you want it. The deliverable always comes first, and nothing optional delays or gates it.
 
-Waves 0 through 111 are finished and recorded in the [wave history](docs/wave-history.md). Wave 112 is below, followed by the plan. Each wave says what it is for and what has to be true before it counts as done.
+Waves 0 through 112 are finished and recorded in the [wave history](docs/wave-history.md). What shipped most recently is below, followed by the plan. Each wave says what it is for and what has to be true before it counts as done.
 
 Rules for every wave: no external dependencies in core `src/`, no telemetry, no hosted service, no paid calls without the owner's approval, at least 80 percent line coverage, and a regression test for every defect fixed. A feature that does not beat the simpler version in a measurement is removed or stays off.
 
-## Shipped in Wave 112: read the whole assignment, then get a second opinion
+## Shipped in 0.21.0
 
-The agent writer, the fast path and the outline perspectives were given a short excerpt of the framing note. Documents and tables embedded in an assignment never reached the model. They now get the assignment text itself, and so does QA.
-
-An optional reviewer (`homeworky run --mode agent --review`, or `homeworky review` on any draft) reads the assignment and the draft in a fresh context. A verdict or issue counts only when it quotes the draft. One repair pass may follow, and it is kept only when a second review finds less. In a small local test it caught all five planted errors, but all four of its findings on two real drafts were false alarms, so it stays off unless you ask for it. Results and limits are in the [Wave 112 report](docs/eval/wave112-assignment-text-and-review.md).
+- **Measured the writing (Wave 113).** `homeworky eval --score` and `--compare` check planted facts, sums, quotations and length, and compare modes with one plain call. Separate blind readings of the drafts showed that the old default wrote the weakest ones. Ordinary homework now gets one checked draft.
+- **Kinds of homework (Wave 114, first part).** Talk instead of typing, 17 kinds of exact figures, and typeset math with real Word equations.
+- **Trust.** The handoff opens with what to check first, including sources that are not in the student's materials. Agent mode no longer loses or overwrites text while revising.
 
 ## Next waves, in order
 
-### Wave 113: Measure quality properly
+### Wave 113, what is left: a wider measurement
 
-Everything after this depends on knowing what helps. The current rubric scoreboard counts keywords, and a sorted word list can reach 100. Published runs do not yet show the pipeline beating a single call to the same model.
+Three assignments, one local model and one AI reader are enough to drop a clearly worse default. They are not enough to rank close results.
 
-- Score drafts on recall of facts planted in the assignment, arithmetic that can be recomputed, and quotations that exist.
-- Compare every mode with one call, and with several calls that spend the same number of tokens.
-- Repeat each case, report spread, and use a judge from a different model family.
-- Rename the scoreboard to say what it is: requirement keyword coverage.
+- Compare modes on at least ten more examples, including proofs, work with readings and papers of 650 to 3,000 words.
+- Measure with a second writer model, and with two readers from different model families. Ask a few teachers or students to read blind too.
+- Find out what the long path should keep. Its extra calls made moderate work worse, and it has not been tested on long work.
 
-Done when one command produces that table offline for the 30 examples, and the README states which mode wins on which kind of work.
+Done when the README can say which mode wins on which kind of work, with the spread.
 
 ### Wave 114: Any assignment in, any answer out
 
@@ -31,17 +30,17 @@ Homework is not only essays, and not everyone can type. A kindergartner talks, p
 
 | Kind of work | Today | What is missing |
 | --- | --- | --- |
-| Talk instead of type | No voice input. Read-aloud output works. | Push to talk in the desktop app for the assignment, answers and changes, using local speech to text. The transcript is shown or read back before use, and the recording is deleted after |
-| Too young to read | Kindergarten-level drafts, in writing | A spoken path: big buttons, one question at a time read aloud, spoken answers, pictures with few words, and a grown-up view of what was made |
+| Talk instead of type | **Shipped.** Talk button and `homeworky listen`, with local speech to text | Real microphones on each system, and young children's voices |
+| Too young to read | Built, in review: one question at a time, read aloud, answered by tapping or talking, with a page for the grown-up | It must never show a child a wrong question. Then a real child has to try it |
+| Fill out a form | Word and OpenDocument forms, keeping the layout | PDF forms are built, in review. They wait until no answer can land in a wrong box |
+| Math | **Shipped.** Readable formulas, Word equations, calculations worked out again | Solutions put back into their equations, and logarithms, sums and integrals |
+| Draw a picture, graph or diagram | **Shipped.** 17 kinds from checked data | Simple free drawings, and a test with more models |
+| Photo or scan of a worksheet | Local OCR or a local vision model | Accuracy measured on real handwriting, and unclear words flagged |
 | Show it on camera | Image files only | Hold a worksheet or a pile of counting blocks up to the camera and capture a still |
 | Learn from or hand in a video | Transcripts the user supplies | Text and key frames from a video file the user owns, and a short narrated slideshow made from the lesson or the draft |
-| Photo or scan of a worksheet | Local OCR or a local vision model | Accuracy measured on real handwriting, and unclear words flagged |
-| Math | Steps in plain text, with arithmetic, equations and units checked | Typeset equations in the app and in Word, and every final answer recomputed |
-| Fill out a form | Word and OpenDocument forms, keeping the layout | Fillable PDF forms, and answers placed on a flat PDF page |
-| Draw a picture, graph or diagram | Tables only | Graphs, number lines, geometry figures, labeled diagrams and simple drawings as SVG and PNG, built from checked data so labels and values are right |
 | Slides or a poster | Not supported | A short deck or one-page poster from a finished draft |
 
-Tracked in [#75](https://github.com/pueo-labs/homeworky/issues/75) (voice and early learners) and [#76](https://github.com/pueo-labs/homeworky/issues/76) (everything else). Build order: voice and the spoken path first, because without them the youngest learners cannot use the app at all. Then PDF forms, typeset math, figures, camera, slides and video. All of it stays local and optional, and the core keeps zero external dependencies.
+Tracked in [#75](https://github.com/pueo-labs/homeworky/issues/75) (voice and early learners) and [#76](https://github.com/pueo-labs/homeworky/issues/76) (everything else). Build order from here: the spoken path for young learners, PDF forms, photos and camera, then slides and video. All of it stays local and optional, and the core keeps zero external dependencies.
 
 Done when a test set with at least five real-looking assignments per row passes a check of the finished file, opened and rendered, from kindergarten through graduate level. For the spoken path, a child who cannot read finishes a worksheet with a grown-up nearby and no typing.
 
@@ -62,9 +61,9 @@ Done when a fresh agent completes each job with fewer wrong commands than with t
 ### Wave 117: Review everywhere, by subject
 
 - Show review findings beside the paragraph they quote in the desktop app and TUI, with accept, edit or dismiss.
-- Add checks that suit the subject: recompute the math, trace the table, confirm the quotation, match the citation.
-- Cut false alarms first. With the local model tested, all four findings on two real drafts were wrong.
-- Turn review on by default only if Wave 113 shows that it helps and its false alarms are rare.
+- Add checks that suit the subject. Sums, quotations and unknown sources are checked now. Proofs, code and data tables are next.
+- Keep false alarms low. Wave 113 removed most of them, and the reviewer still misses some real mistakes.
+- Turn review on by default only if a wider measurement shows that it helps and its false alarms are rare.
 
 Done when a person can go from finding to fixed paragraph without leaving the page.
 
@@ -93,7 +92,7 @@ Done when a run can be started, left and collected from a second client without 
 | Item | What is left |
 | --- | --- |
 | Live appearance ([#57](https://github.com/pueo-labs/homeworky/issues/57)) | Real Windows and macOS sessions, and more Linux desktops |
-| Narrow windows ([#77](https://github.com/pueo-labs/homeworky/issues/77)) | Keep every control and the full draft reachable below 980 pixels |
+| Narrow windows ([#77](https://github.com/pueo-labs/homeworky/issues/77)) | Works down to 480 pixels in tests. Needs a check on real tiled desktops |
 | Hybrid post-quantum TLS ([#50](https://github.com/pueo-labs/homeworky/issues/50)) | An installed macOS check, and a provider call the owner has approved |
 | Copied balances ([#55](https://github.com/pueo-labs/homeworky/issues/55)) | Time real readers finding a changed input, and count false alerts |
 | Installers | Signed Windows and macOS packages, Linux `.AppImage` and `.deb` |
@@ -101,7 +100,7 @@ Done when a run can be started, left and collected from a second client without 
 
 ## Considered, not planned yet
 
-- **Self-tuning prompts.** Searching over harness settings with local models has good published results. It needs the Wave 113 measurement first, or it will tune toward a score that can be gamed.
+- **Self-tuning prompts.** Searching over harness settings with local models has good published results. It needs the wider Wave 113 measurement first, or it will tune toward a score that can be gamed.
 - **Groups of debating agents.** Studies at equal token budgets find little or no gain over one agent. The one split with good support is a separate reviewer, which Wave 112 adds.
 - **A local web page over the same engine.** Possible later. It would still run only on the user's machine.
 - **Shared quota and route code with `devvy`.** Worth a look once both settle.
