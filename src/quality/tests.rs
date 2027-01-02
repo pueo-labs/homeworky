@@ -131,9 +131,9 @@ fn word_lists_and_copies_score_badly_on_every_example() {
             ("copy, twice", format!("{task}\n\n{task}")),
         ] {
             let r = score(&draft);
-            assert!(r.facts_used * 4 <= r.facts_total, "{id} {name}: {r:?}");
+            assert!(r.facts_own() * 4 <= r.facts_total, "{id} {name}: {r:?}");
             assert!(
-                r.word_list || r.copied_pct >= 50 || r.facts_used == 0,
+                r.word_list || r.copied_pct >= 50 || r.facts_own() == 0,
                 "{id} {name}: {r:?}"
             );
         }
@@ -145,7 +145,7 @@ fn word_lists_and_copies_score_badly_on_every_example() {
             .join(". ");
         let r = score(&fake);
         assert!(
-            r.facts_used * 2 <= r.facts_total,
+            r.facts_own() * 2 <= r.facts_total,
             "{id} fake sentences: {r:?}"
         );
     }
@@ -179,19 +179,24 @@ Critics object that rail costs over $110 million per kilometer and that bus rapi
 fn an_essay_gets_credit_for_facts_and_loses_it_for_invented_figures() {
     let facts = example_facts("14").unwrap();
     let good = score_draft(DBQ, &facts, &[], ESSAY);
-    assert_eq!((good.facts_used, good.facts_total), (7, 7), "{good:?}");
+    assert_eq!(
+        (good.facts_present, good.facts_copied, good.facts_total),
+        (7, 0, 7),
+        "{good:?}"
+    );
     assert!(good.unsupported.is_empty(), "{good:?}");
     assert!(good.copied_pct < 20, "{good:?}");
     assert_eq!(good.within_limit(), Some(false));
 
     for (from, to, invented) in [
-        ("34 percent", "43 percent", "43 percent"),
-        ("4,800", "8,400", "8,400"),
-        ("$110 million", "$11 million", "11 million"),
-        ("29 %", "29 % (up from 61%)", "61%"),
+        ("34 percent", "43 percent", &["43 percent"][..]),
+        // `Twelve times as many` rested on the 4,800.
+        ("4,800", "8,400", &["8,400", "twelve"]),
+        ("$110 million", "$11 million", &["11 million"]),
+        ("29 %", "29 % (up from 61%)", &["61%"]),
     ] {
         let r = score_draft(DBQ, &facts, &[], &ESSAY.replace(from, to));
-        assert_eq!(r.unsupported, [invented], "{to}");
+        assert_eq!(r.unsupported, invented, "{to}");
     }
     // A rubric weight is not evidence, and a figure worked out from two others is shown as such.
     let r = score_draft(
@@ -243,13 +248,13 @@ fn quotations_must_exist_word_for_word() {
 fn other_languages_are_measured_the_same_way() {
     let ja = "過疎地域モデルCでは高齢者の割合が４７．８％、職員の不足率が41%に達し、都市部モデルAの26.5％と14％を大きく上回る。";
     let r = score_draft(TABLE_JA, &example_facts("26").unwrap(), &[], ja);
-    assert_eq!(r.facts_used, 4, "{r:?}");
+    assert_eq!(r.facts_present, 4, "{r:?}");
     assert!(r.unsupported.is_empty(), "{r:?}");
 
     let fr = "On trouve n(Mg) = 1,20 / 24,3 = 0,0494 mol. Comme 0,0800 / 2 = 0,0400 mol de HCl est plus petit, l'acide chlorhydrique est le réactif limitant.\n\n\
 Le rendement vaut 0,0360 / 0,0400 × 100 = 90,0 %. Il reste 0,0494 - 0,0400 = 0,0094 mol de Mg. Une couche de MgO sur le ruban peut expliquer la perte.";
     let r = score_draft(LAB_FR, &example_facts("27").unwrap(), &[], fr);
-    assert_eq!(r.facts_used, 8, "{r:?}");
+    assert_eq!(r.facts_present, 8, "{r:?}");
     assert_eq!((r.equations, r.equations_wrong.len()), (4, 0), "{r:?}");
     assert!(r.unsupported.is_empty(), "{r:?}");
     let bad = score_draft(LAB_FR, &[], &[], &fr.replace("90,0 %", "80,0 %"));
@@ -263,13 +268,13 @@ fn worksheet_answers_and_choices_are_recognized() {
     let facts = example_facts("24").unwrap();
     let answers = "60 × 60 = 3600 and 80 × 80 = 6400. The sum is 10000, so c = 100 cm.\n\n100 cm = 1 m.\n\nThe four triangles have area 2ab, so a^2 + 2ab + b^2 = 2ab + c^2.\n\nB) 6 cm, 8 cm, 10 cm";
     let r = score_draft(task, &facts, &[], answers);
-    assert_eq!(r.facts_used, 6, "{r:?}");
+    assert_eq!(r.facts_present, 6, "{r:?}");
     // Repeating the list of options chooses nothing.
     let listed =
         "A) 5 cm, 7 cm, 9 cm\nB) 6 cm, 8 cm, 10 cm\nC) 4 cm, 6 cm, 8 cm\nD) 7 cm, 10 cm, 12 cm";
-    assert_eq!(score_draft(task, &facts, &[], listed).facts_used, 0);
+    assert_eq!(score_draft(task, &facts, &[], listed).facts_present, 0);
     let wrong = answers.replace("B) 6 cm, 8 cm", "D) 7 cm, 10 cm");
-    assert_eq!(score_draft(task, &facts, &[], &wrong).facts_used, 5);
+    assert_eq!(score_draft(task, &facts, &[], &wrong).facts_present, 5);
 }
 
 #[test]
@@ -286,7 +291,7 @@ fn hostile_input_is_bounded() {
         "00000 ≈ 0 + 0".into(),
     ] {
         let r = score_draft(DBQ, &example_facts("14").unwrap(), &[], &text);
-        assert_eq!(r.facts_used, 0);
+        assert_eq!(r.facts_present, 0);
         assert!(json::parse(&r.to_json().to_pretty_string()).is_ok());
         assert!(r.render_text().contains("not a grade"));
     }

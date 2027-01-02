@@ -158,12 +158,12 @@
       {"kind": "choice", "any": ["B"], "near": ["10"]}
     ],
     "25": [
-      {"kind": "given", "any": ["ausente el monarca", "ausencia del monarca"], "near": []},
-      {"kind": "given", "any": ["revierte", "reversion", "revertia"], "near": ["sobera", "pueblo", "cabildo"]},
-      {"kind": "given", "any": ["cabildos locales", "cabildo local"], "near": []},
-      {"kind": "given", "any": ["reformas borbonicas"], "near": []},
-      {"kind": "given", "any": ["funcionarios peninsulares"], "near": []},
-      {"kind": "given", "any": ["cargos mas altos", "altos cargos"], "near": []},
+      {"kind": "given", "any": ["ausen*", "sin rey", "sin monarca", "vacio de poder", "cautiv*", "abdic*", "acefal*"], "near": ["monar", "rey", "poder", "trono", "corona", "fernando"]},
+      {"kind": "given", "any": ["reviert*", "revert*", "reversion", "volv*", "vuelv*", "regres*", "retorn*", "recae*", "recay*"], "near": ["sobera", "pueblo", "cabildo"]},
+      {"kind": "given", "any": ["cabildo*", "ayuntamiento*"], "near": ["local", "sobera", "poder", "gobiern", "ciudad", "junta", "orden"]},
+      {"kind": "given", "any": ["borbon*"], "near": ["reform", "impuest", "centraliz", "medida", "administr", "fiscal"]},
+      {"kind": "given", "any": ["peninsular*", "espanoles"], "near": ["cargo", "puesto", "funcionari", "emple", "criol"]},
+      {"kind": "given", "any": ["cargos", "puestos", "empleos"], "near": ["alto", "mejor", "criol", "peninsul", "exclu"]},
       {"kind": "given", "any": ["1808"], "near": ["crisis", "invasion", "napole", "monar"]}
     ],
     "26": [

@@ -1848,13 +1848,10 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--mode auto|fast|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
+        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--mode auto|fast|agent|classic] [--review] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
     })?;
     let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
     let effective_versions = versions.max(version_models.len().max(1));
-    if review && mode != ExecutionMode::Agent {
-        return Err("--review needs --mode agent; after any other run use `homeworky review <job-id> --model <model>`".into());
-    }
 
     Ok(ParsedPipelineArgs {
         job_id,

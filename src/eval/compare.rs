@@ -236,7 +236,15 @@ pub fn run_comparison(
             )));
         }
         Ok(_) => {}
-        Err(_) => write_atomic(&setup_path, setup.as_bytes())?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            write_atomic(&setup_path, setup.as_bytes())?;
+        }
+        Err(err) => {
+            return Err(EvalError(format!(
+                "could not read {}: {err}. Repair it or use another folder.",
+                setup_path.display()
+            )));
+        }
     }
     let fixtures = options
         .examples
@@ -575,7 +583,7 @@ impl Comparison {
     /// Renders one table per example and the totals of each mode.
     #[must_use]
     pub fn render_markdown(&self) -> String {
-        const HEAD: &str = "| Example | Mode | Drafts | Facts used | Unsupported quantities | Wrong equations | Quotations not found | Within word limit | Output tokens | Seconds |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
+        const HEAD: &str = "| Example | Mode | Drafts | Facts present | Only in copied text | Unsupported quantities | Wrong equations | Quotations not found | Within word limit | Output tokens | Seconds |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n";
         let mut out = format!(
             "# Mode comparison\n\nSetup: `{}`. A cell shows the median, then the lowest and highest value when they differ.\n\n{HEAD}",
             self.setup
@@ -624,10 +632,11 @@ fn row(out: &mut String, example: &str, mode: &str, trials: &[&ScoredTrial]) {
     let facts = scored.first().map_or(0, |q| q.facts_total);
     let _ = writeln!(
         out,
-        "| {example} | {mode} | {} of {} | {} of {facts} | {} | {} | {} | {} | {} | {} |",
+        "| {example} | {mode} | {} of {} | {} of {facts} | {} | {} | {} | {} | {} | {} | {} |",
         scored.len(),
         trials.len(),
-        over(|q| q.facts_used),
+        over(|q| q.facts_present),
+        over(|q| q.facts_copied),
         over(|q| q.unsupported.len()),
         over(|q| q.equations_wrong.len()),
         over(|q| q.quotes_missing.len()),
@@ -642,11 +651,12 @@ fn total_row(out: &mut String, examples: usize, mode: &str, trials: &[&ScoredTri
     let sum = |f: fn(&QualityReport) -> usize| scored.iter().map(|q| f(q)).sum::<usize>();
     let _ = writeln!(
         out,
-        "| {examples} | {mode} | {} of {} | {} of {} | {} | {} | {} | {} | {} | {} |",
+        "| {examples} | {mode} | {} of {} | {} of {} | {} | {} | {} | {} | {} | {} | {} |",
         scored.len(),
         trials.len(),
-        sum(|q| q.facts_used),
+        sum(|q| q.facts_present),
         sum(|q| q.facts_total),
+        sum(|q| q.facts_copied),
         sum(|q| q.unsupported.len()),
         sum(|q| q.equations_wrong.len()),
         sum(|q| q.quotes_missing.len()),

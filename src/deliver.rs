@@ -1796,8 +1796,9 @@ pub struct PipelinePolicyConfig {
     pub version_models: Vec<String>,
     /// Maximum agent harness turns when running in `ExecutionMode::Agent`.
     pub max_turns: Option<usize>,
-    /// When `true`, [`ExecutionMode::Agent`] adds an independent review after drafting and one
-    /// repair pass when the review finds something. The repair is kept only if it helps.
+    /// When `true`, an independent review reads the finished draft and its findings go into the
+    /// handoff. [`ExecutionMode::Agent`] also makes one repair pass when the review finds
+    /// something, and keeps the repair only if it helps.
     pub review: bool,
 }
 
@@ -2166,7 +2167,7 @@ where
         && reqs.rubric.is_empty()
         && reqs.format_rules.word_count_max.is_none_or(|w| w <= 320);
     let worksheet = !has_external_readings
-        && crate::adaptive::is_short_worksheet(
+        && crate::worksheet::is_short_worksheet(
             &reqs,
             &crate::intake::read_assignment_text(layout),
             profile.effective_level(),
@@ -2189,6 +2190,7 @@ where
             options,
             &digest,
             worksheet,
+            policy_cfg.review,
             &mut progress,
         );
     }
@@ -2223,6 +2225,10 @@ where
         &mut skipped,
         &mut progress,
     )?;
+    if policy_cfg.review {
+        run_review_only(layout, &reqs, options, &mut progress)
+            .map_err(|err| handle_stage_error(layout, err))?;
+    }
 
     progress(StageProgress {
         stage_number: 9,
@@ -2247,6 +2253,43 @@ where
         delivery,
         resumed_skipped_stages: skipped,
     })
+}
+
+/// Reviews the finished draft in a fresh context. The findings go into the handoff, and the draft
+/// stays as it is.
+fn run_review_only<F>(
+    layout: &JobLayout,
+    reqs: &Requirements,
+    options: &PipelineRunOptions<'_>,
+    progress: &mut F,
+) -> Result<(), DraftError>
+where
+    F: FnMut(StageProgress),
+{
+    let (judge_adapter, ref judge_model) = options.judge;
+    let draft = fs::read_to_string(layout.draft_dir().join("full-draft.md"))?;
+    let detail = match crate::review::run_independent_review(
+        layout,
+        reqs,
+        &draft,
+        judge_adapter,
+        judge_model,
+    ) {
+        Ok(report) => report.summary_line(),
+        // A finished draft is never lost to a failed extra step.
+        Err(DraftError::Route(err)) => {
+            let detail = format!("Independent review unavailable: {err}");
+            crate::qa::append_stage_warning(layout, "review", &detail);
+            detail
+        }
+        Err(err) => return Err(err),
+    };
+    progress(StageProgress {
+        stage_number: 7,
+        stage_name: "review",
+        detail,
+    });
+    Ok(())
 }
 
 /// Reviews the draft in a fresh context, lets the writer repair it once, and keeps the repair only
@@ -2465,7 +2508,7 @@ where
     })
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_adaptive_direct_fast_path<F>(
     layout: &JobLayout,
     reqs: &Requirements,
@@ -2473,6 +2516,7 @@ fn run_adaptive_direct_fast_path<F>(
     options: &PipelineRunOptions<'_>,
     digest: &str,
     worksheet: bool,
+    review: bool,
     progress: &mut F,
 ) -> Result<PipelineRunResult, DraftError>
 where
@@ -2657,14 +2701,18 @@ where
     let sound = worksheet
         && !cut_off
         && crate::quality::equation_counts(&draft_text).1 == 0
-        && crate::adaptive::unanswered_parts(reqs, &draft_text).is_empty();
-    let checked = if sound {
-        // Goes into handoff.md, where the learner looks before handing anything in.
-        crate::qa::append_stage_warning(
-            layout,
-            "qa",
-            "this worksheet was checked by program only and no second model read it. Work through each answer yourself.",
-        );
+        && crate::worksheet::unanswered_parts(reqs, &draft_text).is_empty();
+    // Somebody who names another judge wants it to read the answers.
+    let other_judge = judge_model != writer_model || judge_adapter.id() != writer_adapter.id();
+    let checked = if sound && (review || !other_judge) {
+        if !review {
+            // Goes into handoff.md, where the learner looks before handing anything in.
+            crate::qa::append_stage_warning(
+                layout,
+                "qa",
+                "this worksheet was checked by program only and no second model read it. Work through each answer yourself.",
+            );
+        }
         crate::qa::run_qa_checks_only(layout, reqs, profile)
     } else {
         run_qa_stage(layout, reqs, profile, judge_adapter, judge_model, true)
@@ -2673,6 +2721,11 @@ where
         Ok(r) => r,
         Err(err) => return Err(handle_stage_error(layout, err)),
     };
+    // After QA, which may still change the draft.
+    if review {
+        run_review_only(layout, reqs, options, progress)
+            .map_err(|err| handle_stage_error(layout, err))?;
+    }
 
     let _ = crate::adaptive::append_adaptive_decision(
         layout,

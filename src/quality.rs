@@ -2,7 +2,7 @@
 //!
 //! [`score_draft`] reports five separate things about one draft:
 //!
-//! - which planted facts from the assignment it uses, in sentences of its own;
+//! - which planted facts from the assignment it holds, and how many only in copied text;
 //! - which quantities appear in neither the assignment nor a cited source and cannot be worked out;
 //! - which quotations really exist;
 //! - which equations recompute;
@@ -12,13 +12,15 @@
 //! essay is good. They say whether it used what it was given and got its numbers right.
 
 mod text;
+mod words;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use crate::helpers::{count_words, extract_length_bounds};
 use crate::json::{self, JsonValue};
-use text::{Norm, Number, close, equations, is_cjk, numbers};
+pub(crate) use text::is_cjk;
+use text::{Norm, Number, close, equations, numbers, results, unit_after, written};
 
 /// Schema label of [`QualityReport::to_json`].
 pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
@@ -27,8 +29,12 @@ pub const QUALITY_SCHEMA: &str = "homeworky.draft-quality.v1";
 const COPY_RUN: [usize; 2] = [6, 10];
 /// Longest sentence accepted as prose. A word list has no sentence breaks and runs far past this.
 const MAX_SENTENCE: [usize; 2] = [80, 200];
-/// Tokens a sentence must add to the assignment's wording before it counts as using a fact.
-const OWN_TOKENS: [usize; 2] = [3, 6];
+/// Tokens a sentence needs before it counts as stating a fact.
+const MIN_SENTENCE: [usize; 2] = [6, 12];
+/// Most numbers of one draft that are traced. Comparing them all takes quadratic time.
+const MAX_NUMBERS: usize = 2_000;
+/// Most numbers of the assignment and sources they are compared with.
+const MAX_KNOWN: usize = 5_000;
 /// Tokens searched on each side of an answer for the words that say what it answers.
 const ANSWER_WINDOW: usize = 40;
 /// Shortest quotation checked, in words or unspaced characters. Shorter ones are usually terms.
@@ -38,7 +44,7 @@ const MAX_LISTED: usize = 20;
 /// How a planted fact has to appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactKind {
-    /// Stated in the assignment. It counts when a sentence of the draft's own uses it.
+    /// Stated in the assignment. It counts when a sentence of the draft states it.
     Given,
     /// Has to be worked out or chosen. It counts anywhere near the words it answers.
     Answer,
@@ -110,11 +116,13 @@ pub fn parse_facts(rows: &[JsonValue]) -> Result<Vec<PlantedFact>, String> {
 /// Separate measurements of one draft. See the module documentation for what they do not show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QualityReport {
-    /// Planted facts the draft used.
-    pub facts_used: usize,
+    /// Planted facts the draft states anywhere, in its own words or not.
+    pub facts_present: usize,
+    /// Those of them that stand only in text copied from the assignment, quoted or not.
+    pub facts_copied: usize,
     /// Planted facts looked for. Zero when the assignment has no list.
     pub facts_total: usize,
-    /// First accepted value of every fact not used.
+    /// First accepted value of every fact that is not there.
     pub facts_missing: Vec<String>,
     /// Different quantities looked at. Bare whole numbers up to 10 are left out.
     pub quantities: usize,
@@ -122,6 +130,8 @@ pub struct QualityReport {
     pub derived: Vec<String>,
     /// Quantities found in neither the assignment nor a cited source, and not worked out from them.
     pub unsupported: Vec<String>,
+    /// Numbers beyond the first 2,000, which are not traced.
+    pub numbers_skipped: usize,
     /// Years not in the assignment. Often correct general knowledge, so they are listed apart.
     pub outside_years: Vec<String>,
     /// Quotations found word for word in the assignment or a cited source.
@@ -156,6 +166,12 @@ impl QualityReport {
         })
     }
 
+    /// Planted facts stated in the draft's own words.
+    #[must_use]
+    pub fn facts_own(&self) -> usize {
+        self.facts_present.saturating_sub(self.facts_copied)
+    }
+
     /// Serializes every component. There is deliberately no combined score.
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
@@ -170,7 +186,8 @@ impl QualityReport {
             (
                 "facts",
                 object(vec![
-                    ("used", count(self.facts_used)),
+                    ("present", count(self.facts_present)),
+                    ("only_copied", count(self.facts_copied)),
                     ("total", count(self.facts_total)),
                     ("missing", list(&self.facts_missing)),
                 ]),
@@ -182,6 +199,7 @@ impl QualityReport {
                     ("derived", list(&self.derived)),
                     ("unsupported", list(&self.unsupported)),
                     ("outside_years", list(&self.outside_years)),
+                    ("skipped", count(self.numbers_skipped)),
                 ]),
             ),
             (
@@ -228,19 +246,22 @@ impl QualityReport {
             }
         };
         if self.facts_total == 0 {
-            out.push_str("Assignment facts used: no fact list for this assignment\n");
+            out.push_str("Assignment facts present: no fact list for this assignment\n");
         } else {
             let _ = writeln!(
                 out,
-                "Assignment facts used: {} of {}",
-                self.facts_used, self.facts_total
+                "Assignment facts present: {} of {}",
+                self.facts_present, self.facts_total
             );
-            if !self.facts_missing.is_empty() {
+            if self.facts_copied > 0 {
                 let _ = writeln!(
                     out,
-                    "  not in the writer's own words{}",
-                    listed(&self.facts_missing)
+                    "  only in text copied from the assignment: {}",
+                    self.facts_copied
                 );
+            }
+            if !self.facts_missing.is_empty() {
+                let _ = writeln!(out, "  not found{}", listed(&self.facts_missing));
             }
         }
         let _ = writeln!(
@@ -251,6 +272,13 @@ impl QualityReport {
             self.unsupported.len(),
             listed(&self.unsupported)
         );
+        if self.numbers_skipped > 0 {
+            let _ = writeln!(
+                out,
+                "  {} more numbers were not checked: the draft holds too many",
+                self.numbers_skipped
+            );
+        }
         if !self.outside_years.is_empty() {
             let _ = writeln!(
                 out,
@@ -447,35 +475,39 @@ impl Draft {
             })
     }
 
-    fn uses(&self, fact: &PlantedFact) -> bool {
-        fact.any.iter().any(|value| {
-            self.places(value, fact.kind)
-                .into_iter()
-                .any(|(start, end)| {
+    /// Whether the draft states `fact`, and if so whether in its own words.
+    fn states(&self, fact: &PlantedFact) -> Option<bool> {
+        fact.any
+            .iter()
+            .flat_map(|value| self.places(value, fact.kind))
+            .filter_map(|(start, end)| {
+                {
                     let (token, token_end) = (self.token_at(start), self.token_at(end - 1) + 1);
-                    let Some(seg) = self.segment_at(token) else {
-                        return false;
-                    };
+                    let seg = self.segment_at(token)?;
                     let inside = &self.tokens[seg.first..seg.last];
                     let script = Self::script(inside);
                     if inside.len() > MAX_SENTENCE[script] {
-                        return false;
+                        return None;
                     }
                     if fact.kind == FactKind::Given {
-                        let own = inside.iter().filter(|t| !t.copied).count();
-                        return own >= OWN_TOKENS[script]
-                            && inside.len() >= 2 * OWN_TOKENS[script]
-                            && self.says(seg.first, seg.last, &fact.near);
+                        // A lead-in such as `I think that` does not make a copied sentence new.
+                        let copied = inside.iter().filter(|t| t.copied).count();
+                        return (inside.len() >= MIN_SENTENCE[script]
+                            && self.says(seg.first, seg.last, &fact.near))
+                        .then_some(copied * 2 <= inside.len());
                     }
                     let value_tokens = &self.tokens[token..token_end.min(self.tokens.len())];
-                    (fact.kind == FactKind::Choice || value_tokens.iter().any(|t| !t.copied))
+                    let answers = (fact.kind == FactKind::Choice
+                        || value_tokens.iter().any(|t| !t.copied))
                         && self.says(
                             token.saturating_sub(ANSWER_WINDOW),
                             (token + ANSWER_WINDOW).min(self.tokens.len()),
                             &fact.near,
-                        )
-                })
-        })
+                        );
+                    answers.then_some(true)
+                }
+            })
+            .max()
     }
 
     /// Character ranges where `value` is written, in any number notation.
@@ -664,10 +696,14 @@ pub fn score_draft(
     };
     report.word_list = is_word_list(&task, &parsed);
     for fact in facts {
-        if !report.word_list && parsed.uses(fact) {
-            report.facts_used += 1;
-        } else {
-            report.facts_missing.push(fact.any[0].clone());
+        match parsed.states(fact).filter(|_| !report.word_list) {
+            Some(own) => {
+                report.facts_present += 1;
+                report.facts_copied += usize::from(!own);
+            }
+            None => report
+                .facts_missing
+                .push(fact.any[0].trim_end_matches('*').to_owned()),
         }
     }
     check_numbers(assignment, sources, &parsed, &mut report);
@@ -713,10 +749,17 @@ fn is_word_list(task: &Norm, draft: &Draft) -> bool {
         && kept * 100 <= draft_pairs.len() * 40
 }
 
+/// Where a power of ten after `n` ends, or the end of `n` when it has none.
+fn scale_end(text: &Norm, n: &Number) -> usize {
+    let (_, end) = text::scale_after(text, n.end);
+    let has_power = text.low[n.end..end].iter().any(char::is_ascii_digit);
+    if has_power && n.scaled() { end } else { n.end }
+}
+
 fn number_label(draft: &Draft, n: &Number) -> String {
     let text = &draft.norm;
-    let mut end = n.end;
-    if n.scale > 1.0 || n.percent {
+    let mut end = scale_end(text, n);
+    if n.scale > 1.0 && end == n.end || n.percent {
         while text.cased.get(end) == Some(&' ') {
             end += 1;
         }
@@ -760,31 +803,57 @@ enum Support {
     Unknown,
 }
 
-fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
-    let mut pool = number_pool(&without_rubric(assignment));
-    for s in sources {
-        pool.extend(number_pool(s));
-    }
-    let nums = &draft.numbers;
-    let whole_to =
-        |n: &Number, max: f64| n.values().any(|(v, d)| d == 0 && v <= max) && n.scale <= 1.0;
-    let mut support: Vec<Support> = nums
+/// Whether `n` is a plain whole number up to `max`.
+fn whole_to(n: &Number, max: f64) -> bool {
+    n.values().any(|(v, d)| d == 0 && v <= max) && !n.scaled()
+}
+
+/// What supports each number before any of them are worked out from others, and how it was reached.
+fn first_support(
+    assignment: &str,
+    nums: &[Number],
+    pool: &[(Number, bool)],
+) -> (Vec<Support>, Vec<Option<String>>) {
+    // Results of the sums that the assignment writes out or sets up in a table.
+    let given = without_rubric(assignment);
+    let norm = Norm::new(&given);
+    let mut known = results(&norm, &written(&numbers(&norm)));
+    known.extend(table_results(&given));
+    let mut how: Vec<Option<String>> = vec![None; nums.len()];
+    let support = nums
         .iter()
-        .map(|n| {
+        .zip(&mut how)
+        .map(|(n, how)| {
             if n.label
                 || whole_to(n, 10.0) && !n.percent
                 || n.values().any(|(v, _)| v == 0.0 || close(v, 100.0))
             {
                 Support::Ignored
-            } else if stated(n, &pool) {
+            } else if stated(n, pool) {
                 Support::Given
+            } else if let Some((_, steps)) = known.iter().find(|(v, _)| !n.percent && n.rounds(*v))
+            {
+                *how = Some(steps.clone());
+                Support::Derived
             } else {
                 Support::Unknown
             }
         })
         .collect();
 
-    let eqs = equations(&draft.norm, nums);
+    (support, how)
+}
+
+fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &mut QualityReport) {
+    let mut pool = number_pool(&without_rubric(assignment));
+    for s in sources {
+        pool.extend(number_pool(s));
+    }
+    pool.truncate(MAX_KNOWN);
+    let nums = &draft.numbers[..draft.numbers.len().min(MAX_NUMBERS)];
+    report.numbers_skipped = draft.numbers.len() - nums.len();
+    let (mut support, mut how) = first_support(assignment, nums, &pool);
+    let eqs = equations(&draft.norm, &written(nums));
     report.equations = eqs.len();
     for e in eqs.iter().filter(|e| !e.holds).take(MAX_LISTED) {
         let line = draft.norm.slice(e.left.0, e.right.1);
@@ -795,7 +864,11 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
         first..nums.partition_point(|n| n.start < range.1)
     };
     // A result is supported once everything it was worked out from is.
-    let mut how: Vec<Option<String>> = vec![None; nums.len()];
+    // Found once: looking for them from every number takes quadratic time.
+    let breaks: Vec<usize> = (1..draft.norm.low.len())
+        .filter(|i| draft.norm.low[i - 1] == '\n' && draft.norm.low[*i] == '\n')
+        .map(|i| i - 1)
+        .collect();
     // With enough steps any figure can be reached, so only two may lack a written equation.
     let mut silent_steps = 2;
     for _ in 0..10 {
@@ -813,7 +886,7 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
             silent_steps -= 1;
             for k in 0..nums.len() {
                 if support[k] == Support::Unknown
-                    && let Some(steps) = worked_out(draft, &before, &pool, k)
+                    && let Some(steps) = worked_out(draft, nums, &before, &pool, &breaks, k)
                 {
                     support[k] = Support::Derived;
                     how[k] = Some(steps);
@@ -862,6 +935,89 @@ fn check_numbers(assignment: &str, sources: &[String], draft: &Draft, report: &m
     }
 }
 
+/// Sums and averages of the number columns in Markdown tables: of a whole column, and of the rows
+/// that share a word in another column.
+fn table_results(text: &str) -> Vec<(f64, String)> {
+    const MAX_ROWS: usize = 200;
+    const MAX_COLUMNS: usize = 10;
+    let mut out = Vec::new();
+    let mut table: Vec<Vec<&str>> = Vec::new();
+    for line in text.lines().chain([""]) {
+        let line = line.trim();
+        if line.starts_with('|') {
+            if table.len() < MAX_ROWS {
+                table.push(
+                    line.trim_matches('|')
+                        .split('|')
+                        .map(str::trim)
+                        .take(MAX_COLUMNS)
+                        .collect(),
+                );
+            }
+            continue;
+        }
+        column_results(&table, &mut out);
+        table.clear();
+    }
+    out.truncate(MAX_NUMBERS);
+    out
+}
+
+fn column_results(table: &[Vec<&str>], out: &mut Vec<(f64, String)>) {
+    let value = |row: &[&str], c: usize| -> Option<f64> {
+        let norm = Norm::new(row.get(c)?);
+        match numbers(&norm).as_slice() {
+            [n] if !norm.low.iter().any(|c| c.is_alphabetic()) => n.values().next().map(|v| v.0),
+            _ => None,
+        }
+    };
+    let columns = table.iter().map(Vec::len).max().unwrap_or(0);
+    for c in 0..columns {
+        let rows: Vec<(&Vec<&str>, f64)> = table
+            .iter()
+            .filter_map(|r| value(r, c).map(|v| (r, v)))
+            .collect();
+        // A column that only counts the rows has no meaningful sum.
+        if rows.len() < 2 || rows.windows(2).all(|w| close(w[1].1 - w[0].1, 1.0)) {
+            continue;
+        }
+        let mut add = |values: &[f64]| {
+            if let Ok(count) = u32::try_from(values.len())
+                && count >= 2
+            {
+                let sum: f64 = values.iter().sum();
+                let terms: Vec<String> = values.iter().take(8).map(f64::to_string).collect();
+                let more = if count > 8 { " + ..." } else { "" };
+                let terms = format!("{}{more}", terms.join(" + "));
+                out.push((sum, terms.clone()));
+                out.push((sum / f64::from(count), format!("({terms}) / {count}")));
+            }
+        };
+        let all: Vec<f64> = rows.iter().map(|(_, v)| *v).collect();
+        add(&all);
+        for other in (0..columns).filter(|o| *o != c) {
+            let mut names: Vec<&str> = rows
+                .iter()
+                .filter_map(|(r, _)| r.get(other).copied())
+                .filter(|name| name.chars().any(char::is_alphabetic))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            if names.len() * 2 > rows.len() {
+                continue;
+            }
+            for name in names {
+                let same: Vec<f64> = rows
+                    .iter()
+                    .filter(|(r, _)| r.get(other) == Some(&name))
+                    .map(|(_, v)| *v)
+                    .collect();
+                add(&same);
+            }
+        }
+    }
+}
+
 /// How far back a calculation may reach past its own paragraph, in characters. Worked solutions
 /// put each step in a paragraph of its own. Essay paragraphs are longer than this.
 const STEP_REACH: usize = 300;
@@ -869,27 +1025,24 @@ const STEP_REACH: usize = 300;
 /// Looks for one calculation on two supported numbers near number `k` that gives it.
 fn worked_out(
     draft: &Draft,
+    nums: &[Number],
     support: &[Support],
     pool: &[(Number, bool)],
+    breaks: &[usize],
     k: usize,
 ) -> Option<String> {
-    let nums = &draft.numbers;
     let target = &nums[k];
     let text = &draft.norm.low;
-    let blank = |w: &[char]| w == ['\n', '\n'];
-    let own = text[..target.start]
-        .windows(2)
-        .rposition(blank)
-        .map_or(0, |p| p + 2);
+    // First paragraph break at or after a place, and the last one before it.
+    let after = breaks.partition_point(|at| *at < target.end);
+    let before = breaks.partition_point(|at| *at + 2 <= target.start);
+    let own = before.checked_sub(1).map_or(0, |k| breaks[k] + 2);
     let reach = target.start.saturating_sub(STEP_REACH);
-    let from = text[reach..own.max(reach)]
-        .windows(2)
-        .position(blank)
-        .map_or(own, |p| reach + p + 2);
-    let to = text[target.end..]
-        .windows(2)
-        .position(blank)
-        .map_or(text.len(), |p| target.end + p);
+    let from = breaks[breaks.partition_point(|at| *at < reach)..]
+        .first()
+        .filter(|at| **at < own)
+        .map_or(own, |at| at + 2);
+    let to = breaks.get(after).copied().unwrap_or(text.len());
     let usable: Vec<&Number> = nums
         .iter()
         .enumerate()
@@ -907,11 +1060,7 @@ fn worked_out(
         .map(|(_, n)| n)
         .take(24)
         .collect();
-    let fits = |value: f64| {
-        target
-            .values()
-            .any(|(v, d)| (v - value).abs() <= target.half_unit(d) * 1.02)
-    };
+    let fits = |value: f64| target.rounds(value);
     // A fraction written out, such as the 1/4 before 25%.
     for (j, pair) in nums.windows(2).enumerate() {
         let (a, b) = (&pair[0], &pair[1]);
@@ -930,8 +1079,17 @@ fn worked_out(
             return Some(format!("{x} / {y}"));
         }
     }
+    let unit = unit_after(text, scale_end(&draft.norm, target));
     for a in &usable {
         let (x, _) = a.values().next()?;
+        // `35.6 km/h` from `9.9 m/s`.
+        if let (Some(to), Some(from)) = (unit, unit_after(text, scale_end(&draft.norm, a)))
+            && to.0 == from.0
+            && !close(to.1, from.1)
+            && fits(x * from.1 / to.1)
+        {
+            return Some(format!("{x} in another unit"));
+        }
         if target.percent && a.percent && fits(100.0 - x) {
             return Some(format!("100 - {x}"));
         }
@@ -1077,7 +1235,9 @@ impl Evidence {
     pub(crate) fn quantities(&self, part: &str) -> (usize, usize) {
         let norm = Norm::new(part);
         let nums = numbers(&norm);
-        let all = nums.iter().filter(|n| !n.label);
+        // `two sources` is a way of speaking, not a figure.
+        let small = |n: &Number| n.spelled() && n.values().any(|(v, _)| v <= 10.0);
+        let all = nums.iter().filter(|n| !n.label && !small(n));
         let missing = all.clone().filter(|n| !stated(n, &self.pool)).count();
         (all.count() - missing, missing)
     }
@@ -1107,6 +1267,25 @@ impl Evidence {
         })
     }
 
+    /// Whether one sentence says all of `part`: its figures and most of its words. A sentence that
+    /// only announces what is left out does not count.
+    pub(crate) fn states(&self, part: &str) -> bool {
+        let wanted = numbers(&Norm::new(part));
+        let figures: Vec<&Number> = wanted.iter().filter(|n| !n.label && !n.spelled()).collect();
+        let tokens = tokenize(&self.norm);
+        !figures.is_empty()
+            && segment(&self.norm, &tokens).iter().any(|s| {
+                let text = self.norm.slice(
+                    tokens[s.first].start,
+                    (tokens[s.last - 1].end + 2).min(self.norm.low.len()),
+                );
+                let here = Self::new(&text);
+                figures.iter().all(|n| stated(n, &here.pool))
+                    && here.word_overlap(part) >= 60
+                    && !denies(&here.low)
+            })
+    }
+
     /// Percent of the longer words of `part` that occur here.
     pub(crate) fn word_overlap(&self, part: &str) -> usize {
         let norm = Norm::new(part);
@@ -1114,24 +1293,26 @@ impl Evidence {
         let found = wanted.intersection(&self.words).count();
         (found * 100).checked_div(wanted.len()).unwrap_or(0)
     }
+}
 
-    /// The sentence or line around `quote`, in normalized form.
-    pub(crate) fn sentence_with(&self, quote: &str) -> Option<String> {
-        let pattern: Vec<char> = Norm::new(quote)
-            .low
-            .into_iter()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        let (start, end) = *find_loose(&self.norm.low, &pattern, true).first()?;
-        let tokens = tokenize(&self.norm);
-        let first = tokens.partition_point(|t| t.end <= start);
-        let last = tokens.partition_point(|t| t.start < end).max(first + 1);
-        let segments = segment(&self.norm, &tokens);
-        let from = segments.iter().find(|s| s.last > first)?;
-        let to = segments.iter().find(|s| s.last >= last)?;
-        let stop = (tokens.get(to.last - 1)?.end + 2).min(self.norm.low.len());
-        Some(self.norm.slice(tokens.get(from.first)?.start, stop))
-    }
+/// Whether a sentence holds a negation, in any of the example languages.
+fn denies(low: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "not", "no", "never", "without", "omits", "omitted", "lacks", "ignores", "cannot", "sin",
+        "nunca", "omite", "ne", "pas", "sans", "nicht", "kein", "keine", "ohne",
+    ];
+    low.contains("n't")
+        || [
+            "\u{306a}\u{3044}",
+            "\u{307e}\u{305b}\u{3093}",
+            "\u{c54a}",
+            "\u{c5c6}",
+        ]
+        .iter()
+        .any(|w| low.contains(w))
+        || low
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| WORDS.contains(&w))
 }
 
 fn collapse(norm: &Norm) -> String {
@@ -1172,7 +1353,7 @@ pub(crate) fn unused_figures(assignment: &str, draft: &str) -> Vec<String> {
         let plain = n.values().any(|(v, d)| {
             d == 0 && (v <= 10.0 || !n.percent && n.scale <= 1.0 && (1900.0..2100.0).contains(&v))
         });
-        if n.label || limit || plain || stated(&n, &drafted) {
+        if n.label || n.spelled() || limit || plain || stated(&n, &drafted) {
             continue;
         }
         let stop = (n.end + 30).min(norm.low.len());
@@ -1196,7 +1377,7 @@ pub(crate) fn compares_wrongly(text: &str) -> bool {
     // A divisor such as the 2 in `n(HCl)/2 (0.04)` names the quantity. It is not its value.
     let nums: Vec<Number> = numbers(&norm)
         .into_iter()
-        .filter(|n| n.start == 0 || norm.low[n.start - 1] != '/')
+        .filter(|n| !n.spelled() && (n.start == 0 || norm.low[n.start - 1] != '/'))
         .collect();
     let at = |words: &str| {
         let pattern: Vec<char> = words.chars().collect();
@@ -1240,7 +1421,7 @@ pub(crate) fn plain_math(text: &str) -> String {
 #[must_use]
 pub(crate) fn equation_counts(text: &str) -> (usize, usize) {
     let norm = Norm::new(text);
-    let eqs = equations(&norm, &numbers(&norm));
+    let eqs = equations(&norm, &written(&numbers(&norm)));
     (eqs.len(), eqs.iter().filter(|e| !e.holds).count())
 }
 

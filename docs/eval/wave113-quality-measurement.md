@@ -1,30 +1,35 @@
 # Wave 113: measuring drafts, fewer false alarms, faster worksheets
 
-Live local runs on January 1, 2027, at $0, with `qwen3.6:35b`, an 8K window and thinking off. The laptop was busy with other work, so treat every time as rough. Samples are small. No second model family was installed, so no other model judged these drafts, and no person graded them.
+Live local runs on January 1, 2027, at $0, with `qwen3.6:35b`, an 8K window and thinking off. The laptop was busy with other work, so treat every time as rough. Samples are small. Some checks were changed after a later code review, and no model ran again after that. Each section says which numbers belong to the earlier checks. No second model family was installed, so no other model judged these drafts, and no person graded them.
 
 **Results**
 
-- A new measurement gives a sorted word list or a copy of the assignment at most a quarter of the facts a real answer uses, on all 29 examples that supply facts. The old keyword score gave a word list 100 on the five assignments tried.
-- Reviewer, on drafts held out until the end: false alarms went from 13 to 0. Catches went from 7 of 9 to 6 of 9 on the first run, and to 7 of 9 after one fix that the run exposed.
-- A short worksheet took 90 seconds instead of 14 minutes, with every answer right.
+- A new measurement credits a sorted word list or a copy of the assignment with at most a quarter of the facts in its own words, on all 29 examples that supply facts. The old keyword score gave a word list 100 on the five assignments tried.
+- Reviewer, on drafts held out until the end, with the checks of that day: false alarms went from 13 to 0. Catches went from 7 of 9 to 6 of 9 on the first run, and to 7 of 9 after one fix that the run exposed. The checks are more careful about dropping findings now, and the current ones have not been measured.
+- A short worksheet took 90 seconds instead of 14 minutes, with every answer right. The second worksheet measured contains a proof, and proofs now keep every stage.
 - Agent mode is still not shown to be better than one plain call.
 
 ## What is measured
 
 `homeworky eval --score draft.md --example 14` needs no model. It reports these separately, and it never turns them into a grade:
 
-- **Assignment facts used.** [`examples/facts.json`](../../examples/facts.json) lists 150 facts for 29 examples. Example 10 supplies no data, so it has none. A fact counts only inside a sentence in the writer's own words.
+- **Assignment facts present.** [`examples/facts.json`](../../examples/facts.json) lists 150 facts for 29 examples. Example 10 supplies no data, so it has none. A second number says how many of them stand only in text copied from the assignment, quoted or not. A sentence counts as copied when more than half of it is.
 - **Figures with no source.** Each quantity must be in the assignment, in a cited source, or follow from a calculation nearby.
 - **Quotations** that are not in the assignment or sources.
 - **Arithmetic** that does not recompute.
 - **Word limit.**
 
-Number formats are compared by value: `34%`, `34 %`, `0,0494`, `4.800`, full-width digits and LaTeX.
+Numbers are compared by value: `34%`, `34 %`, `0,0494`, `4.800`, `4,94 × 10^-2`, full-width digits and LaTeX. Numbers written in words count in English, Spanish, French, German, Japanese and Korean. Ordinals and fractions in words do not.
+
+A figure also counts as supported when it is the result of a calculation the assignment writes out, a sum or average of one of its table columns, or another figure in a different unit.
 
 Limits, stated plainly:
 
 - The lists were written from the assignments. The author had already seen some earlier drafts of examples 01, 04, 14, 24 and 27, and the lists for 14, 25, 26 and 27 extend the Wave 112 list. Four entries for 07 and 22 were corrected before any draft of those two existed.
-- It cannot tell a good argument from a bad one. Two swapped facts score full marks.
+- It cannot tell a good argument from a bad one. Two swapped facts score full marks, so a draft with swapped facts can outrank an honest paraphrase that leaves one fact out.
+- Filler sentences that hold the facts score full marks too.
+- A paraphrase can miss a fact because it uses a word the list does not know. The list for 25 first required the documents' own phrases and was widened after the runs.
+- Only the first 2,000 numbers of a draft are traced. The report says how many were left out.
 - Any figure can be "worked out" from enough others, so this check can miss an invented figure.
 
 The old "rubric scoreboard" is now called **requirement keyword coverage**, because that is what it counts. The old names in code still work, and session logs carry both keys.
@@ -35,13 +40,13 @@ These are saved drafts from the Wave 112 runs, one per cell, measured offline.
 
 | Assignment | `v0.19.0` agent | Wave 112 agent | One plain call |
 | --- | ---: | ---: | ---: |
-| 14, essay (English) | 0 of 7 | 4 of 7 | 7 of 7 |
-| 25, essay (Spanish) | 2 of 7 | 7 of 7 | 7 of 7 |
-| 26, essay (Japanese) | 0 of 9 | 9 of 9 | 9 of 9 |
+| 14, essay (English) | 0 of 7 | 7 of 7, 6 only copied | 7 of 7 |
+| 25, essay (Spanish) | 3 of 7 | 7 of 7, 4 only copied | 7 of 7, 1 only copied |
+| 26, essay (Japanese) | 0 of 9 | 9 of 9, 2 only copied | 9 of 9, 2 only copied |
 | 27, lab report (French) | 8 of 8 | 8 of 8 | 7 of 8 |
-| **Total** | **10 of 31** | **28 of 31** | **30 of 31** |
+| **Total** | **11 of 31** | **31 of 31, 12 only copied** | **30 of 31, 3 only copied** |
 
-The agent draft for 14 does state the three zoning figures, but in a sentence copied from the assignment without quotation marks. Wave 112 counted those, and this measurement does not. The plain call broke the word limit on 14 and 25. The agent kept it on both. One agent draft, 26, has a quotation that is not in its sources.
+"Only copied" means that the fact stands only in text taken from the assignment, which includes proper quotations. The plain call broke the word limit on 14 and 25. The agent kept it on both. One agent draft, 26, has a quotation that is not in its sources.
 
 ## Comparing modes
 
@@ -51,19 +56,21 @@ homeworky eval --compare one,fast,agent,agent-review,equal-tokens --examples 14 
 
 `equal-tokens` makes plain calls until they have written as much as the agent, then keeps the draft that agrees most with the others, preferring ones inside the word limit. It does not look at any measurement.
 
-| Mode | Facts used | Words in limit | Calls | Output tokens | Seconds |
+| Mode | Facts present | Words in limit | Calls | Output tokens | Seconds |
 | --- | ---: | --- | ---: | ---: | ---: |
 | One plain call | 7 of 7 | Yes | 1 | 605 | 64 |
 | Fast path | 7 of 7 | Yes | 3 | 1,888 | 237 |
 | Agent | 7 of 7 | Yes | 11 | 3,434 | 396 |
-| Agent with review | 4 of 7 | Yes | 9 | 3,878 | 455 |
+| Agent with review | 7 of 7 | Yes | 9 | 3,878 | 455 |
 | Equal tokens | 7 of 7 | Yes | 6 | 3,855 | 385 |
 
-No draft had an unsupported figure, a wrong equation or a quotation that was not in the sources. The reviewed draft lost three facts because it copied the zoning sentence from the assignment without quotation marks. The reviewer raised nothing about that.
+No draft had an unsupported figure, a wrong equation or a quotation that was not in the sources. No draft lost a fact. The reviewed draft copied the zoning sentence, with its three figures, from the assignment without quotation marks, and the reviewer raised nothing about that. These drafts were deleted before the number of copied facts was reported on its own, so the table does not show it.
 
 **This is one assignment and one trial of each mode.** It shows that the command works and what each mode costs. It cannot rank them. More repeats are the next step, and a stopped run continues where it was.
 
 ## Reviewer
+
+**These numbers belong to the first version of the checks.** That version could drop a true finding, for example one that said "the census figure of 34% is correct" about a draft with 43%. The checks were changed afterwards. The saved replies had been deleted by then, so they could not be checked again, and the current checks have no measured result. Expect more false alarms than the table shows, because a doubtful finding is now shown instead of dropped.
 
 We planted one error at a time in hand-corrected drafts of five assignments in four languages: wrong figures, swapped facts, wrong arithmetic, a wrong conclusion, an altered quotation, and a removed section. A finding about the planted error is a catch. Anything else is a false alarm. Assignments 14 and 27 were used for development. Assignments 18, 25 and 26 were held out, and the new reviewer ran on them once, after the checks were committed.
 
@@ -86,20 +93,33 @@ We planted one error at a time in hand-corrected drafts of five assignments in f
 What changed:
 
 - The reviewer names the wrong value, the right value and the exact assignment text, then decides last whether the draft is wrong. Small models often change their mind while explaining.
-- A program drops a finding when the "missing" text is there, the expected value does not follow from the cited text, the quoted calculation is right, or the explanation compares two numbers backwards. Every dropped finding is saved in `review.json` with the reason.
+- A program drops a finding only when it is provably wrong: it quotes nothing in the draft, the two values are the same, the draft already says what is expected, the "missing" figures stand in a sentence of the draft, the calculation is the one asked for and is right, or the length is within the limit. It also drops a finding when the reviewer concludes that the draft is right.
+- Any other finding that a program cannot back stays, marked as unconfirmed.
+- The handoff says how many findings were dropped. They are in `review.json` with the reason for each.
 - Something missing is reported with its requirement, and the word limit is measured instead of judged.
 
 ## Worksheets
 
 In auto mode a short worksheet went through research, planning, three drafting calls, refinement, two QA calls and polish.
 
-| Worksheet | Before | After | Facts used after |
+| Worksheet | Before | One call | Facts present after |
 | --- | --- | --- | ---: |
 | 04, algebra and genetics | 836 s, 13 calls | 90 s, 1 call | 5 of 5 |
 | 24, geometry | stopped at 900 s after 11 calls, nothing delivered | 116 s, 1 call | 6 of 6 |
 
 Before, worksheet 04 spent 271 seconds in QA, 169 in outlining, 145 in refinement, 111 in drafting, 89 in research and 49 in polish. In its QA notes the reviewer called a right answer "mathematically incorrect", then took it back.
 
-A worksheet now gets one call when it has at most eight parts, fits in 1,200 tokens, and sets no length, citation style or headings for the whole. University work, essays and reports keep every stage. The draft is then checked by program. A skipped part, a wrong equation or a cut-off reply brings the QA call back. The handoff says that no second model read it.
+Worksheet 24 contains a geometric proof. Proofs now keep every stage, so 24 no longer takes the one-call path, and its row shows only what one call did.
+
+A worksheet now gets one call only when all of this is recognized:
+
+- a school level from kindergarten to grade 12, in the profile and wherever the assignment states a level;
+- one of the six languages above;
+- at most eight parts and 1,200 tokens, with no length, citation style or headings for the whole;
+- a short answer in every part: compute, fill in, choose, match, list, one to three sentences, or a stated length of at most 120 words.
+
+Everything else keeps every stage: an unknown or missing level, another language, a proof, and any part that asks for connected writing or an open explanation. Of the 30 examples, 01, 02, 03, 04, 11, 13, 21 and 22 qualify. The recognition uses word lists, so some real worksheets still take the long path.
+
+The draft is then checked by program. A part with no answer, a wrong equation or a cut-off reply brings the QA call back. So does a judge model other than the writer. `--review` adds the independent review. Without either, the handoff says that no second model read the answers.
 
 We read both answers in full and found no errors. That is one run of each. An error in reasoning that leaves the arithmetic consistent would pass these checks, so the student still has to read the work.

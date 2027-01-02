@@ -9,9 +9,10 @@
 //! - A `met` verdict counts only when its evidence is an exact quotation from the draft.
 //! - An issue counts only when it quotes the draft passage it objects to.
 //! - Requirements the reviewer skips are reported as `unverified`, never as met.
-//! - Claims a program can check are checked. A finding is dropped when it calls something missing
-//!   that is there, expects a value the assignment does not support, or takes itself back. Each
-//!   dropped finding is saved with the reason.
+//! - Claims a program can check are checked. A finding is dropped only when it is provably wrong or
+//!   when the reviewer itself ends up saying that the draft is right. Any other finding that could
+//!   not be backed stays and is marked as unconfirmed. Dropped findings are counted in the handoff
+//!   and saved with the reason.
 //! - Something missing is reported with its requirement, never as an issue with a passage.
 //! - An unreadable reply makes the review unavailable. It never becomes a pass.
 //!
@@ -29,7 +30,9 @@ use crate::json::{self, JsonValue};
 use crate::passages::{bounded_unicode_excerpt, sha256_hex};
 use crate::paths::{JobLayout, write_atomic};
 use crate::planner::{CallOutcome, LedgerEntry, append_ledger_entry_with_meta};
-use crate::quality::{Evidence, compares_wrongly, plain_math, score_draft, unused_figures};
+use crate::quality::{
+    Evidence, QualityReport, compares_wrongly, plain_math, score_draft, unused_figures,
+};
 use crate::retention::now_epoch_secs;
 use crate::routes::{ModelReply, ModelRequest, RouteAdapter, RouteError};
 use crate::schema::Requirements;
@@ -194,6 +197,9 @@ impl ReviewReport {
                 .as_deref()
                 .map_or_else(String::new, |p| format!("[{p}] "));
             let _ = write!(out, "- {place}\"{}\": {}", issue.quote, issue.problem);
+            if !issue.confirmed {
+                out.push_str(" (Unconfirmed.)");
+            }
             if let Some(ev) = &issue.assignment_evidence {
                 let _ = write!(out, " The assignment says: \"{ev}\"");
             }
@@ -512,10 +518,12 @@ const RETRACTIONS: &[&str] = &[
     "upon re-read",
     "on re-read",
     "actually correct",
-    "is correct",
-    "are correct",
-    "is accurate",
-    "is indeed",
+    "draft is correct",
+    "draft is right",
+    "draft is accurate",
+    "this is correct",
+    "which is correct",
+    "this is accurate",
     "not a factual error",
     "not an error",
     "not incorrect",
@@ -550,23 +558,23 @@ struct Ground<'a> {
     invented: Evidence,
     draft: Evidence,
     assignment: Evidence,
+    /// Whether the measured length is within the limits, when there are any.
+    within_limit: Option<bool>,
 }
 
 impl Ground<'_> {
-    /// Why the claim cannot stand, or whether a program confirms it.
+    /// Why the claim is dropped, or whether a program confirms it.
     fn judge(&self, c: &Claim<'_>) -> Result<bool, &'static str> {
         if c.problem.is_empty() || !self.draft.holds(c.quote, MIN_QUOTE_ALNUM) {
             return Err("it quotes nothing found in the draft");
         }
-        let problem = c.problem.to_lowercase();
-        let speaks_of = |words: &[&str]| words.iter().any(|w| problem.contains(w));
-        if c.conclusion == "draft_is_right" || speaks_of(RETRACTIONS) {
+        if c.conclusion == "draft_is_right" {
             return Err("the reviewer takes it back while explaining it");
         }
-        if compares_wrongly(c.problem) || compares_wrongly(c.expected) {
-            return Err("its explanation compares two numbers the wrong way round");
-        }
         let figures = score_draft(self.text, &[], &[], c.quote);
+        if let Some(reason) = self.refute(c, &figures) {
+            return Err(reason);
+        }
         let miscalculated = !figures.equations_wrong.is_empty();
         // Supported nowhere in the draft either, where the steps may stand in another paragraph.
         let invented = figures
@@ -574,53 +582,115 @@ impl Ground<'_> {
             .iter()
             .any(|n| self.invented.quantities(n).0 > 0);
         let confirmed = miscalculated || invented;
+        match self.doubt(c, &figures, confirmed) {
+            None => Ok(confirmed),
+            // Dropping a true finding is worse than showing a false one, so a doubt alone is not
+            // enough once the reviewer has concluded that the draft is wrong.
+            Some(_) if c.conclusion == "draft_is_wrong" => Ok(false),
+            Some(reason) => Err(reason),
+        }
+    }
+
+    /// Proof that the claim is wrong, whatever the reviewer concluded.
+    fn refute(&self, c: &Claim<'_>, figures: &QualityReport) -> Option<&'static str> {
+        let same = |a: &str, b: &str| !b.is_empty() && Evidence::new(a).holds(b, 1);
+        if same(c.says, c.expected) && same(c.expected, c.says) {
+            return Some("the value it calls wrong and the value it expects are the same");
+        }
+        // `29` where the draft really has `29%`: the quotation was cut short.
+        if same(c.expected, c.says)
+            && let Some(before) = c.quote.trim_end().strip_suffix(c.says)
+            && self
+                .draft
+                .holds(&format!("{before}{}", c.expected), MIN_QUOTE_ALNUM)
+        {
+            return Some("the draft already says what the reviewer expects");
+        }
+        // The assignment asks for exactly this calculation, and it was done right. Another result
+        // cannot be right then. A complaint about anything else, such as the unit, is left alone.
+        let other_result =
+            c.expected.is_empty() || Evidence::new(c.quote).quantities(c.expected).1 > 0;
+        if other_result
+            && figures.equations > 0
+            && figures.equations_wrong.is_empty()
+            && self.asks_for_calculation(c.evidence, c.quote)
+        {
+            return Some(
+                "the quoted calculation is the one the assignment asks for, and it is right",
+            );
+        }
+        let problem = c.problem.to_lowercase();
+        let about_length = LENGTH_WORDS.iter().any(|w| problem.contains(w));
+        let (known, unknown) = self.assignment.quantities(c.expected);
+        if about_length && self.within_limit == Some(true) && known + unknown == 0 {
+            return Some("the measured length is within the limit");
+        }
+        (problem.contains("misquot") && self.assignment.holds(c.quote, MIN_QUOTE_ALNUM))
+            .then_some("the quoted passage repeats the assignment word for word")
+    }
+
+    /// Whether `evidence` is assignment text that holds the worked side of an equation in `quote`.
+    fn asks_for_calculation(&self, evidence: &str, quote: &str) -> bool {
+        let bare = |text: &str| -> String {
+            plain_math(text)
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && !matches!(ch, '`' | '$' | '(' | ')'))
+                .collect()
+        };
+        let asked = bare(evidence);
+        self.assignment.holds(evidence, MIN_QUOTE_ALNUM)
+            && bare(quote)
+                .split(['=', '\u{2248}'])
+                .filter(|side| side.contains(['/', '*', '+', '\u{00d7}']))
+                .any(|side| asked.contains(side))
+    }
+
+    /// A reason not to believe the claim that falls short of proof.
+    fn doubt(
+        &self,
+        c: &Claim<'_>,
+        figures: &QualityReport,
+        confirmed: bool,
+    ) -> Option<&'static str> {
+        let problem = c.problem.to_lowercase();
+        let speaks_of = |words: &[&str]| words.iter().any(|w| problem.contains(w));
+        if speaks_of(RETRACTIONS) {
+            return Some("the reviewer takes it back while explaining it");
+        }
+        if compares_wrongly(c.problem) || compares_wrongly(c.expected) {
+            return Some("its explanation compares two numbers the wrong way round");
+        }
         // A right sum can still be the wrong sum, so a reviewer with another answer is heard.
         let other_answer = self.assignment.supports_a_quantity(c.expected)
             && Evidence::new(c.quote).quantities(c.expected).1 > 0;
         if figures.equations > 0 && !confirmed && !other_answer {
-            return Err("the quoted calculation is right and uses figures from the assignment");
+            return Some("the quoted calculation is right and uses figures from the assignment");
         }
         let (known, unknown) = self.assignment.quantities(c.expected);
-        if !c.expected.is_empty() {
-            let same = |a: &str, b: &str| Evidence::new(a).holds(b, 1);
-            if same(c.says, c.expected) && same(c.expected, c.says) {
-                return Err("the value it calls wrong and the value it expects are the same");
-            }
-            // `29` where the draft really has `29%`: the quotation was cut short.
-            let cut_short = same(c.expected, c.says)
-                && self
-                    .draft
-                    .sentence_with(c.quote)
-                    .is_some_and(|s| Evidence::new(&s).holds(c.expected, 1));
-            if cut_short {
-                return Err("the draft already says what the reviewer expects");
-            }
-            let cited = Evidence::new(c.evidence);
-            let source = if self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM) {
-                &cited
-            } else {
-                &self.assignment
-            };
-            if known + unknown > 0 && !miscalculated && !source.supports_a_quantity(c.expected) {
-                return Err(
-                    "the value it expects does not follow from the assignment text it cites",
-                );
-            }
+        let cited = Evidence::new(c.evidence);
+        let source = if self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM) {
+            &cited
+        } else {
+            &self.assignment
+        };
+        if known + unknown > 0
+            && figures.equations_wrong.is_empty()
+            && !source.supports_a_quantity(c.expected)
+        {
+            return Some("the value it expects does not follow from the assignment text it cites");
         }
         if speaks_of(LENGTH_WORDS) {
-            return Err("length is measured, not judged");
+            return Some("length is measured, not judged");
         }
         if speaks_of(OMISSION_WORDS) && !(confirmed && known > 0) {
-            return Err("it says something is missing, which belongs to a requirement");
+            return Some("it says something is missing, which belongs to a requirement");
         }
         // Word for word means all of it: a misquotation differs in a single word.
         if !confirmed && self.assignment.holds(c.quote, MIN_QUOTE_ALNUM) {
-            return Err("the quoted passage repeats the assignment word for word");
+            return Some("the quoted passage repeats the assignment word for word");
         }
-        if !confirmed && !self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM) {
-            return Err("it names no assignment text that the passage contradicts");
-        }
-        Ok(confirmed)
+        (!confirmed && !self.assignment.holds(c.evidence, MIN_QUOTE_ALNUM))
+            .then_some("it names no assignment text that the passage contradicts")
     }
 
     /// The part of `quote` that the reviewer took from the assignment and the draft does not say.
@@ -637,18 +707,14 @@ impl Ground<'_> {
             })
     }
 
-    /// Why a complaint about a requirement cannot stand.
-    fn disprove_gap(&self, missing: &str, within_limit: Option<bool>) -> Option<&'static str> {
+    /// Proof that a complaint about a requirement is wrong.
+    fn disprove_gap(&self, missing: &str) -> Option<&'static str> {
         let lower = missing.to_lowercase();
-        if LENGTH_WORDS.iter().any(|w| lower.contains(w)) && within_limit != Some(false) {
+        if LENGTH_WORDS.iter().any(|w| lower.contains(w)) && self.within_limit == Some(true) {
             return Some("the measured length is within the limit");
         }
-        let (there, absent) = self.draft.quantities(missing);
-        if absent > 0 {
-            return None;
-        }
-        (there > 0 && self.draft.word_overlap(missing) >= 60
-            || self.draft.word_overlap(missing) >= 85)
+        self.draft
+            .states(missing)
             .then_some("the draft does contain it")
     }
 }
@@ -679,6 +745,7 @@ fn check_reply(
         ),
         draft: Evidence::new(draft),
         assignment: Evidence::new(assignment),
+        within_limit: within_limit(reqs, draft),
     };
     let doc = IndexedDocument::parse(draft);
     let mut dropped: Vec<DroppedFinding> = Vec::new();
@@ -716,15 +783,7 @@ fn check_reply(
         });
     }
 
-    let items = check_items(
-        replies,
-        reqs,
-        draft,
-        &ground,
-        &issues,
-        &refuted,
-        &mut dropped,
-    );
+    let items = check_items(replies, reqs, &ground, &issues, &refuted, &mut dropped);
     let nothing_backed = items.iter().all(|i| i.verdict == ReviewVerdict::Unverified);
     if !items.is_empty() && issues.is_empty() && nothing_backed {
         return Err("no verdict was backed by the draft".into());
@@ -736,23 +795,24 @@ fn check_reply(
     })
 }
 
+fn within_limit(reqs: &Requirements, draft: &str) -> Option<bool> {
+    let limits = &reqs.format_rules;
+    let words = crate::helpers::count_words(draft) as u64;
+    (limits.word_count_min.is_some() || limits.word_count_max.is_some()).then(|| {
+        limits.word_count_min.is_none_or(|m| words >= m)
+            && limits.word_count_max.is_none_or(|m| words <= m)
+    })
+}
+
 /// Checks the verdict on every requirement. One that cannot be backed becomes unverified.
 fn check_items(
     replies: &[JsonValue],
     reqs: &Requirements,
-    draft: &str,
     ground: &Ground<'_>,
     issues: &[ReviewIssue],
     refuted: &[&str],
     dropped: &mut Vec<DroppedFinding>,
 ) -> Vec<ReviewItem> {
-    let limits = &reqs.format_rules;
-    let words = crate::helpers::count_words(draft) as u64;
-    let within_limit =
-        (limits.word_count_min.is_some() || limits.word_count_max.is_some()).then(|| {
-            limits.word_count_min.is_none_or(|m| words >= m)
-                && limits.word_count_max.is_none_or(|m| words <= m)
-        });
     let mut items = Vec::new();
     for (id, requirement) in requirement_rows(reqs) {
         let reply = replies
@@ -791,7 +851,7 @@ fn check_items(
         } else if fell && missing.is_empty() {
             Some("the finding behind this did not survive checking")
         } else {
-            ground.disprove_gap(missing, within_limit)
+            ground.disprove_gap(missing)
         };
         if let Some(reason) = doubt {
             let claim = format!("{id} {}: {note}", verdict.as_str());
@@ -1021,7 +1081,7 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
             if issue.confirmed {
                 " (The figures were checked and do differ.)"
             } else {
-                ""
+                " (Unconfirmed: no program could check this.)"
             }
         );
     }
@@ -1050,5 +1110,25 @@ pub fn read_review_markdown(layout: &JobLayout) -> Option<String> {
     if report.draft_sha256 != sha256_hex(&draft) {
         return None;
     }
-    Some(render_review_markdown(&report))
+    let mut out = render_review_markdown(&report);
+    if report.discarded > 0 {
+        let _ = writeln!(
+            out,
+            "\n{} reviewer statement{} dropped because {} not hold up. Read {} with the reasons in `work/{}/review.json`, under `dropped`.",
+            report.discarded,
+            if report.discarded == 1 {
+                " was"
+            } else {
+                "s were"
+            },
+            if report.discarded == 1 {
+                "it did"
+            } else {
+                "they did"
+            },
+            if report.discarded == 1 { "it" } else { "them" },
+            layout.job_id()
+        );
+    }
+    Some(out)
 }

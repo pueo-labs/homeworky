@@ -73,7 +73,7 @@ fn fold(c: char) -> char {
         .unwrap_or(c)
 }
 
-pub(super) fn is_cjk(c: char) -> bool {
+pub(crate) fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF)
 }
 
@@ -213,6 +213,19 @@ fn unlatex(text: &[char], depth: usize) -> Vec<char> {
     out
 }
 
+fn superscript(c: char) -> Option<char> {
+    match c {
+        '\u{2070}' => Some('0'),
+        '\u{00b9}' => Some('1'),
+        '\u{00b2}' => Some('2'),
+        '\u{00b3}' => Some('3'),
+        '\u{2074}'..='\u{2079}' => char::from_u32(c as u32 - 0x2070 + 0x30),
+        '\u{207a}' => Some('+'),
+        '\u{207b}' => Some('-'),
+        _ => None,
+    }
+}
+
 /// Removes Markdown and math delimiters and expands signs that stand for several characters.
 fn tidy(text: &[char]) -> Vec<char> {
     let mut out: Vec<char> = Vec::with_capacity(text.len());
@@ -230,8 +243,14 @@ fn tidy(text: &[char]) -> Vec<char> {
             }
             '$' | '`' | '\r' | '\u{200b}' | '*' => {}
             '_' if !(prev.is_alphanumeric() && next.is_alphanumeric()) => {}
-            '\u{00b2}' => out.extend(['^', '2']),
-            '\u{00b3}' => out.extend(['^', '3']),
+            _ if superscript(c).is_some() => {
+                out.push('^');
+                out.extend(superscript(c));
+                while let Some(d) = text.get(i + 1).copied().and_then(superscript) {
+                    out.push(d);
+                    i += 1;
+                }
+            }
             '\u{00bc}' | '\u{00bd}' | '\u{00be}' => {
                 if prev.is_ascii_digit() {
                     out.push(' ');
@@ -260,6 +279,13 @@ fn tidy(text: &[char]) -> Vec<char> {
     out
 }
 
+/// How a number is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    Digits,
+    Words,
+}
+
 /// One written number with every reasonable reading of it.
 #[derive(Clone, Debug)]
 pub(super) struct Number {
@@ -271,11 +297,21 @@ pub(super) struct Number {
     pub scale: f64,
     pub percent: bool,
     pub negative: bool,
-    /// Part of a date, clock time, label or list marker, so not a quantity.
+    /// Part of a date, clock time, page reference, label or list marker, so not a quantity.
     pub label: bool,
+    pub form: Form,
 }
 
 impl Number {
+    pub fn spelled(&self) -> bool {
+        self.form == Form::Words
+    }
+
+    /// Whether a scale word or a power of ten belongs to the number.
+    pub fn scaled(&self) -> bool {
+        self.scale.to_bits() != 1f64.to_bits()
+    }
+
     pub fn values(&self) -> impl Iterator<Item = (f64, i32)> + '_ {
         self.readings
             .iter()
@@ -286,6 +322,12 @@ impl Number {
     pub fn same_value(&self, other: &Self) -> bool {
         self.values()
             .any(|(a, _)| other.values().any(|(b, _)| close(a, b)))
+    }
+
+    /// Whether `value`, rounded as this number is written, gives this number.
+    pub fn rounds(&self, value: f64) -> bool {
+        self.values()
+            .any(|(v, d)| (v - value).abs() <= self.half_unit(d) * 1.02)
     }
 
     /// Rounding allowance for the written precision, in the number's own scale.
@@ -330,7 +372,7 @@ fn word_at(low: &[char], mut i: usize) -> (String, usize) {
     (word, end)
 }
 
-fn scale_after(text: &Norm, end: usize) -> (f64, usize) {
+pub(super) fn scale_after(text: &Norm, end: usize) -> (f64, usize) {
     if text.cased.get(end) == Some(&'M')
         && !text.cased.get(end + 1).is_some_and(|c| c.is_alphanumeric())
     {
@@ -342,6 +384,9 @@ fn scale_after(text: &Norm, end: usize) -> (f64, usize) {
         Some('\u{5146}' | '\u{c870}') => return (1e12, end + 1),
         _ => {}
     }
+    if let Some(found) = power_of_ten_after(&text.low, end) {
+        return found;
+    }
     let (word, word_end) = word_at(&text.low, end);
     let scale = match word.as_str() {
         "thousand" | "tausend" => 1e3,
@@ -350,6 +395,70 @@ fn scale_after(text: &Norm, end: usize) -> (f64, usize) {
         _ => return (1.0, end),
     };
     (scale, word_end)
+}
+
+/// Scientific notation after a number, as in `4.94 x 10^-2` or `4.94e-2`.
+fn power_of_ten_after(low: &[char], end: usize) -> Option<(f64, usize)> {
+    let skip = |mut i: usize| {
+        while low.get(i) == Some(&' ') {
+            i += 1;
+        }
+        i
+    };
+    let mut i = if low.get(end) == Some(&'e') {
+        end + 1
+    } else {
+        let at = skip(end);
+        if !matches!(low.get(at), Some('\u{00d7}' | 'x')) {
+            return None;
+        }
+        let ten = skip(at + 1);
+        if low.get(ten..ten + 3) != Some(&['1', '0', '^']) {
+            return None;
+        }
+        ten + 3
+    };
+    let wrapped = low.get(i) == Some(&'(');
+    i += usize::from(wrapped);
+    let negative = low.get(i) == Some(&'-');
+    i += usize::from(matches!(low.get(i), Some('-' | '+')));
+    let digits: String = low[i.min(low.len())..]
+        .iter()
+        .take(3)
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    i += digits.len();
+    let power = digits.parse::<i32>().ok().filter(|p| *p <= 99)?;
+    if wrapped && low.get(i) != Some(&')') || low.get(i).is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    let scale = 10f64.powi(if negative { -power } else { power });
+    Some((scale, i + usize::from(wrapped)))
+}
+
+/// Whether the number at `start` is a page: `p. 87`, `S. 214`, `pages 31-33`.
+fn is_page(text: &Norm, start: usize, end: usize) -> bool {
+    let low = &text.low;
+    if matches!(low.get(end), Some('\u{9801}' | '\u{cabd}')) {
+        return true;
+    }
+    let mut i = start;
+    while i > 0 && matches!(low[i - 1], ' ' | '.') {
+        i -= 1;
+    }
+    let dotted = low[i..start].contains(&'.');
+    let mut from = i;
+    while from > 0 && low[from - 1].is_alphabetic() {
+        from -= 1;
+    }
+    let word: String = low[from..i].iter().collect();
+    match word.as_str() {
+        "page" | "pages" | "seite" | "seiten" | "pagina" | "paginas" => true,
+        "p" | "pp" | "pag" | "pg" => dotted,
+        // A sentence can end in `S.` too, so a capital and no counted thing after the number.
+        "s" => dotted && text.cased[from] == 'S' && word_at(low, end).0.is_empty(),
+        _ => false,
+    }
 }
 
 fn percent_after(text: &Norm, end: usize) -> bool {
@@ -435,7 +544,18 @@ pub(super) fn numbers(text: &Norm) -> Vec<Number> {
                 && (low.get(i) == Some(&'-') || low[start - 4] == '-');
         let label =
             before.is_some_and(|c| latin(c) || c == '_' || c == '^') || marker || clock || date;
-        let (scale, scale_end) = scale_after(text, i);
+        let (mut scale, mut scale_end) = scale_after(text, i);
+        let has_power = low[i..scale_end].iter().any(char::is_ascii_digit);
+        if has_power && matches!(before, Some('^' | '/')) {
+            // `2^3 x 10^2` multiplies two powers. It is not two to the three hundredth.
+            (scale, scale_end) = (1.0, i);
+        }
+        // The second page of `31-33`.
+        let page = is_page(text, start, i)
+            || minus
+                && found.last().is_some_and(|n: &Number| {
+                    n.label && n.end + 1 == start && is_page(text, n.start, i)
+                });
         found.push(Number {
             start,
             end: i,
@@ -443,12 +563,78 @@ pub(super) fn numbers(text: &Norm) -> Vec<Number> {
             scale,
             percent: percent_after(text, scale_end),
             negative,
-            label,
+            label: label || page,
+            form: Form::Digits,
         });
+        // The `10` and the exponent belong to the number before them.
+        if has_power {
+            i = scale_end;
+        }
     }
     settle_decimal_mark(&mut found);
     found.retain(|n| n.readings.iter().any(Option::is_some));
+    add_spelled(text, &mut found);
     found
+}
+
+fn add_spelled(text: &Norm, found: &mut Vec<Number>) {
+    let words = super::words::spelled(text);
+    if !words.is_empty() {
+        found.extend(
+            words
+                .into_iter()
+                .map(|(start, end, value, decimals)| Number {
+                    start,
+                    end,
+                    readings: [Some((value, decimals)), None],
+                    scale: 1.0,
+                    percent: percent_after(text, end),
+                    negative: false,
+                    label: is_page(text, start, end),
+                    form: Form::Words,
+                }),
+        );
+        found.sort_by_key(|n| n.start);
+    }
+}
+
+/// The numbers written in digits. Only those take part in equations.
+pub(super) fn written(nums: &[Number]) -> Vec<Number> {
+    nums.iter().filter(|n| !n.spelled()).cloned().collect()
+}
+
+/// Kind and size of the unit after a number, for units that convert by a fixed factor.
+pub(super) fn unit_after(low: &[char], end: usize) -> Option<(char, f64)> {
+    let rest = low.get(end..)?;
+    let lead = rest.iter().take_while(|c| **c == ' ').count();
+    let unit: String = rest[lead..]
+        .iter()
+        .take(8)
+        .take_while(|c| c.is_alphabetic() || **c == '/')
+        .collect();
+    Some(match unit.as_str() {
+        "mm" => ('l', 1e-3),
+        "cm" => ('l', 1e-2),
+        "m" => ('l', 1.0),
+        "km" => ('l', 1e3),
+        "mg" => ('g', 1e-3),
+        "g" => ('g', 1.0),
+        "kg" => ('g', 1e3),
+        "ms" => ('s', 1e-3),
+        "s" => ('s', 1.0),
+        "min" => ('s', 60.0),
+        "h" => ('s', 3600.0),
+        "ml" => ('v', 1e-3),
+        "cl" => ('v', 1e-2),
+        "l" => ('v', 1.0),
+        "m/s" => ('/', 1.0),
+        "km/h" | "km/std" => ('/', 1.0 / 3.6),
+        "mmol" => ('n', 1e-3),
+        "mol" => ('n', 1.0),
+        "j" => ('j', 1.0),
+        "kj" => ('j', 1e3),
+        _ => return None,
+    })
 }
 
 fn settle_decimal_mark(found: &mut [Number]) {
@@ -523,7 +709,7 @@ fn pieces(text: &Norm, nums: &[Number], range: (usize, usize)) -> Vec<Vec<Placed
                 at: (n.start, n.end),
             });
             next_num += 1;
-            i = if n.scale > 1.0 {
+            i = if n.scaled() {
                 scale_after(text, n.end).1
             } else {
                 n.end
@@ -846,9 +1032,11 @@ pub(super) fn equations(text: &Norm, nums: &[Number]) -> Vec<Equation> {
         if !fenced && line.iter().any(|c| matches!(c, '=' | '\u{2248}')) {
             let mut from = start;
             // A list marker is not part of the sum.
-            if let Some(n) = nums
+            let first = nums.partition_point(|n| n.start < start);
+            if let Some(n) = nums[first..]
                 .iter()
-                .find(|n| n.start >= start && n.start < end && n.label)
+                .take_while(|n| n.start < end)
+                .find(|n| n.label)
                 && text.low[start..n.start]
                     .iter()
                     .all(|c| matches!(c, ' ' | '('))
@@ -889,4 +1077,74 @@ pub(super) fn equations(text: &Norm, nums: &[Number]) -> Vec<Equation> {
         start = end + 1;
     }
     found
+}
+
+/// Values of every calculation the text writes out, such as `(84 + 88 + 92 + 80) / 4`, and of each
+/// part of it in parentheses.
+pub(super) fn results(text: &Norm, nums: &[Number]) -> Vec<(f64, String)> {
+    const MAX_RESULTS: usize = 400;
+    const MAX_PIECES: usize = 60;
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.low.split(|c| *c == '\n') {
+        let end = start + line.len();
+        let busy = line
+            .iter()
+            .any(|c| matches!(c, '+' | '-' | '/' | '\u{00d7}'));
+        for side in pieces(text, nums, (start, end)).iter().filter(|_| busy) {
+            for run in side.split(|p| matches!(p.piece, Piece::Gap | Piece::Variable)) {
+                if out.len() >= MAX_RESULTS {
+                    return out;
+                }
+                if run.len() > MAX_PIECES {
+                    continue;
+                }
+                for (k, p) in run.iter().enumerate() {
+                    // The whole run, then whatever each parenthesis encloses.
+                    let part = match p.piece {
+                        Piece::Open => enclosed(&run[k..]),
+                        _ if k == 0 => Some(run),
+                        _ => None,
+                    };
+                    out.extend(part.and_then(|part| result(text, nums, part)));
+                }
+                if run.first().is_some_and(|p| p.piece == Piece::Open) {
+                    out.extend(result(text, nums, run));
+                }
+            }
+        }
+        start = end + 1;
+    }
+    out
+}
+
+/// What stands between the parenthesis `run` starts with and the one that closes it.
+fn enclosed(run: &[Placed]) -> Option<&[Placed]> {
+    let mut open = 0usize;
+    for (k, p) in run.iter().enumerate() {
+        match p.piece {
+            Piece::Open => open += 1,
+            Piece::Close => open = open.checked_sub(1)?,
+            _ => {}
+        }
+        if open == 0 {
+            return run.get(1..k);
+        }
+    }
+    None
+}
+
+fn result(text: &Norm, nums: &[Number], part: &[Placed]) -> Option<(f64, String)> {
+    let count = |wanted: fn(&Piece) -> bool| part.iter().filter(|p| wanted(&p.piece)).count();
+    let written = text.slice(part.first()?.at.0, part.last()?.at.1);
+    // `1808-1824` is a range.
+    let range = part.len() == 3 && !written.contains(' ') && written.contains('-');
+    if count(|p| matches!(p, Piece::Num(_))) < 2
+        || count(|p| matches!(p, Piece::Op(_))) == 0
+        || range
+    {
+        return None;
+    }
+    let value = evaluate(part, nums, 0, false)?;
+    Some((value, written))
 }

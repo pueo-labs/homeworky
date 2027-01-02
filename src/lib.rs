@@ -27,6 +27,7 @@ pub mod http;
 pub mod intake;
 pub mod inventory;
 pub mod json;
+mod language;
 pub mod passages;
 pub mod paths;
 pub mod planner;
@@ -48,6 +49,7 @@ pub mod study_guide;
 pub mod synthesis;
 pub mod tutor;
 pub mod vision;
+pub mod worksheet;
 
 /// One step of the pipeline, in execution order.
 ///

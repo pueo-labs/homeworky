@@ -226,7 +226,7 @@ fn run<E: Write>(data_dir: &DataDir, args: &Args, stderr: &mut E) -> Result<Stri
         let (assignment, facts) = match (&args.example, &args.assignment) {
             (Some(example), _) => (
                 example_fixture(example)?.prompt.replace("\r\n", "\n"),
-                example_facts(example)?,
+                example_facts(&format!("{:02}", example.parse::<usize>().unwrap_or(0)))?,
             ),
             (None, Some(path)) => (read_text(path)?, Vec::new()),
             (None, None) => return Err("--score needs --example or --assignment".into()),
@@ -274,12 +274,17 @@ fn run<E: Write>(data_dir: &DataDir, args: &Args, stderr: &mut E) -> Result<Stri
             || result.render_markdown(),
         ));
     }
-    let examples: Vec<String> = args
-        .examples
-        .iter()
-        .flat_map(|list| list.split(','))
-        .map(|e| format!("{:0>2}", e.trim()))
-        .collect();
+    let mut examples: Vec<String> = Vec::new();
+    for raw in args.examples.iter().flat_map(|list| list.split(',')) {
+        // Folders and results are named by the two-digit number, however it was typed.
+        let number = raw.trim().parse::<usize>().unwrap_or(0);
+        let name = format!("{number:02}");
+        example_fixture(&name)
+            .map_err(|_| format!("no example '{}' (expected 01 to 30)", raw.trim()))?;
+        if !examples.contains(&name) {
+            examples.push(name);
+        }
+    }
     let options = CompareOptions {
         examples,
         modes: CompareMode::parse_list(args.compare.as_deref().unwrap_or_default())?,
