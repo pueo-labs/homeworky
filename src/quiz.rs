@@ -2,7 +2,7 @@
 //!
 //! Invariants:
 //! - Strictly opt-in; NEVER written during default Stage 9 delivery.
-//! - Generates at least 20 mixed questions (`recall`, `why`, `apply`, `spot-the-slip`,
+//! - From grade 6 up, generates at least 20 mixed questions (`recall`, `why`, `apply`, `spot-the-slip`,
 //!   and `near-transfer` for math sets) grounded in the job's sources, draft, and Quick lessons.
 //! - Every explanation cites `[S<n>]` when backed by a source or labels `[judgment]` explicitly.
 //! - Supports both study-sheet mode (`<details><summary>Show answer</summary>`) and
@@ -24,7 +24,8 @@ use crate::schema::Requirements;
 use crate::sources::SourceRecord;
 use crate::study_guide::WorkGenre;
 
-/// Minimum question count required for a generated `Quiz me` bank.
+/// Minimum question count for a generated `Quiz me` bank from grade 6 up. Younger learners get
+/// fewer questions, all of them about their own page.
 pub const MIN_QUIZ_QUESTIONS: usize = 20;
 
 /// Question category in a mixed `Quiz me` bank.
@@ -277,7 +278,7 @@ pub struct QuizBank {
     pub level: String,
     /// Tone dial selected for this quiz.
     pub tone: FunTone,
-    /// Questions (`>= 20`).
+    /// Questions (at least [`MIN_QUIZ_QUESTIONS`] from grade 6 up).
     pub questions: Vec<QuizQuestion>,
 }
 
@@ -409,6 +410,21 @@ pub fn generate_quiz_bank(
     let level = profile.effective_level();
     let is_fr = profile.locale.to_ascii_lowercase().starts_with("fr");
     let first_src = sources.first().map_or("brief", |s| s.id.as_str());
+    // Essay and algebra questions make no sense before they are taught.
+    let young = match crate::early::school_grade(level) {
+        Some(0..=2) => Some(early_questions(reqs)),
+        Some(3..=5) => Some(elementary_questions(reqs, sources, first_src)),
+        _ => None,
+    };
+    if let Some(questions) = young {
+        return QuizBank {
+            job_id: job_id.to_owned(),
+            title: reqs.title.clone(),
+            level: level.as_canonical(),
+            tone,
+            questions,
+        };
+    }
     let headings: Vec<String> = draft
         .lines()
         .filter_map(|l| l.trim().strip_prefix("## ").map(|s| s.trim().to_owned()))
@@ -478,6 +494,239 @@ pub fn generate_quiz_bank(
         tone,
         questions,
     }
+}
+
+/// Adds a question with the next number.
+fn push_question(
+    questions: &mut Vec<QuizQuestion>,
+    kind: QuestionKind,
+    prompt: String,
+    answer: (String, Vec<String>),
+    explanation: &str,
+) {
+    questions.push(QuizQuestion {
+        number: questions.len() + 1,
+        kind,
+        prompt,
+        expected_answer: answer.0,
+        key_terms: answer.1,
+        numeric_contract: None,
+        explanation: explanation.to_owned(),
+        lesson_ref: "Lesson 1".into(),
+        is_boss: false,
+    });
+}
+
+fn number_answer(n: u32) -> (String, Vec<String>) {
+    let word = crate::early::number_word(n);
+    (format!("{n} ({word})"), vec![n.to_string(), word])
+}
+
+/// An answer only the learner knows. It is never marked right or wrong.
+fn own_answer(hint: &str) -> (String, Vec<String>) {
+    (hint.to_owned(), Vec::new())
+}
+
+fn task_text(reqs: &Requirements) -> String {
+    let lines: Vec<String> = reqs
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{}. {}", i + 1, t.description))
+        .collect();
+    lines.join("\n")
+}
+
+/// Kindergarten to grade 2: the worksheet's own numbers, the numbers next to them, and a few
+/// things to tell someone. Few questions, because there is little to ask about one page.
+fn early_questions(reqs: &Requirements) -> Vec<QuizQuestion> {
+    const WORKED_OUT: &str = "Worked out from the numbers in the question.";
+    let sheet = crate::early::read_worksheet(&task_text(reqs));
+    let mut questions = Vec::new();
+    let mut numbers: Vec<u32> = Vec::new();
+    for card in sheet.for_child().take(12) {
+        if let Some(n) = card.answer {
+            let prompt = card.source.replace("___", " ").replace('`', "");
+            let prompt = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+            push_question(
+                &mut questions,
+                QuestionKind::Recall,
+                prompt,
+                number_answer(n),
+                WORKED_OUT,
+            );
+            if !numbers.contains(&n) {
+                numbers.push(n);
+            }
+        }
+    }
+    for n in numbers.iter().copied().filter(|n| *n < 20).take(4) {
+        push_question(
+            &mut questions,
+            QuestionKind::NearTransfer,
+            format!("What number is one more than {n}?"),
+            number_answer(n + 1),
+            "One more is the next number when you count.",
+        );
+    }
+    for (prompt, hint) in [
+        (
+            "Pick one question on this page. Tell someone how you found the answer.",
+            "There is no one right answer. Any way of showing it is fine.",
+        ),
+        (
+            "Which question on this page did you like best?",
+            "Only you know this one.",
+        ),
+        (
+            "Was there a question you want to do again with a grown-up?",
+            "It is fine to say yes, and it is fine to say no.",
+        ),
+    ] {
+        push_question(
+            &mut questions,
+            QuestionKind::Apply,
+            prompt.into(),
+            own_answer(hint),
+            "Telling someone helps you remember [judgment].",
+        );
+    }
+    questions
+}
+
+/// Arithmetic in the range of grades 3 to 5, with other numbers than the assignment.
+fn arithmetic_questions(questions: &mut Vec<QuizQuestion>) {
+    for (prompt, n, why) in [
+        ("What is 6 times 7?", 42, "6 groups of 7 make 42."),
+        (
+            "What is 45 minus 18?",
+            27,
+            "45 minus 20 is 25, and 2 more is 27.",
+        ),
+        ("What is 56 divided by 8?", 7, "7 groups of 8 make 56."),
+        (
+            "A bag holds 4 books. How many bags do you need for 24 books?",
+            6,
+            "6 bags of 4 make 24.",
+        ),
+        (
+            "Spot the slip: Sam says 38 plus 27 is 55. What is it really?",
+            65,
+            "8 plus 7 is 15, so one ten moves to the tens: 65.",
+        ),
+    ] {
+        let kind = if prompt.starts_with("Spot") {
+            QuestionKind::SpotTheSlip
+        } else {
+            QuestionKind::NearTransfer
+        };
+        push_question(
+            questions,
+            kind,
+            prompt.into(),
+            (n.to_string(), vec![n.to_string()]),
+            why,
+        );
+    }
+    push_question(
+        questions,
+        QuestionKind::Why,
+        "How can you check a subtraction answer with addition?".into(),
+        (
+            "Add the answer to the number you took away. You should get the number you started with.".into(),
+            vec!["add".into(), "started".into()],
+        ),
+        "Adding undoes taking away.",
+    );
+}
+
+/// Grades 3 to 5: the assignment's own questions, arithmetic when it asks for arithmetic, and
+/// checking habits. No algebra and no essay terms.
+fn elementary_questions(
+    reqs: &Requirements,
+    sources: &[SourceRecord],
+    first_src: &str,
+) -> Vec<QuizQuestion> {
+    let mut questions = Vec::new();
+    for task in &reqs.tasks {
+        push_question(
+            &mut questions,
+            QuestionKind::Recall,
+            format!(
+                "What does this question ask you to find or do? ({})",
+                task.description
+            ),
+            (
+                task.description.clone(),
+                extract_keywords(&task.description),
+            ),
+            &format!("This comes straight from the assignment [{first_src}]."),
+        );
+    }
+    for src in sources.iter().skip(1).take(4) {
+        push_question(
+            &mut questions,
+            QuestionKind::Why,
+            format!("What is one thing you learned from '{}'?", src.title),
+            own_answer("Look for a fact in the text that helped you answer a question."),
+            &format!("From [{}].", src.id),
+        );
+    }
+    for crit in reqs.rubric.iter().take(4) {
+        push_question(
+            &mut questions,
+            QuestionKind::Apply,
+            format!(
+                "Your teacher looks for this: {}. Where does your work show it?",
+                crit.name
+            ),
+            own_answer("Point to the line or the number that shows it."),
+            "Checking against the list finds missing parts [judgment].",
+        );
+    }
+    let text = task_text(reqs).to_lowercase();
+    let sums = [
+        "multiply",
+        "divide",
+        "add ",
+        "subtract",
+        "fraction",
+        "perimeter",
+        "area",
+        " sum",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+        || text.contains(['+', '=', '\u{d7}', '\u{f7}']);
+    if sums {
+        arithmetic_questions(&mut questions);
+    }
+    for (kind, prompt, hint) in [
+        (
+            QuestionKind::SpotTheSlip,
+            "A question has two parts and the answer covers only one. What should you do?",
+            "Read the question again and answer the second part too.",
+        ),
+        (
+            QuestionKind::Why,
+            "Why does it help to read the question again after you answer it?",
+            "You can see whether your answer fits what was asked.",
+        ),
+        (
+            QuestionKind::Apply,
+            "Explain one of your answers to someone in your own words.",
+            "If you can explain it without looking, you know it.",
+        ),
+    ] {
+        push_question(
+            &mut questions,
+            kind,
+            prompt.into(),
+            own_answer(hint),
+            "A good habit for any homework [judgment].",
+        );
+    }
+    questions
 }
 
 fn append_grounded_questions(
@@ -1076,8 +1325,9 @@ pub fn grade_response(question: &QuizQuestion, response: &str) -> AnswerGrade {
         return grade_numeric_response(contract, trimmed);
     }
 
+    // Nothing to compare with, so no claim that it is right.
     if question.key_terms.is_empty() {
-        return AnswerGrade::Correct;
+        return AnswerGrade::NeedsReview;
     }
 
     let tokens = tokenize_lower(trimmed);

@@ -1,0 +1,925 @@
+import { ScrollView } from "std-widgets.slint";
+import { StudioTheme } from "theme.slint";
+
+// The child view: one question on a page, read out, answered by tapping or talking.
+// The grown-up page shows the same worksheet as a list.
+
+export struct ChildChoice {
+    label: string,
+    chosen: bool,
+}
+
+export struct ChildRow {
+    question: string,
+    // What the child did, in words.
+    child: string,
+    // Why this question is for the grown-up, or empty.
+    why: string,
+    note: string,
+}
+
+export global ChildPage {
+    // 0 = closed, 1 = the child's page, 2 = the grown-up page
+    in-out property <int> mode: 0;
+    in-out property <bool> offer: false;
+
+    // 1 = one grid of choices, 2 = tens and ones, 3 = say it, 4 = the end
+    in-out property <int> kind: 1;
+    in-out property <int> page: 0;
+    in-out property <int> pages: 1;
+    in-out property <string> thanks;
+    in-out property <string> question;
+    in-out property <string> message;
+    in-out property <bool> has-picture: false;
+    in-out property <image> picture;
+    in-out property <string> picture-alt;
+    in-out property <bool> has-story: false;
+    in-out property <[ChildChoice]> choices;
+    in-out property <int> columns: 3;
+    in-out property <bool> numbers: false;
+    in-out property <int> tens: -1;
+    in-out property <int> ones: -1;
+    in-out property <string> heard;
+    in-out property <bool> ask-heard: false;
+    in-out property <bool> told: false;
+    in-out property <bool> answered: false;
+    in-out property <bool> can-talk: false;
+    in-out property <bool> can-hear: true;
+    in-out property <string> story;
+
+    // Counting together
+    in-out property <bool> offer-count: false;
+    in-out property <bool> counting: false;
+    in-out property <[int]> things;
+    in-out property <image> thing;
+    in-out property <string> count-line;
+    in-out property <bool> counted: false;
+
+    // Grown-up page
+    in-out property <string> title;
+    in-out property <string> summary;
+    in-out property <string> notice;
+    in-out property <string> tools;
+    in-out property <string> status;
+    in-out property <bool> can-start: false;
+    in-out property <bool> started: false;
+    in-out property <bool> all-done: false;
+    in-out property <bool> finished: false;
+    in-out property <[ChildRow]> rows;
+
+    callback open();
+    callback decline();
+    callback start();
+    callback close();
+    callback leave();
+    callback tap-choice(int);
+    callback tap-tens(int);
+    callback tap-ones(int);
+    callback next();
+    callback back();
+    callback skip();
+    callback hear();
+    callback hear-story();
+    callback told-grown-up();
+    callback keep-heard();
+    callback talk();
+    callback talk-released();
+    callback count-together();
+    callback go-on();
+    callback tap-thing(int);
+    callback done-counting();
+    callback save-note(int, string);
+    callback print-page();
+    callback open-folder();
+}
+
+component Ring inherits Rectangle {
+    in property <bool> shown;
+    width: 100%;
+    height: 100%;
+    if shown : Rectangle {
+        x: -5px;
+        y: -5px;
+        width: root.width + 10px;
+        height: root.height + 10px;
+        border-radius: 19px;
+        border-width: 3px;
+        border-color: StudioTheme.accent;
+    }
+}
+
+// Every target a child taps is at least 64 px high and wide.
+component BigButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> chosen: false;
+    in property <bool> enabled: true;
+    in property <length> text-size: 22px;
+    callback clicked();
+
+    min-height: 68px;
+    min-width: max(68px, words.preferred-width + 36px);
+    border-radius: 15px;
+    background: !enabled ? StudioTheme.bg-subtle
+              : primary || chosen ? StudioTheme.accent-fill
+              : touch.pressed ? StudioTheme.bg-selected
+              : touch.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-surface;
+    border-width: primary || chosen ? 0px : 2px;
+    border-color: StudioTheme.border-strong;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-checkable: chosen;
+    accessible-checked: chosen;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            reject
+        }
+    }
+    Ring { shown: keys.has-focus; }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    // A chosen tile also gets a tick, so the color is not the only sign.
+    if root.chosen : Path {
+        x: root.width - 27px;
+        y: 9px;
+        width: 17px;
+        height: 13px;
+        viewbox-width: 17;
+        viewbox-height: 13;
+        stroke: StudioTheme.accent-fg;
+        stroke-width: 3px;
+        MoveTo { x: 2; y: 6; }
+        LineTo { x: 6.5; y: 11; }
+        LineTo { x: 15; y: 2; }
+    }
+    words := Text {
+        x: 10px;
+        width: root.width - 20px;
+        height: 100%;
+        text: root.label;
+        color: !root.enabled ? StudioTheme.fg-muted
+             : root.primary || root.chosen ? StudioTheme.accent-fg : StudioTheme.fg-primary;
+        font-size: root.text-size;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// Hold it and let go, or press once to start and once more to stop.
+component TalkBig inherits Rectangle {
+    in property <int> phase;
+    property <bool> on: phase == 1;
+    min-width: 132px;
+    min-height: 68px;
+    border-radius: 15px;
+    background: on ? StudioTheme.status-warn
+              : touch.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-surface;
+    border-width: on ? 0px : 2px;
+    border-color: StudioTheme.border-strong;
+    accessible-role: button;
+    accessible-label: on ? "Stop" : "Talk";
+    accessible-action-default => { ChildPage.talk(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { ChildPage.talk(); }
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            if event.text == Key.Return || event.text == " " {
+                ChildPage.talk-released();
+                return accept;
+            }
+            reject
+        }
+    }
+    Ring { shown: keys.has-focus; }
+    touch := TouchArea {
+        enabled: root.phase != 2;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down { ChildPage.talk(); }
+                if event.kind == PointerEventKind.up { ChildPage.talk-released(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 10px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.on ? StudioTheme.bg-surface : StudioTheme.accent;
+            }
+        }
+        Text {
+            text: root.on ? "Stop" : root.phase == 2 ? "Wait" : "Talk";
+            color: root.on ? StudioTheme.bg-surface : StudioTheme.fg-primary;
+            font-size: 22px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Leaving takes a held press, so a tap by accident does nothing.
+component HoldToLeave inherits Rectangle {
+    property <float> held: 0;
+    property <bool> key-down: false;
+    width: 150px;
+    height: 64px;
+    border-radius: 15px;
+    background: StudioTheme.bg-subtle;
+    border-width: 1px;
+    border-color: StudioTheme.border;
+    clip: false;
+    accessible-role: button;
+    accessible-label: "Grown-up: hold to leave";
+    accessible-action-default => { ChildPage.leave(); }
+
+    Timer {
+        interval: 100ms;
+        running: touch.pressed || root.key-down;
+        triggered => {
+            root.held += 1 / 20;
+            if root.held >= 0.999 {
+                root.held = 0;
+                root.key-down = false;
+                ChildPage.leave();
+            }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.held = 0; root.key-down = true; }
+                return accept;
+            }
+            reject
+        }
+        key-released(event) => {
+            root.key-down = false;
+            root.held = 0;
+            accept
+        }
+        focus-changed-event => { root.key-down = false; root.held = 0; }
+    }
+    Ring { shown: keys.has-focus; }
+    touch := TouchArea {
+        changed pressed => { root.held = 0; }
+    }
+    Rectangle {
+        x: 0px;
+        width: root.width * min(root.held, 1);
+        height: 100%;
+        border-radius: 15px;
+        background: StudioTheme.accent-soft;
+    }
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: "Grown-up";
+            color: StudioTheme.fg-primary;
+            font-size: 15px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Hold to leave";
+            color: StudioTheme.fg-muted;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// Same-size tiles in rows.
+component Tiles inherits Rectangle {
+    in property <[ChildChoice]> items;
+    in property <int> wanted: 3;
+    in property <length> least: 68px;
+    in property <length> most: 280px;
+    in property <length> tile-height: 72px;
+    in property <length> text-size: 22px;
+    callback tapped(int);
+
+    property <length> gap: 12px;
+    property <int> fit: max(1, floor((root.width + gap) / (least + gap)));
+    property <int> cols: max(1, min(min(wanted, fit), items.length));
+    property <int> rows: ceil(items.length / cols);
+    property <length> tile: min(most, (root.width - (cols - 1) * gap) / cols);
+    property <length> left: (root.width - cols * tile - (cols - 1) * gap) / 2;
+    height: rows * tile-height + max(0, rows - 1) * gap;
+    for item[i] in items : BigButton {
+        x: root.left + mod(i, root.cols) * (root.tile + root.gap);
+        y: floor(i / root.cols) * (root.tile-height + root.gap);
+        width: root.tile;
+        height: root.tile-height;
+        label: item.label;
+        chosen: item.chosen;
+        text-size: root.text-size;
+        clicked => { root.tapped(i); }
+    }
+}
+
+component CountTiles inherits Rectangle {
+    property <length> gap: 10px;
+    property <length> tile: 84px;
+    property <int> cols: max(1, min(5, floor((root.width + gap) / (tile + gap))));
+    property <int> rows: ceil(ChildPage.things.length / cols);
+    property <length> left: (root.width - cols * tile - (cols - 1) * gap) / 2;
+    height: rows * (tile + gap);
+    for number[i] in ChildPage.things : Rectangle {
+        x: root.left + mod(i, root.cols) * (root.tile + root.gap);
+        y: floor(i / root.cols) * (root.tile + root.gap);
+        width: root.tile;
+        height: root.tile;
+        border-radius: 15px;
+        background: #FFFFFF;
+        border-width: number > 0 ? 4px : 2px;
+        border-color: number > 0 ? StudioTheme.accent-fill : StudioTheme.border-strong;
+        accessible-role: button;
+        accessible-label: number > 0 ? "Counted " + number : "Count this one";
+        accessible-action-default => { ChildPage.tap-thing(i); }
+        k := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    if !event.repeat { ChildPage.tap-thing(i); }
+                    return accept;
+                }
+                reject
+            }
+        }
+        Ring { shown: k.has-focus; }
+        TouchArea { clicked => { ChildPage.tap-thing(i); } }
+        Image {
+            x: 14px;
+            y: number > 0 ? 5px : 14px;
+            width: 56px;
+            height: number > 0 ? 44px : 56px;
+            source: ChildPage.thing;
+            image-fit: contain;
+        }
+        if number > 0 : Text {
+            y: 50px;
+            width: 100%;
+            text: number;
+            color: #18181B;
+            font-size: 22px;
+            font-weight: 800;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component ChildQuestion inherits Rectangle {
+    in property <int> voice-phase;
+    property <bool> tight: root.width < 760px;
+    property <length> inner: min(880px, root.width - (tight ? 32px : 64px));
+    background: StudioTheme.bg-root;
+
+    VerticalLayout {
+        // Top: hear it again, where we are, and the way out.
+        Rectangle {
+            height: 88px;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: root.tight ? 16px : 24px;
+                padding-right: root.tight ? 16px : 24px;
+                spacing: 12px;
+                if ChildPage.can-hear : BigButton {
+                    label: "Hear It Again";
+                    horizontal-stretch: 0;
+                    clicked => { ChildPage.hear(); }
+                }
+                if ChildPage.can-hear && ChildPage.has-story && ChildPage.kind != 4 : BigButton {
+                    label: "Story";
+                    horizontal-stretch: 0;
+                    clicked => { ChildPage.hear-story(); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: "Page " + (ChildPage.page + 1) + " of " + ChildPage.pages;
+                    property <length> step: min(18px, self.width / max(1, ChildPage.pages));
+                    dots := Rectangle {
+                        width: parent.step * ChildPage.pages;
+                        height: 12px;
+                        for i in ChildPage.pages : Rectangle {
+                            x: i * parent.width / max(1, ChildPage.pages) + 1px;
+                            y: 1px;
+                            width: i == ChildPage.page ? 11px : 8px;
+                            height: self.width;
+                            border-radius: self.width / 2;
+                            background: i == ChildPage.page ? StudioTheme.accent : StudioTheme.border-strong;
+                        }
+                    }
+                }
+                VerticalLayout { alignment: center; HoldToLeave {} }
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                padding-left: (root.width - root.inner) / 2;
+                padding-right: self.padding-left;
+                padding-top: 6px;
+                padding-bottom: 16px;
+                spacing: 16px;
+                alignment: start;
+
+                if ChildPage.thanks != "" && !ChildPage.counting : Text {
+                    text: ChildPage.thanks;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                // Without a voice the grown-up reads the story from here.
+                if ChildPage.has-story && !ChildPage.can-hear && !ChildPage.counting : Text {
+                    text: ChildPage.story;
+                    color: StudioTheme.fg-secondary;
+                    font-size: 19px;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+
+                if ChildPage.has-picture && !ChildPage.counting : Rectangle {
+                    height: 190px;
+                    Rectangle {
+                        width: min(parent.width, 560px);
+                        height: 100%;
+                        border-radius: 18px;
+                        background: #FFFFFF;
+                        border-width: 1px;
+                        border-color: StudioTheme.border;
+                        Image {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            height: parent.height - 24px;
+                            source: ChildPage.picture;
+                            image-fit: contain;
+                            accessible-role: image;
+                            accessible-label: ChildPage.picture-alt;
+                        }
+                    }
+                }
+
+                Text {
+                    text: ChildPage.counting ? "Tap each one. We count together." : ChildPage.question;
+                    color: StudioTheme.fg-primary;
+                    font-size: root.tight ? 25px : 29px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+
+                if ChildPage.message != "" && !ChildPage.counting : Text {
+                    text: ChildPage.message;
+                    color: StudioTheme.accent;
+                    font-size: 20px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+
+                if ChildPage.counting : CountTiles { width: root.inner; }
+                if ChildPage.counting : Text {
+                    text: ChildPage.count-line;
+                    color: StudioTheme.fg-primary;
+                    font-size: 26px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if ChildPage.counting : HorizontalLayout {
+                    alignment: center;
+                    BigButton {
+                        label: "Done Counting";
+                        primary: ChildPage.counted;
+                        clicked => { ChildPage.done-counting(); }
+                    }
+                }
+
+                if ChildPage.offer-count && !ChildPage.counting : HorizontalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    BigButton {
+                        label: "Count Together";
+                        primary: true;
+                        clicked => { ChildPage.count-together(); }
+                    }
+                    BigButton {
+                        label: "Go On";
+                        clicked => { ChildPage.go-on(); }
+                    }
+                }
+
+                if !ChildPage.offer-count && !ChildPage.counting && ChildPage.kind == 1 : Tiles {
+                    width: root.inner;
+                    items: ChildPage.choices;
+                    wanted: ChildPage.columns;
+                    least: ChildPage.numbers ? 68px : ChildPage.columns == 1 ? 240px : 130px;
+                    most: ChildPage.numbers ? 84px : ChildPage.columns == 1 ? 620px : 280px;
+                    tile-height: ChildPage.numbers ? 72px : 80px;
+                    text-size: ChildPage.numbers ? 28px : 22px;
+                    tapped(i) => { ChildPage.tap-choice(i); }
+                }
+
+                if !ChildPage.offer-count && !ChildPage.counting && ChildPage.kind == 2 : VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: ChildPage.tens < 0 && ChildPage.ones < 0 ? "?"
+                            : max(0, ChildPage.tens) * 10 + max(0, ChildPage.ones);
+                        color: StudioTheme.accent;
+                        font-size: 44px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+                    for row in 2 : VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: row == 0 ? "Tens" : "Ones";
+                            color: StudioTheme.fg-secondary;
+                            font-size: 18px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        r := Rectangle {
+                            property <length> gap: 10px;
+                            property <int> cols: self.width >= 770px ? 10 : 5;
+                            property <length> tile: 68px;
+                            height: (self.cols == 10 ? 1 : 2) * (tile + gap);
+                            for i in 10 : BigButton {
+                                x: (r.width - r.cols * r.tile - (r.cols - 1) * r.gap) / 2 + mod(i, r.cols) * (r.tile + r.gap);
+                                y: floor(i / r.cols) * (r.tile + r.gap);
+                                width: r.tile;
+                                height: r.tile;
+                                label: row == 0 ? i * 10 : i;
+                                text-size: 26px;
+                                chosen: (row == 0 ? ChildPage.tens : ChildPage.ones) == i;
+                                clicked => {
+                                    if row == 0 { ChildPage.tap-tens(i); } else { ChildPage.tap-ones(i); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if ChildPage.kind == 3 : VerticalLayout {
+                    spacing: 14px;
+                    if ChildPage.heard != "" : Rectangle {
+                        border-radius: 16px;
+                        background: StudioTheme.accent-soft;
+                        VerticalLayout {
+                            padding: 18px;
+                            Text {
+                                text: ChildPage.heard;
+                                color: StudioTheme.fg-primary;
+                                font-size: 26px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: text;
+                                accessible-label: self.text;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        if ChildPage.ask-heard : BigButton {
+                            label: "Yes";
+                            primary: true;
+                            clicked => { ChildPage.keep-heard(); }
+                        }
+                        BigButton {
+                            label: "I Told My Grown-Up";
+                            chosen: ChildPage.told;
+                            clicked => { ChildPage.told-grown-up(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom: always the same buttons in the same place.
+        Rectangle {
+            height: 96px;
+            background: StudioTheme.bg-sidebar;
+            HorizontalLayout {
+                padding: 14px;
+                padding-left: root.tight ? 16px : 24px;
+                padding-right: root.tight ? 16px : 24px;
+                spacing: 12px;
+                BigButton {
+                    label: "Back";
+                    enabled: ChildPage.page > 0;
+                    horizontal-stretch: 0;
+                    clicked => { ChildPage.back(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if ChildPage.can-talk && ChildPage.kind != 4 && !ChildPage.counting && !ChildPage.offer-count : TalkBig {
+                    phase: root.voice-phase;
+                    horizontal-stretch: 0;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if ChildPage.kind != 4 : BigButton {
+                    label: "Skip";
+                    horizontal-stretch: 0;
+                    clicked => { ChildPage.skip(); }
+                }
+                if ChildPage.kind != 4 : BigButton {
+                    label: "Next";
+                    primary: ChildPage.answered;
+                    enabled: ChildPage.answered;
+                    horizontal-stretch: 0;
+                    clicked => { ChildPage.next(); }
+                }
+            }
+        }
+    }
+}
+
+component PlainButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 38px;
+    border-radius: 8px;
+    background: primary && enabled ? StudioTheme.accent-fill
+              : touch.has-hover ? StudioTheme.bg-hover : StudioTheme.bg-subtle;
+    border-width: primary && enabled ? 0px : 1px;
+    border-color: StudioTheme.border;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            reject
+        }
+    }
+    if keys.has-focus : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: StudioTheme.accent;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: !root.enabled ? StudioTheme.fg-muted
+                 : root.primary ? StudioTheme.accent-fg : StudioTheme.fg-primary;
+            font-size: 13.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component GrownUpRow inherits Rectangle {
+    in property <ChildRow> item;
+    in property <int> index;
+    property <bool> editing: false;
+    property <string> typed;
+    border-radius: 10px;
+    background: StudioTheme.bg-surface;
+    border-width: 1px;
+    border-color: StudioTheme.border;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 7px;
+        Text {
+            text: item.question;
+            color: StudioTheme.fg-secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        Text {
+            text: item.why != "" ? item.why : item.child;
+            color: item.why != "" ? StudioTheme.status-warn : StudioTheme.fg-primary;
+            font-size: 15.5px;
+            font-weight: 600;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if item.note != "" && !root.editing : Text {
+            text: "You wrote: " + item.note;
+            color: StudioTheme.fg-primary;
+            font-size: 14px;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if !root.editing : HorizontalLayout {
+            alignment: start;
+            PlainButton {
+                label: item.note != "" ? "Change Your Note" : "Write An Answer";
+                clicked => { root.typed = item.note; root.editing = true; }
+            }
+        }
+        if root.editing : HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                height: 38px;
+                horizontal-stretch: 1;
+                border-radius: 8px;
+                background: StudioTheme.bg-root;
+                border-width: box.has-focus ? 2px : 1px;
+                border-color: box.has-focus ? StudioTheme.accent : StudioTheme.border-strong;
+                clip: true;
+                box := TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text <=> root.typed;
+                    color: StudioTheme.fg-primary;
+                    font-size: 14px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    accessible-role: text-input;
+                    accessible-label: "Your answer or note";
+                    accepted => { root.editing = false; ChildPage.save-note(root.index, root.typed); }
+                }
+            }
+            PlainButton {
+                label: "Save";
+                primary: true;
+                clicked => { root.editing = false; ChildPage.save-note(root.index, root.typed); }
+            }
+        }
+    }
+}
+
+component GrownUpPage inherits Rectangle {
+    property <length> side: max(16px, (root.width - 860px) / 2);
+    background: StudioTheme.bg-root;
+    VerticalLayout {
+        VerticalLayout {
+            padding-left: root.side;
+            padding-right: root.side;
+            padding-top: 20px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            Text {
+                text: "For The Grown-Up";
+                color: StudioTheme.fg-primary;
+                font-size: 22px;
+                font-weight: 700;
+            }
+            Text {
+                text: ChildPage.title;
+                color: StudioTheme.fg-secondary;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: ChildPage.summary;
+                color: StudioTheme.fg-primary;
+                font-size: 15px;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            if ChildPage.notice != "" : Rectangle {
+                border-radius: 10px;
+                background: StudioTheme.accent-soft;
+                VerticalLayout {
+                    padding: 12px;
+                    Text {
+                        text: ChildPage.notice;
+                        color: StudioTheme.fg-primary;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                flex-wrap: wrap;
+                if ChildPage.can-start : PlainButton {
+                    label: ChildPage.all-done ? "See The Questions Again"
+                        : ChildPage.started ? "Go On With The Questions" : "Start";
+                    primary: true;
+                    clicked => { ChildPage.start(); }
+                }
+                PlainButton {
+                    label: "Make A Page To Print";
+                    clicked => { ChildPage.print-page(); }
+                }
+                PlainButton {
+                    label: "Open The Folder";
+                    clicked => { ChildPage.open-folder(); }
+                }
+                PlainButton {
+                    label: ChildPage.finished ? "See The Finished Worksheet" : "Close";
+                    clicked => { ChildPage.close(); }
+                }
+            }
+            Text {
+                text: ChildPage.status != "" ? ChildPage.status : ChildPage.tools;
+                color: StudioTheme.fg-muted;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+        Rectangle { height: 1px; background: StudioTheme.border; }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                padding-left: root.side;
+                padding-right: root.side;
+                padding-top: 14px;
+                padding-bottom: 20px;
+                spacing: 10px;
+                alignment: start;
+                for row[i] in ChildPage.rows : GrownUpRow { item: row; index: i; }
+            }
+        }
+    }
+}
+
+export component ChildView inherits Rectangle {
+    in property <int> voice-phase;
+    TouchArea {}
+    if ChildPage.mode == 1 : ChildQuestion { voice-phase: root.voice-phase; }
+    if ChildPage.mode == 2 : GrownUpPage {}
+}
+
+// The offer on an assignment for Kindergarten to grade 2.
+export component ChildOffer inherits Rectangle {
+    height: self.width < 560px ? 84px : 52px;
+    property <bool> small: self.width < 560px;
+    background: StudioTheme.accent-soft;
+    line := Text {
+        x: 16px;
+        y: root.small ? 8px : 0px;
+        width: root.small ? root.width - 32px : root.width - 250px;
+        height: root.small ? 24px : 52px;
+        text: "Your child can do this worksheet by tapping and talking.";
+        color: StudioTheme.fg-primary;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: root.small ? 16px : root.width - self.width - 16px;
+        y: root.small ? 38px : 7px;
+        width: self.preferred-width;
+        height: 38px;
+        spacing: 8px;
+        PlainButton { label: "Open Child View"; primary: true; clicked => { ChildPage.open(); } }
+        PlainButton { label: "Not Now"; clicked => { ChildPage.decline(); } }
+    }
+}

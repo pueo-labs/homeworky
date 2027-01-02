@@ -71,6 +71,8 @@ pub struct Config {
     pub speech_tool: Option<String>,
     /// Optional path of the local speech model file the person chose.
     pub speech_model: Option<String>,
+    /// Whether the child view has explained a missing voice or speech tool already.
+    pub child_view_explained: bool,
 }
 
 impl Default for Config {
@@ -92,6 +94,7 @@ impl Default for Config {
             buddy_reduced_motion: false,
             speech_tool: None,
             speech_model: None,
+            child_view_explained: false,
         }
     }
 }
@@ -187,6 +190,10 @@ impl Config {
             (
                 "speech_model".into(),
                 optional_string(self.speech_model.as_deref()),
+            ),
+            (
+                "child_view_explained".into(),
+                JsonValue::Bool(self.child_view_explained),
             ),
             (
                 "never_auto_delete".into(),
@@ -296,6 +303,10 @@ impl Config {
             buddy_reduced_motion,
             speech_tool,
             speech_model,
+            child_view_explained: matches!(
+                val.get("child_view_explained"),
+                Some(JsonValue::Bool(true))
+            ),
         })
     }
 

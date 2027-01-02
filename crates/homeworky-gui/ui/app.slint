@@ -3,9 +3,11 @@ import { StudioTheme } from "theme.slint";
 import { MdBlock, MarkdownView } from "markdown.slint";
 import { StudyBuddyCard, StudyBuddyPickerModal } from "buddy.slint";
 import { HomeworkyLogo } from "logo.slint";
+import { ChildPage, ChildView, ChildOffer } from "child.slint";
 
 export { StudioTheme } from "theme.slint";
 export { MdBlock } from "markdown.slint";
+export { ChildPage, ChildChoice, ChildRow } from "child.slint";
 
 export struct JobRow {
     job-id: string,
@@ -598,6 +600,10 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            // No shortcut leaves the child view.
+            if ChildPage.mode != 0 {
+                return reject;
+            }
             if event.text == Key.Escape {
                 if voice-phase != 0 {
                     root.voice-cancel();
@@ -636,7 +642,12 @@ export component MainWindow inherits Window {
             reject
         }
 
-    Rectangle {
+    if ChildPage.mode != 0 : ChildView {
+        width: 100%;
+        height: 100%;
+        voice-phase: root.voice-phase;
+    }
+    if ChildPage.mode == 0 : Rectangle {
         // Left Sidebar Rail. In a compact window it opens over the page from the Menu button.
         if compact && sidebar-open : Rectangle {
             z: 1;
@@ -933,6 +944,29 @@ export component MainWindow inherits Window {
                                     text: study-buddy-id == 0 ? "Off" : study-buddy-name;
                                     color: StudioTheme.fg-muted;
                                     font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: 7px;
+                            background: child-nav.has-hover ? StudioTheme.bg-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Child View";
+                            accessible-action-default => { ChildPage.open(); }
+                            child-nav := TouchArea {
+                                clicked => { sidebar-open = false; ChildPage.open(); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "Child View";
+                                    color: StudioTheme.fg-secondary;
+                                    font-size: 12px;
+                                    font-weight: 500;
                                     vertical-alignment: center;
                                 }
                             }
@@ -1253,6 +1287,8 @@ export component MainWindow inherits Window {
 
             // Job Sub-Navigation Strip (only visible when viewing an assignment)
             // In a narrow window the actions move to their own lines below the tabs.
+            if workspace-mode == 0 && ChildPage.offer : ChildOffer {}
+
             if workspace-mode == 0 : Rectangle {
                 height: 44px + toolbar-lines * 36px;
                 background: StudioTheme.bg-root;
@@ -3791,7 +3827,7 @@ export component MainWindow inherits Window {
     }
 
     // Window-Wide Drag-and-Drop Overlay
-    if drag-active : Rectangle {
+    if drag-active && ChildPage.mode == 0 : Rectangle {
         width: 100%;
         height: 100%;
         background: StudioTheme.scrim;
