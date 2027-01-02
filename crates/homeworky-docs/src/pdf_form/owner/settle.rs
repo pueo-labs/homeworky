@@ -5,14 +5,20 @@
 //! nothing is left over. Otherwise all of its answers go on the answer page.
 
 use super::super::layout::{PageLayout, Rect};
-use super::super::matching::{is_answer_word, strip_letter};
+use super::super::matching::{is_answer_word, is_header_word, strip_letter};
 use super::{COLUMN, Map, NEAR, Numbers, PageMap, Seg, Spot, body};
 
 impl Map {
     /// Takes back every place on pages where questions and places do not pair up.
     ///
-    /// `choices` says for each printed question whether it has lettered choices.
-    pub(in super::super) fn settle(&mut self, layouts: &[Option<PageLayout>], choices: &[bool]) {
+    /// `choices` says for each printed question whether it has lettered choices, and `figures`
+    /// whether it is about a drawing.
+    pub(in super::super) fn settle(
+        &mut self,
+        layouts: &[Option<PageLayout>],
+        choices: &[bool],
+        figures: &[bool],
+    ) {
         for page in 0..self.pages.len() {
             let Some(layout) = layouts.get(page).and_then(Option::as_ref) else {
                 continue;
@@ -22,8 +28,10 @@ impl Map {
             };
             let leading = self.unlabeled_start(map, page);
             let odd = leading || self.is_odd(map, page);
-            let uneven =
-                map.numbers == Numbers::BeforeBlank && self.has_uneven_boxes(map, page, choices);
+            let uneven = map.numbers == Numbers::BeforeBlank
+                && (self.has_uneven_boxes(map, page, choices)
+                    // Where one box is a figure, the others may be too.
+                    || map.drawn_below().iter().any(|(_, a)| figures[*a]));
             // A question with one doubtful place loses all of its places.
             let doubtful: Vec<usize> = if uneven {
                 map.drawn_below().into_iter().map(|(_, a)| a).collect()
@@ -51,7 +59,7 @@ impl Map {
         !self.cut_off.contains(&anchor) && map.is_some_and(|m| m.space)
     }
 
-    fn take_back(&mut self, page: usize, from: impl Fn(usize) -> bool) {
+    pub(super) fn take_back(&mut self, page: usize, from: impl Fn(usize) -> bool) {
         if let Some(map) = self.pages[page].as_mut() {
             for (spot, _) in &mut map.found {
                 if matches!(spot, Spot::Question { anchor, .. } if from(*anchor)) {
@@ -110,7 +118,7 @@ impl Map {
 
     /// Whether the blanks in front of the numbers could be for points and not for answers: they
     /// have a heading, or the sheet leaves space to write below each question.
-    fn has_margin_column(&self, map: &PageMap, page: usize) -> bool {
+    pub(super) fn has_margin_column(&self, map: &PageMap, page: usize) -> bool {
         let headed = map.slots.iter().any(|slot| {
             let above = map
                 .headings(&slot.rect)
@@ -176,7 +184,16 @@ impl Map {
                     .on_page(page)
                     .any(|(_, a)| (a.y - s.y).abs() < 3.0 && s.x0 > a.x0)
         });
-        free && !extra
+        // Headings side by side, as in "Question   Answer", make the space on the right the place.
+        let heads = |t: &Seg| t.y > first + 4.0 && t.anchor.is_none() && !is_header_word(&t.text);
+        let table = map.segs.iter().filter(|s| heads(s)).any(|s| {
+            map.segs
+                .iter()
+                .any(|t| heads(t) && (t.y - s.y).abs() < 3.0 && t.x0 > s.x1 + NEAR)
+        });
+        !table
+            && free
+            && !extra
             && self.on_page(page).all(|(index, a)| {
                 choices.get(index).copied().unwrap_or(false)
                     || self

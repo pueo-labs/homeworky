@@ -639,7 +639,7 @@ fn build(
     let paper_map = if on_paper {
         let slots = printed_slots(&layouts, &form);
         let mut map = map_sheet(&mut layouts, slots, &prompts, &budget)?;
-        place::settle(&mut map, &layouts);
+        place::settle(&mut map, &layouts, &prompts);
         Some(map)
     } else {
         None

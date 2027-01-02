@@ -259,7 +259,7 @@ fn region(map: &Map, layout: &PageLayout, index: usize) -> Rect {
 }
 
 /// Applies the whole-page check to a sheet without form fields.
-pub(super) fn settle(map: &mut Map, layouts: &[Option<PageLayout>]) {
+pub(super) fn settle(map: &mut Map, layouts: &[Option<PageLayout>], prompts: &[String]) {
     let has_choices: Vec<bool> = (0..map.anchors.len())
         .map(|index| {
             layouts[map.anchors[index].page]
@@ -267,7 +267,13 @@ pub(super) fn settle(map: &mut Map, layouts: &[Option<PageLayout>]) {
                 .is_some_and(|l| choices(l, &region(map, l, index)).len() > 1)
         })
         .collect();
-    map.settle(layouts, &has_choices);
+    let mut figures = vec![false; map.anchors.len()];
+    for (prompt, anchor) in prompts.iter().zip(&map.matched) {
+        if let Some(anchor) = anchor {
+            figures[*anchor] = asks_for_drawing(prompt) || is_about_a_figure(prompt);
+        }
+    }
+    map.settle(layouts, &has_choices, &figures);
 }
 
 /// Whether the cell at `index` is part of a printed blank.

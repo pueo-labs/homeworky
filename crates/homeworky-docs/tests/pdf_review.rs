@@ -190,6 +190,20 @@ fn numbered_choices_are_not_questions_without_an_answer() {
 }
 
 #[test]
+fn steps_of_an_instruction_are_not_questions_without_an_answer() {
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 12, "1. Read each question.")
+        .text(72, 724, 12, "2. Write on the line.")
+        .text(72, 680, 12, &format!("1. {PERU} ____________"))
+        .text(72, 640, 12, &format!("2. {CHILE} ____________"));
+    let dir = Folder::new();
+    let draft = dir.prepare(s, &CAPITALS);
+    assert_eq!(draft.report().answers_in_place(), 2);
+    assert_eq!(draft.report().unanswered.len(), 0);
+}
+
+#[test]
 fn a_choice_with_a_reason_is_in_one_place_only() {
     let dir = Folder::new();
     let planet = "Which planet is closest to the Sun?";

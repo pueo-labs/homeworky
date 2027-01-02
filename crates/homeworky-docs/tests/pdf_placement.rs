@@ -1418,6 +1418,67 @@ fn leftover_cases() -> Vec<Case> {
     cases
 }
 
+/// Places that look right one by one and are not.
+fn lookalike_cases() -> Vec<Case> {
+    let question = |i: i32| format!("{}. {}", i + 1, SUMS[usize::try_from(i).expect("small")]);
+    let mut cases = Vec::new();
+
+    let margin = sums_with(120, |s, y, i| {
+        s.text_field([40, y - 4, 68, y + 14], &format!("Text{i}"));
+        s.text(76, y, 12, &question(i));
+    });
+    cases.push(sums_case(
+        "small fields before the numbers",
+        margin,
+        [&[], &[], &[]],
+        0,
+    ));
+
+    let mut open = sums_with(60, |s, y, i| {
+        s.text(72, y, 12, &question(i));
+    });
+    open.text(72, 690, 12, "Question")
+        .text(360, 690, 12, "Answer");
+    let right = |i: i32| -> Area { [350, 620 - i * 60, 540, 676 - i * 60] };
+    cases.push(sums_case(
+        "columns without lines",
+        open,
+        [&[right(0)], &[right(1)], &[right(2)]],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 660, 12, "1. Write one half as a percent.")
+        .draw("0 G 1 w 72 610 300 30 re S")
+        .text(72, 560, 12, "2. Color one third of the bar.")
+        .draw("0 G 1 w 72 510 300 30 re S");
+    cases.push(case(
+        "a box next to boxes that are figures",
+        s,
+        &[
+            ("Write one half as a percent.", "50%", &[]),
+            ("Color one third of the bar.", "one of three", &[]),
+        ],
+        0,
+    ));
+
+    let mut s = Sheet::new();
+    s.page()
+        .text(72, 740, 14, "Animal card")
+        .text(72, 710, 12, "Name: ______________")
+        .text(72, 690, 12, "Habitat: ______________")
+        .text(72, 640, 12, "1. What is 2 + 2? ________");
+    let right: &[Area] = &[[165, 636, 240, 656]];
+    cases.push(case(
+        "the name of an animal",
+        s,
+        &[("What is 2 + 2?", "four", right)],
+        1,
+    ));
+    cases
+}
+
 /// Name and date lines that are not the student's.
 fn header_cases() -> Vec<Case> {
     let mut cases = Vec::new();
@@ -1507,6 +1568,7 @@ fn no_answer_ever_lands_in_a_wrong_box() {
     cases.extend(sample_cases());
     cases.extend(printed_sample_cases());
     cases.extend(leftover_cases());
+    cases.extend(lookalike_cases());
     cases.extend(header_cases());
     cases.extend(even_cases());
     assert!(cases.len() >= 20, "{}", cases.len());

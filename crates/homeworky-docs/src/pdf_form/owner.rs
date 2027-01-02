@@ -205,21 +205,26 @@ impl Map {
             if let (Some(p), Some(found)) = (map.pages[page].as_mut(), found) {
                 p.found = found;
             }
-            map.check_first_box(page);
+            map.check_boxes(page);
         }
         map
     }
 
-    /// When the first box has no label and stands above the first question, every box may belong
-    /// to the question below it.
-    fn check_first_box(&mut self, page: usize) {
+    /// Takes back boxes that can be read in two ways over the whole page. When the first one has
+    /// no label and stands above the first question, every box may belong to the question below
+    /// it. Boxes in front of the numbers may be for points.
+    fn check_boxes(&mut self, page: usize) {
         let Some(map) = self.pages[page].as_ref() else {
             return;
         };
-        if map.found.len() != map.slots.len()
-            || !self.has_questions(page)
-            || !self.unlabeled_start(map, page)
-        {
+        if map.found.len() != map.slots.len() || !self.has_questions(page) {
+            return;
+        }
+        if map.numbers == Numbers::AfterBlank && self.has_margin_column(map, page) {
+            self.take_back(page, |_| true);
+            return;
+        }
+        if !self.unlabeled_start(map, page) {
             return;
         }
         let below: Vec<usize> = (0..map.slots.len())
@@ -235,6 +240,13 @@ impl Map {
     /// Printed questions that no answer belongs to.
     pub(super) fn unanswered(&self, prompts: &[String]) -> Vec<usize> {
         let answered = |i: usize| self.matched.contains(&Some(i));
+        let has_place = |i: usize| {
+            let page = self.pages[self.anchors[i].page].as_ref();
+            page.is_some_and(|p| {
+                let mut spots = p.found.iter().map(|(spot, _)| spot);
+                spots.any(|s| matches!(s, Spot::Question { anchor, .. } if *anchor == i))
+            })
+        };
         // An answer that fits no printed question is probably for the one with its number.
         let may_be = |a: &Anchor| {
             usize::try_from(a.number)
@@ -254,7 +266,14 @@ impl Map {
                 let part = prompts
                     .iter()
                     .any(|p| a.text.chars().count() >= 4 && compact(p).contains(&a.text));
-                !answered(*i) && !inner && !part && !may_be(a)
+                // The steps of an instruction, before questions with the same numbers.
+                let step = !has_place(*i)
+                    && self.matched.iter().flatten().any(|m| {
+                        let b = &self.anchors[*m];
+                        b.number == a.number && b.part == a.part
+                    });
+                let named = a.text.chars().any(char::is_alphanumeric);
+                !answered(*i) && named && !inner && !part && !step && !may_be(a)
             })
             .collect()
     }
@@ -991,14 +1010,33 @@ impl PageMap {
                 .collect()
         };
         let own = words(&label.text);
+        let place_of = |s: &Seg| {
+            let near = |b: &&Slot| (-3.0..NEAR).contains(&(b.rect.x0 - s.x1));
+            self.slots
+                .iter()
+                .filter(|b| s.on_row(&b.rect))
+                .any(|b| near(&b))
+        };
+        // In "Name: ____", "Habitat: ____", one below the other, the name is an answer too.
+        let company = self.segs.iter().any(|s| {
+            (s.y - label.y).abs() < 3.0 && !std::ptr::eq(s, label) && is_header_word(&s.text)
+        });
+        let next = self
+            .segs
+            .iter()
+            .filter(|s| s.y < label.y - 3.0)
+            .max_by(|a, b| a.y.total_cmp(&b.y));
+        let card = next.is_some_and(|s| {
+            s.anchor.is_none() && s.owner.is_none() && place_of(s) && !is_header_word(&s.text)
+        });
+        if card && !company {
+            return false;
+        }
         self.segs.iter().all(|s| {
             if s.y < label.y - 3.0 || std::ptr::eq(s, label) {
                 return true;
             }
-            let has_place = self
-                .slots
-                .iter()
-                .any(|b| s.on_row(&b.rect) && (-3.0..NEAR).contains(&(b.rect.x0 - s.x1)));
+            let has_place = place_of(s);
             let labels = has_place || s.text.contains(':');
             if labels {
                 return is_header_word(&s.text);
