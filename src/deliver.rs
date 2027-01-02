@@ -2136,7 +2136,7 @@ where
     }
 
     // Attached readings must be known before choosing a path, or a short path would ignore them.
-    if !options.resume {
+    if !options.resume || !layout.sources_path().is_file() {
         index_assignment_brief_as_primary_source(layout, &reqs)?;
     }
     let sources_existing = read_source_records(&layout.sources_path()).unwrap_or_default();

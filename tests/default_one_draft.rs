@@ -261,6 +261,24 @@ fn length_and_kind_of_work_decide() {
         ("k", "Write a 10-page essay on tides.", false),
         ("l", "Write three essays of 600 words each on tides.", false),
         ("m", "Write my dissertation on tides.", false),
+        ("q", "Write about tides.\nWord count: 2500", false),
+        ("r", "Write about tides.\n| Words | 2500 |", false),
+        (
+            "s",
+            "Write three responses of 300 words each on tides.",
+            false,
+        ),
+        (
+            "t",
+            "Write about tides. Introduction 300 words, method 600 words, discussion 800 words.",
+            false,
+        ),
+        (
+            "u",
+            "Read Chapter 12, pages 40 to 55, and explain tides.",
+            true,
+        ),
+        ("v", "Explain what a literature review is.", true),
         (
             "n",
             "Explain photosynthesis and state your hypothesis.",

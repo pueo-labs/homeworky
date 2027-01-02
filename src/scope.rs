@@ -18,6 +18,7 @@ const MAX_CHARACTERS: u64 = 2_000;
 const WORD_UNITS: &[&str] = &[
     "word",
     "words",
+    "wordcount",
     "palabra",
     "palabras",
     "mot",
@@ -26,6 +27,8 @@ const WORD_UNITS: &[&str] = &[
     "worte",
     "worter",
     "woerter",
+    "wortzahl",
+    "wortanzahl",
     "parola",
     "parole",
     "palavra",
@@ -34,6 +37,14 @@ const WORD_UNITS: &[&str] = &[
     "woorden",
     "слов",
     "слова",
+    "slow",
+    "słow",
+    "słów",
+    "ord",
+    "kata",
+    "từ",
+    "كلمة",
+    "كلمات",
 ];
 const PAGE_UNITS: &[&str] = &[
     "page",
@@ -48,7 +59,39 @@ const PAGE_UNITS: &[&str] = &[
     "seiten",
     "страниц",
     "страницы",
+    "strony",
+    "stron",
+    "sidor",
+    "halaman",
+    "trang",
+    "صفحة",
+    "صفحات",
 ];
+/// Words between a unit and its number, as in "Word count: 2500" or "Page limit 10".
+const LABELS: &[&str] = &[
+    "count",
+    "limit",
+    "length",
+    "maximum",
+    "max",
+    "minimum",
+    "min",
+    "total",
+    "target",
+    "range",
+    "requirement",
+    "of",
+    "is",
+    "between",
+    "at",
+    "most",
+    "least",
+    "up",
+    "to",
+    "about",
+];
+/// Words that join the two ends of a range.
+const RANGE: &[&str] = &["to", "and", "or", "a", "y", "et", "und", "bis", "e"];
 /// Kinds of writing that an assignment may ask for several of.
 const PIECES: &[&str] = &[
     "essays",
@@ -59,22 +102,30 @@ const PIECES: &[&str] = &[
     "stories",
     "reflections",
     "responses",
+    "answers",
+    "posts",
+    "entries",
+    "paragraphs",
+    "sections",
+    "parts",
     "ensayos",
     "informes",
     "cartas",
+    "parrafos",
     "essais",
     "lettres",
     "rapports",
     "redactions",
+    "paragraphes",
     "aufsatze",
-    "essays",
     "berichte",
     "briefe",
+    "absatze",
 ];
 /// Words that make a length apply to every part.
 const EACH: &[&str] = &[
     "each", "every", "apiece", "per", "cada", "chaque", "chacun", "chacune", "jeweils", "pro",
-    "je", "ciascuno", "ognuno",
+    "ciascuno", "ognuno",
 ];
 /// Names of work that is long even when no length is stated.
 const LONG_FORMS: &[&str] = &[
@@ -93,11 +144,17 @@ const LONG_FORMS: &[&str] = &[
     "senior thesis",
     "thesis chapter",
     "thesis proposal",
-    "thesis on",
+    "a thesis on",
+    "a thesis about",
+    "my thesis on",
+    "my thesis about",
+    "your thesis on",
+    "your thesis about",
     "my dissertation",
     "your dissertation",
     "a dissertation on",
-    "the dissertation",
+    "a dissertation about",
+    "extended essay",
     "doctoral dissertation",
     "dissertation chapter",
     "dissertation proposal",
@@ -118,6 +175,7 @@ const LONG_FORMS: &[&str] = &[
     "bachelorarbeit",
     "doktorarbeit",
     "hausarbeit",
+    "seminararbeit",
     "facharbeit",
 ];
 
@@ -125,6 +183,8 @@ const LONG_FORMS: &[&str] = &[
 enum Token {
     Number(u64),
     Word(String),
+    /// A colon or table border, which can stand between a label and its number.
+    Mark,
     /// End of a sentence or line.
     Stop,
 }
@@ -135,11 +195,13 @@ struct Lengths {
     words: u64,
     pages: u64,
     characters: u64,
+    /// The length belongs to each of several parts.
+    per_part: bool,
 }
 
 impl Lengths {
     fn stated(self) -> bool {
-        self != Self::default()
+        self.words > 0 || self.pages > 0 || self.characters > 0
     }
 
     fn too_long(self) -> bool {
@@ -151,6 +213,7 @@ impl Lengths {
             words: self.words.max(other.words),
             pages: self.pages.max(other.pages),
             characters: self.characters.max(other.characters),
+            per_part: self.per_part || other.per_part,
         }
     }
 
@@ -159,14 +222,7 @@ impl Lengths {
             words: self.words.saturating_add(other.words),
             pages: self.pages.saturating_add(other.pages),
             characters: self.characters.saturating_add(other.characters),
-        }
-    }
-
-    fn times(self, n: u64) -> Self {
-        Self {
-            words: self.words.saturating_mul(n),
-            pages: self.pages.saturating_mul(n),
-            characters: self.characters.saturating_mul(n),
+            per_part: self.per_part || other.per_part,
         }
     }
 }
@@ -180,15 +236,17 @@ pub fn one_draft_is_enough(reqs: &Requirements, assignment: &str) -> bool {
     }
     let tokens = tokenize(assignment);
     let rules = &reqs.format_rules;
-    let stated = lengths(&tokens, reqs.tasks.len()).largest(Lengths {
+    let stated = lengths(&tokens).largest(Lengths {
         words: rules.word_count_max.or(rules.word_count_min).unwrap_or(0),
         pages: rules.page_count_max.or(rules.page_count_min).unwrap_or(0),
         characters: 0,
+        per_part: false,
     });
     let in_parts = reqs.tasks.iter().fold(Lengths::default(), |sum, task| {
-        sum.plus(lengths(&tokenize(&task.description), 1))
+        sum.plus(lengths(&tokenize(&task.description)))
     });
-    if stated.too_long() || in_parts.too_long() {
+    // One draft has one length. Parts with their own lengths are written part by part.
+    if stated.too_long() || in_parts.too_long() || stated.per_part {
         return false;
     }
     stated.stated() || !is_long_form(&tokenize(&format!("{}\n{assignment}", reqs.title)))
@@ -200,74 +258,161 @@ fn is_long_form(tokens: &[Token]) -> bool {
         match token {
             Token::Word(w) => text.push_str(w),
             Token::Number(_) => text.push('#'),
-            Token::Stop => text.push('|'),
+            Token::Mark | Token::Stop => text.push('|'),
         }
         text.push(' ');
     }
-    LONG_FORMS
-        .iter()
-        .any(|form| text.contains(&format!(" {form} ")))
+    LONG_FORMS.iter().any(|form| {
+        text.match_indices(&format!(" {form} ")).any(|(at, found)| {
+            // "Explain what a literature review is" asks for an explanation.
+            !["is ", "means ", "page ", "# "]
+                .iter()
+                .any(|next| text[at + found.len()..].starts_with(next))
+        })
+    })
 }
 
-/// Largest length in the text, multiplied when it applies to each of several parts.
-fn lengths(tokens: &[Token], tasks: usize) -> Lengths {
-    let pieces = tokens
-        .iter()
-        .enumerate()
-        .filter_map(|(i, _)| {
-            let (n, used) = number_at(tokens, i)?;
-            tokens
-                .get(i + used..)?
-                .iter()
-                .take(3)
-                .any(|t| is_any(t, PIECES))
-                .then_some(n.min(50))
-        })
-        .max()
-        .unwrap_or(1);
-    let mut best = Lengths::default();
+/// Total length stated in the text. Different lengths are added up, because they usually belong
+/// to different sections, and a repeated length counts once.
+fn lengths(tokens: &[Token]) -> Lengths {
+    let mut found: Vec<Lengths> = Vec::new();
     for i in 0..tokens.len() {
-        let Some((value, used)) = number_at(tokens, i) else {
-            continue;
-        };
-        // "2500 words", "10 double spaced pages", "1500 or more words".
-        let after = tokens[i + used..]
-            .iter()
-            .take(4)
-            .take_while(|t| matches!(t, Token::Word(_)));
-        let mut found = Lengths::default();
-        for token in after {
-            if is_any(token, WORD_UNITS) {
-                found.words = value;
-            } else if is_any(token, PAGE_UNITS) {
-                found.pages = value;
-            } else if let Token::Word(w) = token {
-                // No space separates a number from its unit in these scripts.
-                if w.starts_with('字') || w.starts_with("文字") || w.starts_with('자') {
-                    found.characters = value;
-                } else if ["ページ", "頁", "页", "枚", "페이지", "쪽", "장"]
-                    .iter()
-                    .any(|u| w.starts_with(u))
-                {
-                    found.pages = value;
-                }
-            }
-            if found.stated() {
-                break;
-            }
+        let one = number_before_unit(tokens, i).or_else(|| number_after_label(tokens, i));
+        if let Some(one) = one
+            && !found.contains(&one)
+        {
+            found.push(one);
         }
-        if !found.stated() {
-            continue;
-        }
-        let near = &tokens[i.saturating_sub(8)..(i + used + 8).min(tokens.len())];
-        let parts = if near.iter().any(|t| is_any(t, EACH)) {
-            pieces.max(tasks as u64).max(2)
-        } else {
-            pieces
-        };
-        best = best.largest(found.times(parts));
     }
-    best
+    found.into_iter().fold(Lengths::default(), Lengths::plus)
+}
+
+/// Reads "2500 words", "10 double spaced pages" and "1500 or more words".
+fn number_before_unit(tokens: &[Token], i: usize) -> Option<Lengths> {
+    if let Token::Word(w) = &tokens[i]
+        && let Some(characters) = han_number(w)
+    {
+        return Some(Lengths {
+            characters,
+            ..Lengths::default()
+        });
+    }
+    let (value, used) = number_at(tokens, i)?;
+    // Inside a longer number, such as "hundred" in "five hundred".
+    if i > 0
+        && matches!(tokens[i], Token::Word(_))
+        && number_at(tokens, i - 1).is_some_and(|(_, n)| n > 1)
+    {
+        return None;
+    }
+    let mut found = Lengths::default();
+    let mut end = i + used;
+    while let Some(Token::Word(w)) = tokens.get(end)
+        && end < i + used + 4
+    {
+        let unit = &tokens[end];
+        end += 1;
+        if is_any(unit, WORD_UNITS) {
+            found.words = value;
+        } else if is_any(unit, PAGE_UNITS) {
+            // "Chapter 12, pages 40 to 55" names a place, not a length.
+            let after = &tokens[end..tokens.len().min(end + 4)];
+            if matches!(after.first(), Some(Token::Number(_)))
+                && !after.iter().any(|t| is_any(t, WORD_UNITS))
+            {
+                return None;
+            }
+            found.pages = value;
+        } else if ["字", "个字", "個字", "文字", "자"]
+            .iter()
+            .any(|u| w.starts_with(u))
+        {
+            found.characters = value;
+        } else if ["ページ", "頁", "页", "枚", "페이지", "쪽", "장"]
+            .iter()
+            .any(|u| w.starts_with(u))
+        {
+            found.pages = value;
+        }
+        if found.stated() {
+            break;
+        }
+    }
+    found.per_part = applies_to_parts(tokens, i, end);
+    found.stated().then_some(found)
+}
+
+/// Reads "Word count: 2500", "Length (words): 2500-3000" and "| Pages | 10 |".
+fn number_after_label(tokens: &[Token], i: usize) -> Option<Lengths> {
+    let words = is_any(&tokens[i], WORD_UNITS);
+    if !words && !is_any(&tokens[i], PAGE_UNITS) {
+        return None;
+    }
+    // In "| 500 words | 10% |" the number before the unit is the length.
+    let has_number = tokens[..i]
+        .iter()
+        .rev()
+        .take(3)
+        .take_while(|t| matches!(t, Token::Number(_) | Token::Word(_)))
+        .any(|t| matches!(t, Token::Number(_)));
+    if has_number {
+        return None;
+    }
+    let between = tokens[i + 1..]
+        .iter()
+        .take(5)
+        .take_while(|t| **t == Token::Mark || (is_any(t, LABELS)))
+        .count();
+    // "Pages 40 to 55" names a place, so pages need a label.
+    if between == 0 && !words {
+        return None;
+    }
+    let at = i + 1 + between;
+    let (mut value, used) = number_at(tokens, at)?;
+    let mut end = at + used;
+    if tokens.get(end).is_some_and(|t| is_any(t, RANGE)) {
+        end += 1;
+    }
+    if let Some((upper, n)) = number_at(tokens, end) {
+        value = value.max(upper);
+        end += n;
+    }
+    let mut found = Lengths::default();
+    if words {
+        found.words = value;
+    } else {
+        found.pages = value;
+    }
+    found.per_part = applies_to_parts(tokens, i, end);
+    Some(found)
+}
+
+/// Whether the length in `start..end` belongs to each of several parts: "300 words each",
+/// "for each question, 250 words" or "three essays of 600 words".
+fn applies_to_parts(tokens: &[Token], start: usize, end: usize) -> bool {
+    let same_sentence = |t: &&Token| **t != Token::Stop;
+    // "10 points each" is about marks.
+    let after = tokens[end..]
+        .iter()
+        .take_while(same_sentence)
+        .take(3)
+        .take_while(|t| matches!(t, Token::Word(_)));
+    let before: Vec<&Token> = tokens[..start]
+        .iter()
+        .rev()
+        .take_while(same_sentence)
+        .take(6)
+        .collect();
+    if after.clone().any(|t| is_any(t, EACH)) || before.iter().any(|t| is_any(t, EACH)) {
+        return true;
+    }
+    before.iter().take(3).any(|t| is_any(t, PIECES))
+        && (1..=6).any(|back| {
+            start
+                .checked_sub(back)
+                .and_then(|k| number_at(tokens, k))
+                .is_some_and(|(n, _)| n > 1)
+        })
 }
 
 fn is_any(token: &Token, list: &[&str]) -> bool {
@@ -276,25 +421,58 @@ fn is_any(token: &Token, list: &[&str]) -> bool {
 
 /// Reads the number that starts at `i`, in digits or words, and how many tokens it takes.
 fn number_at(tokens: &[Token], i: usize) -> Option<(u64, usize)> {
-    let word = |k: usize| match tokens.get(k) {
-        Some(Token::Word(w)) => Some(w.as_str()),
-        _ => None,
-    };
-    let (mut value, mut used) = match tokens.get(i)? {
-        Token::Number(n) => (*n, 1),
-        Token::Word(w) => match scale(w) {
-            Some(s) => (s, 1),
-            None => (small_number(w)?, 1),
-        },
-        Token::Stop => return None,
-    };
-    if let Some(s) = word(i + used).and_then(scale)
-        && value < 1_000
-    {
-        value = value.saturating_mul(s);
+    let (mut total, mut current, mut used) = (0_u64, 0_u64, 0);
+    loop {
+        match tokens.get(i + used) {
+            Some(Token::Number(n)) if used == 0 => current = *n,
+            Some(Token::Word(w)) => match (scale(w), small_number(w)) {
+                (Some(1_000), _) => {
+                    total = total.saturating_add(current.max(1).saturating_mul(1_000));
+                    current = 0;
+                }
+                (Some(s), _) => current = current.max(1).saturating_mul(s),
+                (None, Some(n)) if used == 0 || !matches!(tokens[i], Token::Number(_)) => {
+                    current = current.saturating_add(n);
+                }
+                _ => break,
+            },
+            _ => break,
+        }
         used += 1;
     }
-    Some((value, used))
+    (used > 0).then_some((total.saturating_add(current), used))
+}
+
+/// Reads a length such as 三千字 that is written as one word.
+fn han_number(word: &str) -> Option<u64> {
+    let (digits, _) = word.split_once('字')?;
+    let digits = digits.trim_end_matches(['个', '個', '文']);
+    let other = |c: char| !"一二三四五六七八九十百千万萬两兩".contains(c);
+    let digits = digits.rsplit(other).next().unwrap_or("");
+    if digits.is_empty() {
+        return None;
+    }
+    let (mut total, mut current) = (0_u64, 0_u64);
+    for c in digits.chars() {
+        if let Some(n) = "一二三四五六七八九".chars().position(|d| d == c) {
+            current = n as u64 + 1;
+            continue;
+        }
+        let scale = match c {
+            '十' => 10,
+            '百' => 100,
+            '千' => 1_000,
+            '万' | '萬' => 10_000,
+            '两' | '兩' => {
+                current = 2;
+                continue;
+            }
+            _ => return None,
+        };
+        total = total.saturating_add(current.max(1).saturating_mul(scale));
+        current = 0;
+    }
+    Some(total.saturating_add(current))
 }
 
 fn scale(word: &str) -> Option<u64> {
@@ -307,6 +485,7 @@ fn scale(word: &str) -> Option<u64> {
 
 fn small_number(word: &str) -> Option<u64> {
     Some(match word {
+        "one" => 1,
         "two" | "dos" | "deux" | "zwei" | "due" | "dois" | "duas" => 2,
         "three" | "tres" | "trois" | "drei" | "tre" => 3,
         "four" | "cuatro" | "quatre" | "vier" | "quattro" | "quatro" => 4,
@@ -316,6 +495,18 @@ fn small_number(word: &str) -> Option<u64> {
         "eight" | "ocho" | "huit" | "acht" | "otto" | "oito" => 8,
         "nine" | "nueve" | "neuf" | "neun" | "nove" => 9,
         "ten" | "diez" | "dix" | "zehn" | "dieci" | "dez" => 10,
+        "eleven" | "once" | "onze" | "elf" => 11,
+        "thirteen" => 13,
+        "fourteen" => 14,
+        "sixteen" => 16,
+        "eighteen" => 18,
+        "thirty" | "treinta" | "trente" | "dreissig" => 30,
+        "forty" | "cuarenta" | "quarante" | "vierzig" => 40,
+        "fifty" | "cincuenta" | "cinquante" | "funfzig" => 50,
+        "sixty" => 60,
+        "seventy" => 70,
+        "eighty" => 80,
+        "ninety" => 90,
         "twelve" | "doce" | "douze" | "zwolf" => 12,
         "fifteen" | "quince" | "quinze" | "funfzehn" => 15,
         "twenty" | "veinte" | "vingt" | "zwanzig" => 20,
@@ -356,11 +547,18 @@ fn tokenize(text: &str) -> Vec<Token> {
                 number.extend(&chars[i + 1..i + 4]);
                 i += 4;
             }
-            // The fraction of a decimal number does not matter here.
+            // The fraction of a decimal number matters only in "1.5k".
+            let mut tenths = 0;
             if matches!(chars.get(i), Some('.' | ',')) && digits_from(i + 1) > 0 {
+                tenths = u64::from(chars[i + 1].to_digit(10).unwrap_or(0));
                 i += 1 + digits_from(i + 1);
             }
-            tokens.push(Token::Number(number.parse().unwrap_or(u64::MAX)));
+            let mut value = number.parse().unwrap_or(u64::MAX);
+            if chars.get(i) == Some(&'k') && !chars.get(i + 1).is_some_and(|c| c.is_alphabetic()) {
+                value = value.saturating_mul(1_000).saturating_add(tenths * 100);
+                i += 1;
+            }
+            tokens.push(Token::Number(value));
         } else if c.is_alphabetic() {
             let start = i;
             while i < chars.len() && chars[i].is_alphabetic() {
@@ -368,8 +566,11 @@ fn tokenize(text: &str) -> Vec<Token> {
             }
             tokens.push(Token::Word(chars[start..i].iter().collect()));
         } else {
+            if matches!(c, ':' | '：' | '|') {
+                tokens.push(Token::Mark);
+            }
             let ends = match c {
-                '\n' | '?' | '!' | ';' | '。' | '|' => true,
+                '\n' | '?' | '!' | ';' | '。' => true,
                 '.' => chars.get(i + 1).is_none_or(|n| n.is_whitespace()),
                 _ => false,
             };
@@ -387,7 +588,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Lengths {
-        lengths(&tokenize(text), 1)
+        lengths(&tokenize(text))
     }
 
     #[test]
@@ -402,9 +603,23 @@ mod tests {
             ("Scrivi 1200 parole.", 1200),
             ("Write two thousand words.", 2000),
             ("Escribe mil palabras.", 1000),
-            ("Write 2.5k words", 2000),
+            ("Write 2.5k words", 2500),
             ("Write 400 to 600 words.", 600),
+            ("Word count: 2500", 2500),
+            ("Word limit: 3,000", 3000),
+            ("Length (words): 2500-3000", 3000),
+            ("| Words | 2500 |", 2500),
+            ("Nombre de mots : 1500", 1500),
+            ("one thousand five hundred words", 1500),
+            ("fifteen hundred words", 1500),
+            (
+                "Introduction (300 words)\nMethod (600 words)\nDiscussion (800 words)",
+                1700,
+            ),
+            ("Write 500 words.\n| Length is 500 words | 10% |", 500),
+            ("Napisz 1500 s\u{142}\u{f3}w.", 1500),
             ("It was 1984. Words matter.", 0),
+            ("Use 3 sources. Each is worth 10 points.", 0),
         ] {
             assert_eq!(read(text).words, words, "{text}");
         }
@@ -413,6 +628,12 @@ mod tests {
             ("8-10 pp.", 10),
             ("ten double-spaced pages", 10),
             ("2 pages", 2),
+            ("Page count: 10", 10),
+            ("thirty pages", 30),
+            ("an eleven-page report", 11),
+            ("Write 12 pages, 3000 words.", 12),
+            ("Read Chapter 12, pages 40 to 55.", 0),
+            ("Underline the thesis on page 4.", 0),
             ("5ページ", 5),
             ("5페이지", 5),
         ] {
@@ -421,17 +642,31 @@ mod tests {
         assert_eq!(read("2400字以内で述べよ。").characters, 2400);
         assert_eq!(read("３０００字程度").characters, 3000);
         assert_eq!(read("3000자 이내").characters, 3000);
+        assert_eq!(read("写一篇三千字的文章").characters, 3000);
+        assert_eq!(read("三千字").characters, 3000);
+        assert_eq!(read("3000个字").characters, 3000);
     }
 
     #[test]
-    fn a_length_for_each_part_counts_for_all_parts() {
-        assert_eq!(read("Write three essays of 600 words each.").words, 1800);
-        assert_eq!(read("Write three essays of 600 words.").words, 1800);
-        assert_eq!(
-            lengths(&tokenize("Answer in 400 words each."), 4).words,
-            1600
-        );
-        assert_eq!(read("Write one essay of 600 words.").words, 600);
+    fn a_length_for_each_part_is_recognized() {
+        for text in [
+            "Write three essays of 600 words each.",
+            "Write three essays of 600 words.",
+            "Answer each question in 250 words.",
+            "Write 8 discussion posts (250 words each).",
+            "Write five paragraphs of 300 words.",
+            "Escribe 200 palabras para cada pregunta.",
+        ] {
+            assert!(read(text).per_part, "{text}");
+        }
+        for text in [
+            "Write one essay of 600 words.",
+            "Write a five-paragraph essay of 500 words.",
+            "Write 500 words.\nFour questions, 10 points each.",
+            "Tu dois \u{e9}crire 300 mots.",
+        ] {
+            assert!(!read(text).per_part, "{text}");
+        }
     }
 
     #[test]
@@ -440,6 +675,8 @@ mod tests {
             "Write a term paper on tides.",
             "Write my dissertation on tides.",
             "Write a thesis on tides.",
+            "Write my thesis about tides.",
+            "Write an extended essay on tides.",
             "R\u{e9}digez votre m\u{e9}moire de master.",
         ] {
             assert!(is_long_form(&tokenize(text)), "{text}");
@@ -448,6 +685,8 @@ mod tests {
             "Explain photosynthesis.",
             "State your hypothesis.",
             "Underline the thesis statement.",
+            "Underline the thesis on page 4.",
+            "Explain what a literature review is.",
             "Resume la tesis del autor.",
             "R\u{e9}digez une dissertation sur la libert\u{e9}.",
         ] {
