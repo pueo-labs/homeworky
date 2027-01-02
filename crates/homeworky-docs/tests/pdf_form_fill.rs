@@ -127,9 +127,9 @@ fn labels(notes: &[homeworky_docs::pdf_form::PdfFillNote]) -> Vec<&str> {
 
 const QUIZ: [(&str, &str); 4] = [
     ("Solve 2x + 3 = 11.", "1. **x = 4**"),
-    ("Simplify x^2 * x^2.", "x⁴"),
-    ("Which x satisfy x + 2 > 5?", "x > 3"),
-    ("What is the area of a circle with radius 1?", "π ≈ 3.14"),
+    ("Simplify x^2 * x^2.", "2. x⁴"),
+    ("Which x satisfy x + 2 > 5?", "3. x > 3"),
+    ("What is the area of a circle with radius 1?", "4. π ≈ 3.14"),
 ];
 
 #[test]
@@ -268,11 +268,13 @@ const COUNTING: [(&str, &str); 5] = [
 fn flat_worksheet_gets_answers_at_its_blanks() {
     let (doc, report, text) = fill("kindergarten", kindergarten(), &answers(&COUNTING));
     assert!(!report.fillable_form);
-    assert!(report.is_complete(), "{report:?}");
-    assert_eq!(report.answers_in_place(), 5);
+    // Nothing says which of the two blanks takes 6 and which takes 10.
+    assert_eq!(labels(&report.on_answer_pages), ["Question 4"]);
+    assert_eq!(report.answers_in_place(), 4);
+    assert!(!report.is_complete(), "{report:?}");
     assert!(report.placed.contains(&"Name".to_owned()));
     assert!(report.placed.contains(&"Date".to_owned()));
-    assert_eq!(doc.get_pages().len(), 1);
+    assert_eq!(doc.get_pages().len(), 2);
     assert!(text.contains("Zoë Muñoz"), "{text}");
     // The blank for question 1 starts after the printed question on the same line.
     let page = *doc.get_pages().get(&1).expect("page");
@@ -614,6 +616,116 @@ fn a_job_fills_the_worksheet_and_not_the_instructions() {
         "Ana"
     );
     assert!(PdfAnswers::from_answers_json("{").is_err());
+}
+
+const ONE: &[(&str, &str)] = &[("Name a mammal.", "Whale")];
+
+/// A sheet with one box, and the answers that fill it or go to an answer page.
+fn one_box() -> Sheet {
+    let mut s = Sheet::new();
+    s.page().text(72, 700, 12, "1. Name a mammal.");
+    s.text_field([90, 670, 300, 690], "Text1");
+    s
+}
+
+fn export(dir: &Folder, list: &[(&str, &str)]) -> homeworky_docs::pdf_form::FilledWorksheet {
+    let src = dir.0.join("quiz.pdf");
+    one_box().save(&src);
+    fill_job_worksheet(&[src], &dir.0.join("out"), "job", &answers(list), false)
+        .expect("fill")
+        .expect("worksheet")
+}
+
+#[test]
+fn an_export_that_someone_changed_is_never_overwritten() {
+    let dir = Folder::new();
+    let out = dir.0.join("out");
+    let first = export(&dir, ONE);
+    assert_eq!(first.path, out.join("job-filled.pdf"));
+    // Nobody changed it, so the next export takes its place.
+    assert_eq!(export(&dir, ONE).path, first.path);
+    assert_eq!(names_in(&out), ["job-filled-notes.txt", "job-filled.pdf"]);
+
+    let mut mine = fs::read(&first.path).expect("read");
+    mine.extend(b"\n% my own edit\n");
+    fs::write(&first.path, &mine).expect("write");
+    let second = export(&dir, ONE);
+    assert_eq!(second.path, out.join("job-filled-2.pdf"));
+    assert_eq!(fs::read(&first.path).expect("read"), mine);
+    let notes = fs::read_to_string(&second.notes_path).expect("notes");
+    assert!(notes.contains("left alone: job-filled.pdf"), "{notes}");
+
+    // Changed notes count too.
+    fs::write(&second.notes_path, "my notes").expect("write");
+    assert_eq!(export(&dir, ONE).path, out.join("job-filled-3.pdf"));
+    assert_eq!(
+        fs::read_to_string(&second.notes_path).expect("read"),
+        "my notes"
+    );
+}
+
+#[test]
+fn two_kinds_of_export_do_not_sit_side_by_side() {
+    let dir = Folder::new();
+    let out = dir.0.join("out");
+    let first = fs::read(export(&dir, ONE).path).expect("read");
+    let second = export(
+        &dir,
+        &[("Name a mammal.", "Whale"), ("Not on the sheet", "Lost")],
+    );
+    assert_eq!(second.path, out.join("job-with-answer-pages.pdf"));
+    assert_eq!(
+        names_in(&out),
+        [
+            "job-filled-notes.txt",
+            "job-older-copy.pdf",
+            "job-with-answer-pages.pdf"
+        ]
+    );
+    assert_eq!(
+        fs::read(out.join("job-older-copy.pdf")).expect("read"),
+        first
+    );
+}
+
+#[test]
+fn a_drop_down_that_was_already_chosen_is_left_alone() {
+    let build = |chosen: &str| {
+        let mut s = Sheet::new();
+        s.page().text(72, 700, 12, "1. Pick a number.");
+        let options = ["Choose one", "1", "2"]
+            .map(Object::string_literal)
+            .to_vec();
+        s.field(
+            [90, 670, 200, 690],
+            "Text1",
+            dictionary! {
+                "FT" => "Ch", "Ff" => 1 << 17, "Opt" => options,
+                "V" => Object::string_literal(chosen),
+            },
+        );
+        s
+    };
+    let two = answers(&[("Pick a number.", "2")]);
+    let (doc, report, _) = fill("chosen", build("1"), &two);
+    assert_eq!(value(&doc, "Text1"), "1");
+    assert_eq!(labels(&report.on_answer_pages), ["Question 1"]);
+    let (doc, report, _) = fill("not-chosen", build("Choose one"), &two);
+    assert_eq!(value(&doc, "Text1"), "2");
+    assert!(report.is_complete());
+}
+
+#[test]
+fn many_heavy_pages_end_in_a_clear_refusal() {
+    let mut s = Sheet::new();
+    let heavy = "0 0 m 9 9 l S ".repeat(20_000);
+    for _ in 0..40 {
+        s.page().draw(&heavy);
+    }
+    let doc = s.finish();
+    doc.compress();
+    let bytes = bytes_of(doc);
+    assert!(refusal(&bytes).contains("too complicated"));
 }
 
 #[test]

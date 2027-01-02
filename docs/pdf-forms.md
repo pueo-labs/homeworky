@@ -15,6 +15,8 @@ Desktop app: attach the PDF, run the assignment, then choose **Export .docx** on
 
 Read the notes, then check the sheet before handing it in.
 
+You can export again at any time. A filled file or its notes that you changed is never overwritten: the new export gets a number, such as `<job-id>-filled-2.pdf`. An earlier export that nobody changed is replaced. If the new one has a different name, the earlier one is renamed to `<job-id>-older-copy.pdf`.
+
 The `homeworky` command line program has no form filling, for Word files or for PDFs. In a source checkout, a small example program does the same job from a finished job's `answers.json`:
 
 ```console
@@ -23,20 +25,35 @@ cargo run -p homeworky-docs --example fill_pdf -- worksheet.pdf answers.json out
 
 ## What gets filled
 
-**PDFs with form fields.** Text boxes, long text boxes, checkboxes, radio buttons, drop-downs and lists. Each answer is saved as the field's value and also drawn, so it shows in ordinary viewers and in print. A box is matched to its question by its name, its description, or the question printed next to it.
+**PDFs with form fields.** Text boxes, long text boxes, checkboxes, radio buttons, drop-downs and lists. Each answer is saved as the field's value and also drawn, so it shows in ordinary viewers and in print.
 
 **PDFs without form fields.** Answers go on blanks (`____`), drawn writing lines, an empty answer box or clear empty space under the question. For a lettered choice, the letter is circled. Name and date lines are filled too.
 
-An answer is placed only when its question and its space are both clear. Otherwise it goes on an answer page that repeats the question, and the notes say why.
+### When an answer is written into a box
+
+An answer in the wrong box is worse than one on an extra page. So an answer is written in only when the printed question, the position of the box and the name of the box in the form all fit together. In every other case it goes on an answer page that repeats the question, and the notes say why. Some examples:
+
+- A box printed under question 1 but named `Answer2` is left empty.
+- Boxes for a score, points, comments, a teacher, a parent or a due date are left empty.
+- A question with several boxes is filled only when the answer names them, such as `a) 4; b) 5` or `x = 3, y = 5`. An answer such as `6, 10` for two blanks goes on an answer page.
+- A choice is ticked or circled only when the answer is one of the printed choices and it is clear which side the labels are on.
+- The name and the date go only on a line for the student's own name or today's date, above the first question.
+
+What an answer says is never changed. Only the number of the question, bold marks and a repeated question are left out.
 
 ## What does not work
 
 - **Scanned or rotated pages** have no text positions to rely on, so answers go on answer pages.
-- **Tables** are not filled in cell by cell.
+- **Tables** drawn on a page without form fields are not filled in cell by cell.
+- **Boxes above their question** are left empty, because they look the same as boxes below the question before.
+- **Questions without a printed number** are filled only when the form itself describes the box with the same words.
+- **Answers with several lines** are not squeezed into a box for one line.
 - **Letters.** Western and Central European letters, Greek and common math signs are drawn. Japanese, Chinese, Korean, Arabic, Hebrew, Cyrillic and emoji are not. Such an answer is left out of the PDF and listed in the notes. Raised digits other than 1, 2 and 3 are written like `x^4`.
-- **Boxes that already hold text**, read-only boxes and signature boxes are left alone.
+- **Boxes that already hold text or a choice**, read-only boxes and signature boxes are left alone.
 - **Form scripts** do not run, so a total that the form calculates does not update until a viewer recalculates it.
 
-These files are refused with an explanation, and the draft is saved as a Word file instead: PDFs with a password or editing limits, signed PDFs (writing in one would break the signature), Adobe XFA forms, damaged files, files over 24 MB and files over 200 pages.
+These files are refused with an explanation, and the draft is saved as a Word file instead: PDFs with a password or editing limits, signed PDFs (writing in one would break the signature), Adobe XFA forms, damaged files, files over 24 MB, files over 200 pages and files with so much on their pages that reading them would take too long.
 
-To keep the original for filling, a readable PDF, Word or OpenDocument assignment is now copied unchanged to `work/<job-id>/brief/` when it is attached in the desktop app. Files over 16 MB are read but not kept, so they cannot be filled.
+To keep the original for filling, a readable PDF, Word or OpenDocument assignment is now copied unchanged to `work/<job-id>/brief/` when it is attached in the desktop app. Files over 16 MB and files attached through a symbolic link are read but not kept, so they cannot be filled.
+
+A Word or OpenDocument worksheet is filled only when it has a field for every answer. Otherwise the export is the whole draft as a Word file.

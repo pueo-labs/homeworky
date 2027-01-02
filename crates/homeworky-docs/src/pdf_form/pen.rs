@@ -140,8 +140,13 @@ pub(super) fn normalize(text: &str) -> String {
             if run.iter().all(|c| glyph(*c).is_some()) {
                 out.extend(run);
             } else {
-                out.push('^');
-                out.extend(run.into_iter().filter_map(is_sup));
+                let raised: String = run.into_iter().filter_map(is_sup).collect();
+                // x with a raised 4 and then a 5 is not x^45.
+                if chars.get(i).is_some_and(|c| c.is_alphanumeric()) {
+                    let _ = write!(out, "^({raised})");
+                } else {
+                    let _ = write!(out, "^{raised}");
+                }
             }
             continue;
         }
@@ -276,6 +281,11 @@ pub(super) fn wrap(text: &str, size: f64, widths: &[f64]) -> Vec<String> {
     };
     let mut lines: Vec<String> = Vec::new();
     for paragraph in text.split('\n') {
+        // A line that fits keeps its own spacing, which matters for code and columns.
+        if width(paragraph, size) <= limit(lines.len()) {
+            lines.push(paragraph.to_owned());
+            continue;
+        }
         let mut line = String::new();
         for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
             let joined = if line.is_empty() {

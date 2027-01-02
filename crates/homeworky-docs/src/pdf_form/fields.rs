@@ -7,7 +7,7 @@ use lopdf::{
     Dictionary, Document, Object, ObjectId, Stream, decode_text_string, dictionary, text_string,
 };
 
-use super::layout::{Rect, array, dict, number, rect};
+use super::layout::{Rect, array, dict, number, rect, visible_rect};
 use super::pen::{self, PenFonts};
 use crate::FormField;
 
@@ -114,6 +114,19 @@ impl Field {
             Kind::Checkbox | Kind::Radio => {
                 !value.is_empty() && value != "Off" && value != self.default_value.trim()
             }
+            Kind::Choice => {
+                let shown = self
+                    .options
+                    .iter()
+                    .find(|(stored, _)| *stored == self.value);
+                let shown = shown.map_or(value, |(_, shown)| shown.trim());
+                let lower = shown.to_lowercase();
+                let prompt = ["choose", "select", "pick"]
+                    .iter()
+                    .any(|w| lower.starts_with(w))
+                    || !shown.chars().any(char::is_alphanumeric);
+                !prompt && value != self.default_value.trim()
+            }
             _ => false,
         }
     }
@@ -152,6 +165,18 @@ fn text_of(doc: &Document, obj: &Object) -> Option<String> {
         }
         obj @ Object::String(bytes, _) => Some(
             decode_text_string(obj).unwrap_or_else(|_| String::from_utf8_lossy(bytes).into_owned()),
+        ),
+        // Several chosen rows of a list.
+        Object::Array(items) => Some(
+            items
+                .iter()
+                .take(MAX_OPTIONS)
+                .filter_map(|item| match item {
+                    Object::Array(_) => None,
+                    item => text_of(doc, item),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
         ),
         _ => None,
     }
@@ -236,7 +261,8 @@ impl Inherited {
 
 struct Walker<'a> {
     doc: &'a Document,
-    annotation_pages: BTreeMap<ObjectId, usize>,
+    /// The page that lists each annotation, with the part of it that is visible.
+    annotation_pages: BTreeMap<ObjectId, (usize, Rect)>,
     visited: HashSet<ObjectId>,
     form: Form,
 }
@@ -269,8 +295,9 @@ pub(super) fn read_form(doc: &Document, page_ids: &[ObjectId]) -> Form {
             .and_then(|p| p.get(b"Annots").ok())
             .and_then(|a| array(doc, a))
             .unwrap_or_default();
+        let visible = visible_rect(doc, *page);
         for id in annots.iter().filter_map(|a| a.as_reference().ok()) {
-            walker.annotation_pages.insert(id, index);
+            walker.annotation_pages.insert(id, (index, visible));
         }
     }
     let root = Inherited::default().extend(
@@ -390,7 +417,15 @@ impl Walker<'_> {
             .get_deref(b"F", self.doc)
             .and_then(Object::as_i64)
             .is_ok_and(|flags| flags & (HIDDEN | NO_VIEW) != 0);
-        let page = self.annotation_pages.get(&id).copied().filter(|_| !hidden);
+        let page = self
+            .annotation_pages
+            .get(&id)
+            .filter(|(_, visible)| {
+                let seen = area.intersection(visible);
+                let whole = area.width() * area.height();
+                !hidden && whole > 0.0 && seen.width() * seen.height() > whole * 0.9
+            })
+            .map(|(page, _)| *page);
         Some(Widget {
             id,
             page,

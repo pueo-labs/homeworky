@@ -25,9 +25,18 @@ pub(super) fn same_question(a: &str, b: &str) -> bool {
     short == long || (short.chars().count() >= 4 && long.starts_with(short))
 }
 
-/// Reads a question number at the start of a line: `3.`, `3)`, `(3)`, `Question 3:`, `Q3`.
-/// Returns the number and the byte offset of the question text.
-pub(super) fn question_label(line: &str) -> Option<(u32, usize)> {
+/// A question number at the start of a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Label {
+    pub(super) number: u32,
+    /// The letter in `2a.`
+    pub(super) part: Option<char>,
+    /// Byte offset of the question text.
+    pub(super) at: usize,
+}
+
+/// Reads a question number at the start of a line: `3.`, `3)`, `(3)`, `2a.`, `Question 3:`, `Q3`.
+pub(super) fn question_label(line: &str) -> Option<Label> {
     let lower = line.to_ascii_lowercase();
     let mut at = lower.len() - lower.trim_start().len();
     let mut worded = false;
@@ -47,9 +56,14 @@ pub(super) fn question_label(line: &str) -> Option<(u32, usize)> {
     }
     let number = lower[at..at + digits].parse().ok()?;
     at += digits;
+    let mut part = None;
+    let mut chars = lower[at..].chars();
+    if let (Some(letter @ 'a'..='h'), Some(')' | '.' | ':')) = (chars.next(), chars.next()) {
+        part = Some(letter);
+        at += 1;
+    }
     let rest = &lower[at..];
-    let mark = rest.chars().next();
-    match mark {
+    match rest.chars().next() {
         Some(')') => at += 1,
         Some('.' | ':') if !open && !rest[1..].starts_with(|c: char| c.is_ascii_digit()) => at += 1,
         None if worded && !open => {}
@@ -57,49 +71,229 @@ pub(super) fn question_label(line: &str) -> Option<(u32, usize)> {
         _ => return None,
     }
     at += line[at..].len() - line[at..].trim_start().len();
-    Some((number, at))
+    Some(Label { number, part, at })
 }
 
-/// The question number in a field name such as `q3`, `Answer_3`, `form1.Question 3` or `3`.
-/// Names like `Text3` say nothing about the question, so they give `None`.
-pub(super) fn number_in_name(name: &str) -> Option<u32> {
-    const WORDS: [&str; 14] = [
-        "q", "question", "a", "ans", "answer", "problem", "prob", "item", "task", "t", "no", "num",
-        "number", "response",
-    ];
-    let mut plain = name.to_lowercase();
+/// Splits a field name into lowercase words and numbers: `studentName_2` is `student name 2`.
+fn tokens(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut last: Option<char> = None;
+    for ch in name.chars() {
+        let joined = last.is_some_and(|l| {
+            (l.is_numeric() && ch.is_numeric())
+                || (l.is_alphabetic()
+                    && ch.is_alphabetic()
+                    && !(l.is_lowercase() && ch.is_uppercase()))
+        });
+        if ch.is_alphanumeric() {
+            if let Some(word) = out.last_mut().filter(|_| joined) {
+                word.extend(ch.to_lowercase());
+            } else {
+                out.push(ch.to_lowercase().collect());
+            }
+        }
+        last = Some(ch);
+    }
+    out
+}
+
+/// The parts of a full field name, without the `[0]` counters some programs add.
+fn name_segments(name: &str) -> Vec<Vec<String>> {
+    let mut plain = name.to_owned();
     while let Some(open) = plain.find('[') {
         let Some(len) = plain[open..].find(']') else {
             break;
         };
         plain.replace_range(open..=open + len, "");
     }
-    plain.rsplit('.').find_map(|segment| {
-        let mut number = None;
-        let mut rest = segment;
-        while let Some(first) = rest.chars().next() {
-            let len = if first.is_ascii_digit() {
-                let len = rest.bytes().take_while(u8::is_ascii_digit).count();
-                if number.is_some() || len > 3 {
-                    return None;
-                }
-                number = rest[..len].parse().ok();
-                len
-            } else if first.is_alphabetic() {
-                let len = rest
-                    .find(|c: char| !c.is_alphabetic())
-                    .unwrap_or(rest.len());
-                if !WORDS.contains(&&rest[..len]) {
-                    return None;
-                }
-                len
-            } else {
-                first.len_utf8()
-            };
-            rest = &rest[len..];
+    plain
+        .split('.')
+        .map(tokens)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn number_word(word: &str) -> Option<u32> {
+    const WORDS: [&str; 10] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ];
+    if word.len() <= 3
+        && let Ok(number) = word.parse()
+    {
+        return Some(number);
+    }
+    let at = WORDS.iter().position(|w| *w == word)?;
+    u32::try_from(at + 1).ok()
+}
+
+/// The question number, and part letter, in a field name such as `q3`, `Answer_3`, `q1.a` or
+/// `3`. Names like `Text3` say nothing about the question, so they give `None`.
+pub(super) fn number_in_name(name: &str) -> Option<(u32, Option<char>)> {
+    const QUESTION: [&str; 16] = [
+        "q",
+        "question",
+        "a",
+        "ans",
+        "answer",
+        "problem",
+        "prob",
+        "item",
+        "task",
+        "t",
+        "no",
+        "num",
+        "number",
+        "response",
+        "questions",
+        "answers",
+    ];
+    const FILLER: [&str; 8] = [
+        "box", "field", "text", "blank", "line", "input", "value", "entry",
+    ];
+    let letter = |word: &String| {
+        let mut chars = word.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c @ 'a'..='h'), None) => Some(c),
+            _ => None,
         }
-        number
-    })
+    };
+    let segments = name_segments(name);
+    let mut child = None;
+    for (index, words) in segments.iter().enumerate().rev() {
+        if let [only] = words.as_slice()
+            && index > 0
+            && let Some(part) = letter(only)
+        {
+            child = Some(part);
+            continue;
+        }
+        let asked = index > 0
+            && segments[index - 1]
+                .last()
+                .is_some_and(|w| QUESTION.contains(&w.as_str()));
+        if (segments.len() == 1 || asked)
+            && let Some(number) = number_word(&words[0])
+            && words.len() <= 2
+        {
+            return Some((number, words.get(1).and_then(letter).or(child)));
+        }
+        for (at, word) in words.iter().enumerate() {
+            if !QUESTION.contains(&word.as_str()) {
+                continue;
+            }
+            let mut next = words[at + 1..]
+                .iter()
+                .skip_while(|w| FILLER.contains(&w.as_str()));
+            if let Some(number) = next.next().and_then(|w| number_word(w)) {
+                return Some((number, next.next().and_then(letter).or(child)));
+            }
+            // `3_answer`
+            if let Some(number) = at.checked_sub(1).and_then(|i| number_word(&words[i])) {
+                return Some((number, child));
+            }
+        }
+        child = None;
+    }
+    None
+}
+
+const OTHER_PEOPLE: [&str; 15] = [
+    "teacher",
+    "teachers",
+    "parent",
+    "parents",
+    "guardian",
+    "guardians",
+    "tutor",
+    "partner",
+    "witness",
+    "doctor",
+    "emergency",
+    "contact",
+    "office",
+    "friend",
+    "instructor",
+];
+const NOT_ANSWERS: [&str; 22] = [
+    "score",
+    "points",
+    "point",
+    "pts",
+    "pt",
+    "marks",
+    "mark",
+    "grade",
+    "graded",
+    "comments",
+    "comment",
+    "feedback",
+    "initials",
+    "initial",
+    "signature",
+    "signed",
+    "due",
+    "corrected",
+    "checked",
+    "remarks",
+    "received",
+    "late",
+];
+
+/// Whether a text speaks of someone other than the student.
+pub(super) fn is_other_person(text: &str) -> bool {
+    tokens(text)
+        .iter()
+        .any(|w| OTHER_PEOPLE.contains(&w.as_str()))
+}
+
+/// Whether a short printed label marks a place that is not for an answer, such as a score.
+pub(super) fn is_foreign(text: &str) -> bool {
+    let words = tokens(text);
+    let known =
+        |w: &String| OTHER_PEOPLE.contains(&w.as_str()) || NOT_ANSWERS.contains(&w.as_str());
+    (words.len() <= 6 && words.iter().any(known)) || words.last().is_some_and(known)
+}
+
+/// Whether a field's name says that it is not for an answer.
+pub(super) fn is_foreign_name(name: &str) -> bool {
+    let segments = name_segments(name);
+    let Some((last, parents)) = segments.split_last() else {
+        return false;
+    };
+    let known = |w: &String| {
+        OTHER_PEOPLE.contains(&w.as_str())
+            || NOT_ANSWERS.contains(&w.as_str())
+            || matches!(w.as_str(), "total" | "bonus")
+    };
+    last.iter().any(known)
+        || parents
+            .iter()
+            .flatten()
+            .any(|w| OTHER_PEOPLE.contains(&w.as_str()))
+}
+
+/// Whether a printed label only says that the answer goes here.
+pub(super) fn is_answer_word(text: &str) -> bool {
+    matches!(
+        compact(text).trim_end_matches([':', '=']),
+        "answer"
+            | "answers"
+            | "youranswer"
+            | "ans"
+            | "a"
+            | "response"
+            | "explain"
+            | "explanation"
+            | "explainyouranswer"
+            | "why"
+            | "because"
+            | "reason"
+            | "work"
+            | "showyourwork"
+            | "solution"
+            | "writeyouranswer"
+            | "writeyouranswerhere"
+    )
 }
 
 /// A header line every worksheet has.
@@ -109,10 +303,12 @@ pub(super) enum Header {
     Date,
 }
 
-/// Recognizes a label or field name that asks for the student's name or the date.
+/// Recognizes a printed label that asks for the student's name or the date.
 pub(super) fn header_label(text: &str) -> Option<Header> {
-    let last = text.rsplit('.').find(|s| !s.trim().is_empty())?;
-    let plain: String = last
+    if text.chars().any(char::is_numeric) {
+        return None;
+    }
+    let plain: String = text
         .chars()
         .filter(|c| c.is_alphabetic())
         .flat_map(char::to_lowercase)
@@ -127,61 +323,137 @@ pub(super) fn header_label(text: &str) -> Option<Header> {
     }
 }
 
-/// Turns a drafted answer into the plain text a person would write on the sheet: no Markdown
-/// marks, no repeated question number and no repeated question.
-pub(super) fn clean_answer(answer: &str, prompt: &str, number: usize) -> String {
-    let split = if answer.trim_start().starts_with('|') {
-        answer.to_owned()
-    } else {
-        answer.replace(" | ", "\n")
-    };
-    let mut lines: Vec<String> = split
-        .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches('#')
-                .replace("**", "")
-                .replace('`', "")
-                .trim()
-                .to_owned()
-        })
-        .filter(|line| !line.is_empty())
+/// Whether a field name is that of a name or date line, also a second one such as `Name_2`.
+pub(super) fn looks_like_header(name: &str) -> bool {
+    header_in_name(name).is_some()
+}
+
+fn header_in_name(name: &str) -> Option<(Header, bool)> {
+    let segments = name_segments(name);
+    let words = segments.last()?;
+    let text: Vec<&str> = words
+        .iter()
+        .filter(|w| number_word(w).is_none())
+        .map(String::as_str)
         .collect();
-    if let Some(first) = lines.first_mut() {
-        if let Some((n, at)) = question_label(first)
-            && usize::try_from(n) == Ok(number)
-            && at < first.len()
+    let counted = words
+        .iter()
+        .filter_map(|w| number_word(w))
+        .any(|number| number > 1);
+    header_label(&text.concat()).map(|header| (header, counted))
+}
+
+/// Whether nothing in a field's name speaks against a printed name or date label.
+pub(super) fn name_allows_header(name: &str, tooltip: &str, header: Header) -> bool {
+    let named = match header_in_name(name) {
+        Some((found, counted)) => found == header && !counted,
+        None => number_in_name(name).is_none(),
+    };
+    named
+        && !is_foreign_name(name)
+        && !is_foreign(tooltip)
+        && question_label(tooltip).is_none()
+        && header_label(tooltip).is_none_or(|found| found == header)
+}
+
+/// Turns drafted answers into what a person would write on the sheet. Only the draft's own
+/// question numbers, bold marks around whole words and a repeated question are left out. What
+/// the answer says is never changed.
+pub(super) fn clean_answers(answers: &[(&str, &str)], numbers: &[Option<u32>]) -> Vec<String> {
+    let label = |index: usize| {
+        let (answer, _) = answers[index];
+        let own = u32::try_from(index + 1).ok();
+        [own, numbers.get(index).copied().flatten()]
+            .into_iter()
+            .flatten()
+            .find_map(|n| without_number(answer, n))
+    };
+    let filled = || (0..answers.len()).filter(|i| !answers[*i].0.trim().is_empty());
+    // One numbered answer alone could be a date such as "1. April".
+    let numbered = filled().count() > 1 && filled().all(|i| label(i).is_some());
+    answers
+        .iter()
+        .enumerate()
+        .map(|(index, (answer, prompt))| {
+            let text = label(index).filter(|_| numbered).unwrap_or(answer);
+            clean_answer(text, prompt)
+        })
+        .collect()
+}
+
+/// The rest of an answer that starts with question number `number`.
+pub(super) fn without_number(answer: &str, number: u32) -> Option<&str> {
+    let answer = answer.trim();
+    ["**N.**", "**N)**", "N.", "N)"].iter().find_map(|form| {
+        answer
+            .strip_prefix(form.replace('N', &number.to_string()).as_str())
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map(str::trim)
+            .filter(|rest| !rest.is_empty())
+    })
+}
+
+fn clean_answer(answer: &str, prompt: &str) -> String {
+    let mut lines: Vec<String> = answer
+        .trim()
+        .lines()
+        .map(|l| without_bold(l.trim_end()))
+        .collect();
+    let Some(first) = lines.first_mut() else {
+        return String::new();
+    };
+    for label in ["answer:", "ans:"] {
+        if let Some((head, rest)) = first.split_at_checked(label.len())
+            && head.eq_ignore_ascii_case(label)
+            && !rest.trim().is_empty()
         {
-            first.replace_range(..at, "");
-        }
-        let question = prompt.lines().next().unwrap_or_default();
-        let question = question.split("__").next().unwrap_or_default();
-        if let Some(rest) = after_repeated(first, question) {
-            *first = rest;
-        }
-        for label in ["answer:", "ans:"] {
-            if first.len() > label.len()
-                && first.is_char_boundary(label.len())
-                && first[..label.len()].eq_ignore_ascii_case(label)
-            {
-                *first = first[label.len()..].trim().to_owned();
-            }
+            *first = without_bold(rest.trim());
+            break;
         }
     }
-    lines.retain(|l| !l.is_empty());
+    // "3 + 4 = 7" on the blank of "3 + 4 = ____" would repeat the question.
+    let question = prompt.lines().next().unwrap_or_default();
+    let question = question_label(question).map_or(question, |l| &question[l.at..]);
+    if let Some((stem, after)) = question.split_once("__")
+        && !after.trim_start_matches('_').contains("__")
+        && let Some(rest) = after_repeated(first, stem)
+    {
+        *first = rest;
+    }
     lines.join("\n")
+}
+
+/// Removes one pair of bold marks around words. Marks that could be a power stay.
+fn without_bold(line: &str) -> String {
+    let parts: Vec<&str> = line.split("**").collect();
+    let [before, inside, after] = parts.as_slice() else {
+        return line.to_owned();
+    };
+    let edge = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    let whole = before.is_empty() && after.is_empty();
+    let words = inside.chars().filter(|c| c.is_alphabetic()).count() >= 3
+        && before.chars().next_back().is_none_or(char::is_whitespace)
+        && after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+    if edge(inside.chars().next()) && edge(inside.chars().next_back()) && (whole || words) {
+        [*before, *inside, *after].concat()
+    } else {
+        line.to_owned()
+    }
 }
 
 /// The rest of `line` when it starts by repeating `question`, ignoring spacing and case.
 fn after_repeated(line: &str, question: &str) -> Option<String> {
     let wanted = compact(question);
-    if wanted.chars().count() < 2 {
+    if wanted.chars().count() < 4 {
         return None;
     }
     let mut left = wanted.as_str();
     for (at, ch) in line.char_indices() {
         if left.is_empty() {
-            let rest = line[at..].trim_start_matches([' ', '_', ':']).trim();
+            let rest = line[at..].trim();
             let whole_word = !(ch.is_alphanumeric() && wanted.ends_with(char::is_alphanumeric));
             return (whole_word && !rest.is_empty()).then(|| rest.to_owned());
         }
@@ -190,25 +462,45 @@ fn after_repeated(line: &str, question: &str) -> Option<String> {
     None
 }
 
-/// Splits an answer into exactly `count` parts, or gives up.
-pub(super) fn split_parts(answer: &str, count: usize) -> Option<Vec<String>> {
-    if count == 1 {
-        return Some(vec![answer.to_owned()]);
+/// Splits an answer over places that each have a label, such as `a` and `b` or `x` and `y`.
+/// Every part has to carry exactly one of the labels, and every label has to be used.
+pub(super) fn split_labeled(answer: &str, keys: &[String]) -> Option<Vec<String>> {
+    if keys.iter().enumerate().any(|(i, k)| keys[..i].contains(k)) {
+        return None;
     }
-    ['\n', ';', ',']
-        .iter()
-        .map(|sep| {
-            answer
-                .split(*sep)
-                .map(|part| strip_letter(part).1.trim().to_owned())
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-        })
-        .find(|parts| parts.len() == count)
+    ["\n", " | ", ";", ","].iter().find_map(|sep| {
+        let parts: Vec<(String, &str)> = answer
+            .split(sep)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(labeled)
+            .collect::<Option<_>>()?;
+        if parts.len() != keys.len() {
+            return None;
+        }
+        keys.iter()
+            .map(|key| {
+                let (_, value) = parts.iter().find(|(k, _)| k == key)?;
+                Some((*value).to_owned())
+            })
+            .collect()
+    })
+}
+
+/// Reads `a) 4`, `x = 4` or `Color: red` as a label and its value.
+fn labeled(part: &str) -> Option<(String, &str)> {
+    if let (Some(letter), rest) = strip_letter(part)
+        && !rest.is_empty()
+    {
+        return Some((letter.to_string(), rest));
+    }
+    let (key, value) = part.split_once(['=', ':'])?;
+    let (key, value) = (compact(key), value.trim());
+    (!key.is_empty() && !value.is_empty()).then_some((key, value))
 }
 
 /// Splits a choice label off `text`: `B) Paris` gives `b` and `Paris`.
-fn strip_letter(text: &str) -> (Option<char>, &str) {
+pub(super) fn strip_letter(text: &str) -> (Option<char>, &str) {
     let text = text.trim();
     let inner = text.strip_prefix('(').unwrap_or(text);
     let mut chars = inner.chars();
@@ -226,13 +518,56 @@ fn strip_letter(text: &str) -> (Option<char>, &str) {
     (None, text)
 }
 
+/// Text for comparing choices: case, spacing and a closing mark do not matter.
 fn plain(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-        .trim_matches(|c: char| matches!(c, '.' | '!' | ',' | ';' | ':' | '"' | '\''))
-        .to_owned()
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = joined.to_lowercase();
+    for quote in ['"', '\''] {
+        if text.len() > 2 && text.starts_with(quote) && text.ends_with(quote) {
+            text = text[1..text.len() - 1].to_owned();
+        }
+    }
+    let end = text.trim_end_matches(['.', ',', ';', ':']).len();
+    text.truncate(end);
+    // "5!" is not 5, but "Yes!" is yes.
+    if text.trim_end_matches('!').ends_with(char::is_alphabetic) {
+        text.truncate(text.trim_end_matches('!').len());
+    }
+    text
+}
+
+/// Words that start a reason after a choice.
+const REASON: [&str; 16] = [
+    "because", "since", "as", "so", "it", "they", "i", "we", "he", "she", "you", "the", "that",
+    "this", "its", "my",
+];
+
+/// Whether `text` starts with the choice `option` and goes on to say more about it.
+fn says_more(text: &str, option: &str) -> bool {
+    !option.is_empty()
+        && text.strip_prefix(option).is_some_and(|rest| {
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some('.') => chars.next().is_some_and(char::is_whitespace),
+                // "Tree, Moss" is a list, but "Tree, because it grows" gives a reason.
+                Some(',' | ';' | ':') => {
+                    chars.next().is_some_and(char::is_whitespace)
+                        && chars
+                            .as_str()
+                            .split(|c: char| !c.is_alphabetic())
+                            .next()
+                            .is_some_and(|w| REASON.contains(&w))
+                }
+                Some(' ') => {
+                    let rest = chars.as_str();
+                    rest.starts_with("because ")
+                        || rest.starts_with("since ")
+                        || rest.starts_with('(')
+                        || rest.starts_with("- ")
+                }
+                _ => false,
+            }
+        })
 }
 
 /// A choice found for an answer.
@@ -277,30 +612,26 @@ pub(super) fn match_option(answer: &str, options: &[Vec<String>]) -> Option<Matc
         });
         let index = by_letter.or_else(|| {
             // T and F for True and False.
-            matches!(letter, 't' | 'f')
-                .then(|| only(&|t| plain(t) == if letter == 't' { "true" } else { "false" }))
-                .flatten()
+            only(&|t| {
+                (letter == 't' && plain(t) == "true") || (letter == 'f' && plain(t) == "false")
+            })
         })?;
         let rest = plain(rest);
-        let same = rest.is_empty()
-            || rest.chars().eq(std::iter::once(letter))
-            || options[index]
+        let own = |test: &dyn Fn(&str) -> bool| {
+            options[index]
                 .iter()
-                .any(|t| plain(strip_letter(t).1) == rest);
-        return Some(Match {
+                .any(|t| test(&plain(strip_letter(t).1)))
+        };
+        if rest.is_empty() || rest.chars().eq(std::iter::once(letter)) || own(&|t| t == rest) {
+            return exact(index);
+        }
+        // The letter names one choice. If the words are not that choice, something is wrong.
+        return own(&|t| says_more(&rest, t)).then_some(Match {
             index,
-            has_more: !same,
+            has_more: true,
         });
     }
-    only(&|t| {
-        let t = plain(strip_letter(t).1);
-        !t.is_empty()
-            && whole
-                .strip_prefix(t.as_str())
-                .and_then(|rest| rest.chars().next())
-                .is_some_and(|next| matches!(next, '.' | ',' | ';' | ':' | '(' | '-'))
-    })
-    .map(|index| Match {
+    only(&|t| says_more(&whole, &plain(strip_letter(t).1))).map(|index| Match {
         index,
         has_more: true,
     })
@@ -325,6 +656,9 @@ pub(super) fn match_several(answer: &str, options: &[Vec<String>]) -> Option<Vec
         return Some(vec![found.index]);
     }
     for separators in [&['\n'][..], &['\n', ';'], &['\n', ';', ',']] {
+        if separators.contains(&',') && has_grouped_number(answer) {
+            return None;
+        }
         let parts: Vec<String> = answer
             .replace(" and ", ",")
             .split(separators)
@@ -346,12 +680,25 @@ pub(super) fn match_several(answer: &str, options: &[Vec<String>]) -> Option<Vec
     None
 }
 
+/// Whether a comma sits between two digits, as in `1,000`.
+fn has_grouped_number(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .windows(3)
+        .any(|w| w[1] == ',' && w[0].is_ascii_digit() && w[2].is_ascii_digit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Header, Match, clean_answer, header_label, match_option, match_several, number_in_name,
-        question_label, split_parts, yes_or_no,
+        Header, Match, clean_answers, header_label, is_foreign, is_foreign_name, match_option,
+        match_several, name_allows_header, number_in_name, question_label, split_labeled,
+        yes_or_no,
     };
+
+    fn label(line: &str) -> Option<(u32, Option<char>, usize)> {
+        question_label(line).map(|l| (l.number, l.part, l.at))
+    }
 
     fn options(labels: &[&str]) -> Vec<Vec<String>> {
         labels.iter().map(|l| vec![(*l).to_owned()]).collect()
@@ -359,37 +706,91 @@ mod tests {
 
     #[test]
     fn question_labels() {
-        assert_eq!(question_label("3. Add"), Some((3, 3)));
-        assert_eq!(question_label("  (12) Add"), Some((12, 7)));
-        assert_eq!(question_label("Question 4: Why?"), Some((4, 12)));
-        assert_eq!(question_label("Q7 Why?"), Some((7, 3)));
-        assert_eq!(question_label("3.5 cm of rain"), None);
-        assert_eq!(question_label("2026 was wet"), None);
-        assert_eq!(question_label("7 + 3 = 10"), None);
-        assert_eq!(question_label("Élan 3."), None);
+        assert_eq!(label("3. Add"), Some((3, None, 3)));
+        assert_eq!(label("  (12) Add"), Some((12, None, 7)));
+        assert_eq!(label("2a. Add"), Some((2, Some('a'), 4)));
+        assert_eq!(label("Question 4: Why?"), Some((4, None, 12)));
+        assert_eq!(label("Q7 Why?"), Some((7, None, 3)));
+        assert_eq!(label("3.5 cm of rain"), None);
+        assert_eq!(label("3d shapes"), None);
+        assert_eq!(label("2026 was wet"), None);
+        assert_eq!(label("7 + 3 = 10"), None);
+        assert_eq!(label("\u{c9}lan 3."), None);
     }
 
     #[test]
     fn field_names() {
-        assert_eq!(number_in_name("q3"), Some(3));
-        assert_eq!(number_in_name("form1[0].page1[0].Question_12[0]"), Some(12));
-        assert_eq!(number_in_name("3"), Some(3));
-        assert_eq!(number_in_name("Text3"), None);
-        assert_eq!(number_in_name("q3_4"), None);
-        assert_eq!(header_label("page1.Student_Name"), Some(Header::Name));
-        assert_eq!(header_label("Date:"), Some(Header::Date));
-        assert_eq!(header_label("Teacher Name"), None);
-        assert_eq!(header_label("date_of_birth"), None);
+        for (name, number, part) in [
+            ("q3", 3, None),
+            ("form1[0].page1[0].Question_12[0]", 12, None),
+            ("3", 3, None),
+            ("T2", 2, None),
+            ("answerBox5", 5, None),
+            ("question_two", 2, None),
+            ("q2b", 2, Some('b')),
+            ("q1.a", 1, Some('a')),
+            ("answers.4", 4, None),
+        ] {
+            assert_eq!(number_in_name(name), Some((number, part)), "{name}");
+        }
+        for name in ["Text3", "Text.0.1", "Check Box4", "capital"] {
+            assert_eq!(number_in_name(name), None, "{name}");
+        }
+        assert!(is_foreign_name("Teacher.Name") && is_foreign_name("due_date"));
+        assert!(is_foreign_name("q1Points") && !is_foreign_name("page1.q1"));
     }
 
     #[test]
-    fn answers_lose_markup_and_repetition_only() {
-        assert_eq!(clean_answer("1. **7**", "3 + 4 = ____", 1), "7");
-        assert_eq!(clean_answer("3 + 4 = 7", "3 + 4 = ____", 1), "7");
-        assert_eq!(clean_answer("**Answer:** x = 4", "Solve", 2), "x = 4");
-        assert_eq!(clean_answer("one | two", "List", 1), "one\ntwo");
-        assert_eq!(clean_answer("3.5 cm", "How long?", 3), "3.5 cm");
-        assert_eq!(clean_answer("2. dogs", "How many?", 5), "2. dogs");
+    fn only_the_students_own_name_and_date_count() {
+        assert_eq!(header_label("Student Name:"), Some(Header::Name));
+        assert_eq!(header_label("Date:"), Some(Header::Date));
+        for text in ["Teacher Name", "Due date:", "1. Name:", "Name of your pet"] {
+            assert_eq!(header_label(text), None, "{text}");
+        }
+        let allowed = |name| name_allows_header(name, "", Header::Name);
+        assert!(allowed("page1.Student_Name") && allowed("Text1") && allowed("Name_1"));
+        for name in ["Name_2", "Teacher.Name", "Date", "q4", "parentName"] {
+            assert!(!allowed(name), "{name}");
+        }
+        assert!(is_foreign("Points:") && is_foreign("Comments from your teacher"));
+        assert!(!is_foreign(
+            "How many points does a star with many arms have"
+        ));
+    }
+
+    fn clean(answer: &str, prompt: &str) -> String {
+        clean_answers(&[(answer, prompt)], &[None]).remove(0)
+    }
+
+    #[test]
+    fn what_an_answer_says_never_changes() {
+        for answer in [
+            "2**3**2",
+            "P(A | B)",
+            "(5) (3) = 15",
+            "1. April",
+            "1,000",
+            "# of cats",
+            "`date`",
+            "def f():\n    return 2**n",
+            "3 + 4 = 7",
+        ] {
+            assert_eq!(clean(answer, "Work it out."), answer);
+        }
+        let five = [("(5) (3) = 15", ""), ("2. b", "")];
+        assert_eq!(
+            clean_answers(&five, &[Some(5), None]),
+            ["(5) (3) = 15", "2. b"]
+        );
+    }
+
+    #[test]
+    fn numbers_marks_and_a_repeated_question_are_left_out() {
+        let two = [("1. **7**", "3 + 4 = ____"), ("2. 1. wash", "Steps")];
+        assert_eq!(clean_answers(&two, &[None, None]), ["7", "1. wash"]);
+        assert_eq!(clean("3 + 4 = 7", "3 + 4 = ____"), "7");
+        assert_eq!(clean("Answer: x = 4", "Solve"), "x = 4");
+        assert_eq!(clean("It is **gravity**.", "Why?"), "It is gravity.");
     }
 
     #[test]
@@ -410,6 +811,13 @@ mod tests {
             hit(0, false)
         );
         assert_eq!(match_option("x", &options(&["x", "X"])), None);
+        // A letter and words that disagree, and numbers that only start the same.
+        assert_eq!(match_option("a) Paris", &paris), None);
+        let numbers = options(&["2", "3", "5", "1"]);
+        for answer in ["3.5", "2.5", ".5", "5!", "1,000", "3-4", "-3"] {
+            assert_eq!(match_option(answer, &numbers), None, "{answer}");
+        }
+        assert_eq!(match_option("3.", &numbers), hit(1, false));
     }
 
     #[test]
@@ -422,12 +830,19 @@ mod tests {
     }
 
     #[test]
-    fn parts_must_match_the_number_of_blanks() {
-        assert_eq!(
-            split_parts("a) 4; b) 5", 2),
-            Some(vec!["4".into(), "5".into()])
-        );
-        assert_eq!(split_parts("6, 9", 2), Some(vec!["6".into(), "9".into()]));
-        assert_eq!(split_parts("6, 9", 3), None);
+    fn answers_are_split_only_by_matching_labels() {
+        let split = |answer: &str, keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+            split_labeled(answer, &keys)
+        };
+        let both = |a: &str, b: &str| Some(vec![a.to_owned(), b.to_owned()]);
+        assert_eq!(split("a) 4; b) 5", &["a", "b"]), both("4", "5"));
+        assert_eq!(split("x = 3, y = 5", &["y", "x"]), both("5", "3"));
+        assert_eq!(split("a) 1,000; b) 2", &["a", "b"]), both("1,000", "2"));
+        assert_eq!(split("a) 1,000, b) 2", &["a", "b"]), None);
+        assert_eq!(split("6, 9", &["a", "b"]), None);
+        assert_eq!(split("June 28, 1914", &["a", "points"]), None);
+        assert_eq!(split("a) 1; b) 2; c) 3", &["a", "b"]), None);
+        assert_eq!(split("x = 1, x = 2", &["x", "x"]), None);
     }
 }

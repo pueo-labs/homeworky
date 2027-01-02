@@ -4,9 +4,11 @@
 //! only where the position is clear. Every other answer goes on labeled answer pages at the end
 //! of the copy, and [`PdfFillReport`] names anything that could not be written at all.
 
+mod export;
 mod fields;
 mod layout;
 mod matching;
+mod owner;
 mod pages;
 mod pen;
 mod place;
@@ -26,11 +28,12 @@ use crate::security::{
 };
 use crate::{DocError, FormField};
 use fields::{Field, Form, Kind, Misfit, Writer};
-use layout::PageLayout;
+use layout::{Budget, PageLayout};
 use matching::Header;
+use owner::{Anchor, Key, Map, Run, Slot, Spot};
 use pages::Entry;
 use pen::PenFonts;
-use place::{Anchor, Board, Outcome};
+use place::{Board, Outcome};
 
 /// Most pages a PDF may have to be filled in.
 pub const MAX_FILL_PAGES: usize = 200;
@@ -38,6 +41,10 @@ pub const MAX_FILL_PAGES: usize = 200;
 const MAX_ANSWERS: usize = 500;
 /// Longest single answer, in characters.
 const MAX_ANSWER_CHARS: usize = 20_000;
+const TOO_COMPLICATED: &str = "This PDF is too complicated to fill in safely. Print or save just \
+    the worksheet pages as a new PDF and attach that one.";
+/// Most boxes and blanks on one page.
+const MAX_PAGE_SLOTS: usize = 1_000;
 
 /// One drafted answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,7 +267,8 @@ struct Item {
 /// printed question must not borrow the number of a different one.
 fn label_for(index: usize, matched: Option<usize>, anchors: &[Anchor]) -> String {
     if let Some(anchor) = matched {
-        return format!("Question {}", anchors[anchor].number);
+        let part = anchors[anchor].part.map_or_else(String::new, String::from);
+        return format!("Question {}{part}", anchors[anchor].number);
     }
     let taken = anchors
         .iter()
@@ -272,8 +280,7 @@ fn label_for(index: usize, matched: Option<usize>, anchors: &[Anchor]) -> String
     )
 }
 
-fn prepare(index: usize, label: String, answer: &PdfAnswer) -> Item {
-    let text = matching::clean_answer(&answer.answer, &answer.prompt, index + 1);
+fn prepare(label: String, answer: &PdfAnswer, text: String) -> Item {
     let drawn = pen::normalize(&text);
     let missing = pen::undrawable(&drawn);
     let undrawable = (!missing.is_empty()).then(|| {
@@ -336,6 +343,10 @@ pub struct FilledWorksheet {
 /// `<job-id>-with-answer-pages.pdf` when some are on added pages, and
 /// `<job-id>-partly-filled.pdf` when some are missing from it.
 ///
+/// An earlier export that someone changed is never touched: the new one gets a number. An
+/// earlier one that nobody changed is replaced, or renamed to `<job-id>-older-copy.pdf` when the
+/// new file has a different name.
+///
 /// With `only_if_in_place`, nothing is written and `None` is returned unless at least one answer
 /// has a place on a worksheet. Use it when the PDF may be a prompt and not a worksheet.
 ///
@@ -383,11 +394,7 @@ pub fn fill_job_worksheet(
     } else {
         "filled"
     };
-    let path = output_dir.join(format!("{job_id}-{kind}.pdf"));
-    let notes_path = output_dir.join(format!("{job_id}-filled-notes.txt"));
-    std::fs::create_dir_all(output_dir)?;
-    write_atomic(&path, &bytes)?;
-    write_atomic(&notes_path, report.summary().as_bytes())?;
+    let (path, notes_path) = export::save(output_dir, job_id, kind, &bytes, &report.summary())?;
     Ok(Some(FilledWorksheet {
         path,
         notes_path,
@@ -400,22 +407,52 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
     let (mut doc, page_ids) = open_for_filling(src)?;
     let form = fields::read_form(&doc, &page_ids);
     check_form(&form)?;
-    let mut layouts: Vec<Option<PageLayout>> = page_ids
-        .iter()
-        .map(|id| layout::read_page(&doc, *id))
-        .collect();
-    let anchors = place::find_anchors(&layouts);
-
+    let mut budget = Budget::new();
+    let mut layouts: Vec<Option<PageLayout>> = Vec::with_capacity(page_ids.len());
+    for id in &page_ids {
+        layouts.push(layout::read_page(&doc, *id, &mut budget));
+        if budget.is_spent() {
+            return Err(refuse(TOO_COMPLICATED));
+        }
+    }
     let mut report = PdfFillReport {
         fillable_form: form.fields.iter().any(is_answerable),
         ..PdfFillReport::default()
     };
+    let (slots, places) = if report.fillable_form {
+        field_slots(&form, page_ids.len())
+    } else {
+        let find = |l: &Option<PageLayout>| l.as_ref().map_or_else(Vec::new, place::find_slots);
+        (layouts.iter().map(find).collect(), BTreeMap::new())
+    };
+    for (layout, slots) in layouts.iter_mut().zip(&slots) {
+        // So many boxes are a drawing or a trap, not a worksheet.
+        if let Some(layout) = layout.as_mut()
+            && slots.len() > MAX_PAGE_SLOTS
+        {
+            layout.reliable = false;
+        }
+    }
     let prompts: Vec<String> = answers.answers.iter().map(|a| a.prompt.clone()).collect();
-    let matched = place::match_anchors(&anchors, &prompts);
+    let map = Map::new(&layouts, slots, &prompts);
+    if budget.is_spent() {
+        return Err(refuse(TOO_COMPLICATED));
+    }
+    let (anchors, matched) = (&map.anchors, &map.matched);
+    let raw: Vec<(&str, &str)> = answers
+        .answers
+        .iter()
+        .map(|a| (a.answer.as_str(), a.prompt.as_str()))
+        .collect();
+    let numbers: Vec<Option<u32>> = matched
+        .iter()
+        .map(|m| m.map(|a| anchors[a].number))
+        .collect();
+    let texts = matching::clean_answers(&raw, &numbers);
     let mut items: Vec<Item> = Vec::new();
     let mut blocked = BTreeSet::new();
-    for (index, answer) in answers.answers.iter().enumerate() {
-        let item = prepare(index, label_for(index, matched[index], &anchors), answer);
+    for (index, (answer, text)) in answers.answers.iter().zip(texts).enumerate() {
+        let item = prepare(label_for(index, matched[index], anchors), answer, text);
         let problem = if index >= MAX_ANSWERS {
             Some("There are too many answers for one PDF.")
         } else if item.text.is_empty() {
@@ -437,14 +474,15 @@ fn build(src: &Path, answers: &PdfAnswers) -> Result<(Vec<u8>, PdfFillReport), D
         answers,
         items: &items,
         blocked: &blocked,
-        anchors: &anchors,
-        matched: &matched,
+        map: &map,
+        places: &places,
+        prompts: &prompts,
         leftovers: Vec::new(),
         report: &mut report,
     };
     let mut headers_done = Vec::new();
     if filler.report.fillable_form {
-        filler.fill_fields(&mut doc, &fonts, &form, &layouts, &mut headers_done);
+        filler.fill_fields(&mut doc, &fonts, &form, &mut headers_done);
     } else {
         let ink = filler.fill_flat(&mut layouts, &mut headers_done);
         for ((id, layout), ink) in page_ids.iter().zip(&layouts).zip(ink) {
@@ -569,11 +607,51 @@ fn save(doc: &mut Document, pages: usize) -> Result<Vec<u8>, DocError> {
     Ok(bytes)
 }
 
-/// What a form field is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Header(Header),
-    Answer(usize),
+/// For each visible box of a field, by field and box number, its page and slot.
+type Places = BTreeMap<(ObjectId, usize), (usize, usize)>;
+
+/// Lists the visible boxes of a form as slots, page by page.
+fn field_slots(form: &Form, pages: usize) -> (Vec<Vec<Slot>>, Places) {
+    let mut slots: Vec<Vec<Slot>> = vec![Vec::new(); pages];
+    let mut places = Places::new();
+    for field in &form.fields {
+        for (index, widget) in field.widgets.iter().enumerate() {
+            let Some(page) = widget.page.filter(|p| *p < pages) else {
+                continue;
+            };
+            places.insert((field.id, index), (page, slots[page].len()));
+            slots[page].push(Slot {
+                rect: widget.rect,
+                button: matches!(field.kind, Kind::Checkbox | Kind::Radio),
+                rows: Vec::new(),
+            });
+        }
+    }
+    (slots, places)
+}
+
+/// A text box or drop-down that the print around it gives to one question.
+struct Candidate<'a> {
+    field: &'a Field,
+    key: Option<Key>,
+}
+
+/// The places of one question on a form.
+#[derive(Default)]
+struct QuestionBoxes<'a> {
+    boxes: Vec<Candidate<'a>>,
+    buttons: Vec<Button<'a>>,
+    /// Why nothing may be written here although boxes were found.
+    conflict: Option<String>,
+}
+
+/// One checkbox or radio button with its printed label.
+struct Button<'a> {
+    field: &'a Field,
+    widget: usize,
+    /// `None` when its label cannot be told.
+    label: Option<String>,
+    before: bool,
 }
 
 /// Result of trying to put one answer into form fields.
@@ -588,9 +666,9 @@ struct Filler<'a> {
     answers: &'a PdfAnswers,
     items: &'a [Item],
     blocked: &'a BTreeSet<usize>,
-    anchors: &'a [Anchor],
-    /// For each answer, its printed question.
-    matched: &'a [Option<usize>],
+    map: &'a Map,
+    places: &'a Places,
+    prompts: &'a [String],
     /// Answers for the answer pages, with the reason.
     leftovers: Vec<(usize, String)>,
     report: &'a mut PdfFillReport,
@@ -619,7 +697,7 @@ impl Filler<'_> {
         layouts: &mut [Option<PageLayout>],
         headers_done: &mut Vec<Header>,
     ) -> Vec<String> {
-        let mut board = Board::new(layouts, self.anchors);
+        let mut board = Board::new(layouts, self.map);
         for (header, label) in [(Header::Name, "Name"), (Header::Date, "Date")] {
             let Some(text) = self.header_text(header).map(pen::normalize) else {
                 continue;
@@ -631,7 +709,7 @@ impl Filler<'_> {
         }
         for index in self.waiting() {
             let item = &self.items[index];
-            let outcome = match self.matched[index] {
+            let outcome = match self.map.matched[index] {
                 _ if item.undrawable.is_some() => Outcome::Unclear,
                 Some(anchor) => board.answer(anchor, &item.drawn),
                 None => Outcome::Unclear,
@@ -640,10 +718,6 @@ impl Filler<'_> {
                 Outcome::Placed => {
                     self.report.placed.push(item.label.clone());
                     continue;
-                }
-                Outcome::Circled => {
-                    self.report.placed.push(item.label.clone());
-                    CHOICE_REASON
                 }
                 Outcome::NoRoom => "The answer does not fit in the space on the worksheet.",
                 Outcome::NoBlank => "The worksheet has no clear blank for it.",
@@ -654,72 +728,178 @@ impl Filler<'_> {
         board.ink
     }
 
-    /// The answer a printed question number refers to.
-    fn answer_for_number(&self, number: u32) -> Option<usize> {
-        let mut hits = self
-            .matched
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.is_some_and(|a| self.anchors[a].number == number))
-            .map(|(i, _)| i);
-        if let Some(first) = hits.next() {
-            return hits.next().is_none().then_some(first);
-        }
-        if self.anchors.iter().any(|a| a.number == number) {
-            // That question is printed, but it belongs to no answer.
-            return None;
-        }
-        let index = usize::try_from(number).ok()?.checked_sub(1)?;
-        (index < self.items.len() && self.matched[index].is_none()).then_some(index)
+    /// Every visible box of a field, as page and slot.
+    fn slots_of(&self, field: &Field) -> Vec<(usize, usize)> {
+        (0..field.widgets.len())
+            .filter_map(|i| self.places.get(&(field.id, i)).copied())
+            .collect()
     }
 
-    fn role(&self, field: &Field, layouts: &[Option<PageLayout>]) -> Option<Role> {
-        let by_id = self
-            .answers
-            .answers
+    /// The header line a text field is printed at, if its name does not say otherwise.
+    fn header_of(&self, field: &Field) -> Option<Header> {
+        let slots = self.slots_of(field);
+        let (page, slot) = *slots.first()?;
+        let header = self.map.header(page, slot)?;
+        let same = slots
             .iter()
-            .position(|a| !a.id.is_empty() && a.id.eq_ignore_ascii_case(field.name.trim()));
-        if let Some(index) = by_id.filter(|i| *i < self.items.len()) {
-            return Some(Role::Answer(index));
+            .all(|(p, s)| self.map.header(*p, *s) == Some(header));
+        (field.kind == Kind::Text
+            && same
+            && matching::name_allows_header(&field.name, &field.tooltip, header))
+        .then_some(header)
+    }
+
+    /// What a text box or drop-down is for. All its boxes have to agree.
+    fn spot_of(&self, field: &Field) -> Spot {
+        let slots = self.slots_of(field);
+        let mut spots = slots.iter().map(|(p, s)| self.map.locate(*p, *s));
+        let Some(first) = spots.next() else {
+            return Spot::Unclear;
+        };
+        if spots.any(|s| s != first) {
+            return Spot::Unclear;
         }
-        for text in [&field.name, &field.tooltip] {
-            if let Some(header) = matching::header_label(text) {
-                return Some(Role::Header(header));
+        if matching::is_foreign_name(&field.name) || matching::is_foreign(&field.tooltip) {
+            return Spot::Other;
+        }
+        first
+    }
+
+    /// The answer whose whole question is the field's own description. This only counts on a
+    /// page without numbered questions, and when the print nearby does not say otherwise.
+    fn described(&self, field: &Field) -> Option<usize> {
+        let tip = matching::compact(&field.tooltip);
+        let [(page, slot)] = self.slots_of(field)[..] else {
+            return None;
+        };
+        if tip.chars().count() < 6
+            || self.map.has_questions(page)
+            || matching::is_foreign_name(&field.name)
+            || matching::looks_like_header(&field.name)
+        {
+            return None;
+        }
+        let mut hits =
+            (0..self.prompts.len()).filter(|i| matching::compact(&self.prompts[*i]) == tip);
+        let (Some(index), None) = (hits.next(), hits.next()) else {
+            return None;
+        };
+        let near = self.map.nearby_text(page, slot).unwrap_or_default();
+        let near = matching::compact(&near);
+        let named = matching::number_in_name(&field.name)
+            .is_none_or(|(n, _)| usize::try_from(n) == Ok(index + 1));
+        (named && (near == tip || matching::is_answer_word(&near))).then_some(index)
+    }
+
+    /// Collects the boxes that belong to each question.
+    fn question_boxes<'f>(&self, form: &'f Form) -> BTreeMap<usize, QuestionBoxes<'f>> {
+        let mut found: BTreeMap<usize, QuestionBoxes<'f>> = BTreeMap::new();
+        let answer_for = |anchor: usize| self.map.matched.iter().position(|m| *m == Some(anchor));
+        let agrees = |field: &Field, anchor: usize| {
+            owner::names_agree(
+                &field.name,
+                &field.tooltip,
+                &self.map.anchors[anchor],
+                self.prompts,
+                answer_for(anchor),
+            )
+        };
+        let blocked = |field: &Field| {
+            if field.read_only() {
+                Some("The form does not allow changes to its box.".to_owned())
+            } else if field.already_answered() {
+                Some("Its box was already filled in.".to_owned())
+            } else {
+                None
             }
+        };
+        let conflict = |field: &Field| {
+            format!(
+                "The form calls its box \"{}\", which does not fit the question printed there.",
+                field.name.chars().take(60).collect::<String>()
+            )
+        };
+        for field in &form.fields {
+            if !matches!(field.kind, Kind::Text | Kind::Choice) || !is_answerable(field) {
+                continue;
+            }
+            let (index, key) = match self.spot_of(field) {
+                Spot::Question { anchor, key } => {
+                    let Some(index) = answer_for(anchor) else {
+                        continue;
+                    };
+                    let entry = found.entry(index).or_default();
+                    if !agrees(field, anchor) {
+                        entry.conflict = Some(conflict(field));
+                    }
+                    (index, key)
+                }
+                Spot::Unclear => match self.described(field) {
+                    Some(index) => (index, None),
+                    None => continue,
+                },
+                Spot::Other => continue,
+            };
+            let entry = found.entry(index).or_default();
+            let twins = form.fields.iter().filter(|f| f.name == field.name).count();
+            if twins > 1 {
+                // Viewers show the same value in every field of one name.
+                entry.conflict = Some("The form uses the same box name more than once.".into());
+            }
+            if let Some(reason) = blocked(field) {
+                entry.conflict = Some(reason);
+            }
+            entry.boxes.push(Candidate { field, key });
         }
-        if let Some(number) = matching::number_in_name(&field.name) {
-            return self.answer_for_number(number).map(Role::Answer);
+        let pages = form
+            .fields
+            .iter()
+            .flat_map(|f| &f.widgets)
+            .filter_map(|w| w.page)
+            .collect::<BTreeSet<_>>();
+        let runs: BTreeMap<usize, Vec<Run>> =
+            pages.into_iter().map(|p| (p, self.map.runs(p))).collect();
+        for field in &form.fields {
+            if !matches!(field.kind, Kind::Checkbox | Kind::Radio) || !is_answerable(field) {
+                continue;
+            }
+            let mut owners = BTreeSet::new();
+            let mut buttons = Vec::new();
+            for widget in 0..field.widgets.len() {
+                let run = self
+                    .places
+                    .get(&(field.id, widget))
+                    .and_then(|(page, slot)| {
+                        let run = runs.get(page)?.iter().find(|r| r.slots.contains(slot))?;
+                        let at = run.slots.iter().position(|s| s == slot)?;
+                        Some((run, at))
+                    });
+                owners.insert(run.and_then(|(run, _)| run.owner));
+                buttons.push(Button {
+                    field,
+                    widget,
+                    label: run.and_then(|(run, at)| run.labels.as_ref().map(|l| l[at].clone())),
+                    before: run.is_some_and(|(run, _)| run.before),
+                });
+            }
+            let mut known = owners.iter().copied().flatten();
+            let Some(index) = known.next().and_then(answer_for) else {
+                continue;
+            };
+            let entry = found.entry(index).or_default();
+            if owners.len() > 1 {
+                entry.conflict =
+                    Some("It was not clear which question its buttons belong to.".into());
+            } else if let Some(anchor) = owners.first().copied().flatten()
+                && !agrees(field, anchor)
+            {
+                entry.conflict = Some(conflict(field));
+            } else if let Some(reason) = blocked(field) {
+                entry.conflict = Some(reason);
+            }
+            entry.buttons.extend(buttons);
         }
-        let tip_at = matching::question_label(&field.tooltip);
-        let tip = matching::compact(&field.tooltip[tip_at.map_or(0, |(_, at)| at)..]);
-        let mut by_tip = (0..self.items.len()).filter(|i| {
-            let prompt = self.items[*i].prompt.lines().next().unwrap_or_default();
-            matching::same_question(&matching::compact(prompt), &tip)
-        });
-        if let (Some(index), None) = (by_tip.next(), by_tip.next()) {
-            return Some(Role::Answer(index));
-        }
-        if let Some((number, _)) = tip_at {
-            return self.answer_for_number(number).map(Role::Answer);
-        }
-        let widget = field.widgets.first()?;
-        let page = widget.page?;
-        let layout = layouts.get(page)?.as_ref().filter(|l| l.reliable)?;
-        let label = place::label_before(layout, &widget.rect).unwrap_or_default();
-        if let Some(header) = matching::header_label(&label) {
-            return Some(Role::Header(header));
-        }
-        let anchor = place::anchor_above(self.anchors, page, &widget.rect)?;
-        let index = self.matched.iter().position(|m| *m == Some(anchor))?;
-        // "Score:" or "Initials:" beside a box means it is not for the question above it.
-        let foreign = label.trim().ends_with(':')
-            && matching::question_label(&label).is_none()
-            && !self.items[index].prompt.contains(label.trim())
-            && !matches!(
-                matching::compact(&label).as_str(),
-                "answer:" | "youranswer:" | "ans:" | "a:" | "response:" | "explain:" | "why:"
-            );
-        (!foreign).then_some(Role::Answer(index))
+        found
     }
 
     fn fill_fields(
@@ -727,67 +907,49 @@ impl Filler<'_> {
         doc: &mut Document,
         fonts: &PenFonts,
         form: &Form,
-        layouts: &[Option<PageLayout>],
         headers_done: &mut Vec<Header>,
     ) {
-        let mut by_answer: BTreeMap<usize, Vec<&Field>> = BTreeMap::new();
         let mut writer = Writer { doc, fonts };
         let mut touched: BTreeSet<ObjectId> = BTreeSet::new();
         let mut failed: BTreeMap<ObjectId, String> = BTreeMap::new();
         for field in &form.fields {
             if field.kind == Kind::Signature {
                 failed.insert(field.id, "It needs a signature from a person.".into());
+            } else if field.widgets.iter().all(|w| w.page.is_none()) && field.kind != Kind::Other {
+                failed.insert(field.id, "No page shows it.".into());
             } else if !is_answerable(field) {
-                // Buttons and hidden fields take no answer.
+                // Buttons take no answer.
                 touched.insert(field.id);
             } else if field.read_only() {
                 failed.insert(field.id, "The form does not allow changes to it.".into());
             } else if field.already_answered() {
                 failed.insert(field.id, "It was already filled in.".into());
-            } else {
-                match self.role(field, layouts) {
-                    Some(Role::Answer(index)) => by_answer.entry(index).or_default().push(field),
-                    Some(Role::Header(header)) if field.kind == Kind::Text => {
-                        let Some(text) = self.header_text(header).map(pen::normalize) else {
-                            continue;
-                        };
-                        if !pen::undrawable(&text).is_empty() {
-                            failed.insert(
-                                field.id,
-                                "It needs characters this tool cannot draw.".into(),
-                            );
-                        } else if writer.fits(field, &text).is_err() {
-                            failed.insert(field.id, "The text does not fit in it.".into());
-                        } else {
-                            writer.write_text(field, &text, &text);
-                            touched.insert(field.id);
-                            if !headers_done.contains(&header) {
-                                headers_done.push(header);
-                                let label = if header == Header::Name {
-                                    "Name"
-                                } else {
-                                    "Date"
-                                };
-                                self.report.placed.push(label.to_owned());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
             }
         }
+        for (header, label) in [(Header::Name, "Name"), (Header::Date, "Date")] {
+            self.fill_header(
+                &mut writer,
+                form,
+                (header, label),
+                headers_done,
+                &mut touched,
+                &mut failed,
+            );
+        }
+        let boxes = self.question_boxes(form);
+        let none = QuestionBoxes::default();
         for index in self.waiting() {
-            let candidates = by_answer.get(&index).map_or(&[][..], Vec::as_slice);
+            let places = boxes.get(&index).unwrap_or(&none);
             let item = &self.items[index];
-            let result = fill_answer(&mut writer, item, candidates, layouts, &mut touched);
-            match result {
+            match fill_answer(&mut writer, item, places, &mut touched) {
                 Filled::Yes => self.report.placed.push(item.label.clone()),
                 Filled::Partly => {
                     self.report.placed.push(item.label.clone());
                     self.leftovers.push((index, CHOICE_REASON.to_owned()));
                 }
                 Filled::No(reason) => {
-                    for field in candidates {
+                    let fields = places.boxes.iter().map(|b| b.field);
+                    for field in fields.chain(places.buttons.iter().map(|b| b.field)) {
                         failed.entry(field.id).or_insert_with(|| reason.clone());
                     }
                     self.leftovers.push((index, reason));
@@ -801,7 +963,7 @@ impl Filler<'_> {
             }
             let reason = failed
                 .remove(&field.id)
-                .unwrap_or_else(|| "No answer in the draft matches it.".into());
+                .unwrap_or_else(|| "No answer clearly belongs in it.".into());
             self.report.unfilled_fields.push(PdfFillNote {
                 label: field.name.clone(),
                 reason,
@@ -811,148 +973,157 @@ impl Filler<'_> {
             writer.finish_form(form);
         }
     }
-}
 
-/// Every text known for each button of a radio group or set of checkboxes.
-fn button_texts(buttons: &[(&Field, usize)], layouts: &[Option<PageLayout>]) -> Vec<Vec<String>> {
-    buttons
-        .iter()
-        .map(|(field, index)| {
-            let widget = &field.widgets[*index];
-            let mut texts = Vec::new();
-            if let Some((_, shown)) = field.options.get(*index) {
-                texts.push(shown.clone());
-            }
-            if field.kind == Kind::Checkbox {
-                texts.push(field.tooltip.clone());
-            }
-            let next = buttons
+    /// Fills the name or date box of each page that has exactly one.
+    fn fill_header(
+        &mut self,
+        writer: &mut Writer<'_>,
+        form: &Form,
+        (header, label): (Header, &str),
+        headers_done: &mut Vec<Header>,
+        touched: &mut BTreeSet<ObjectId>,
+        failed: &mut BTreeMap<ObjectId, String>,
+    ) {
+        let Some(text) = self.header_text(header).map(pen::normalize) else {
+            return;
+        };
+        let fields: Vec<&Field> = form
+            .fields
+            .iter()
+            .filter(|f| self.header_of(f) == Some(header))
+            .collect();
+        let page_of = |f: &Field| f.widgets.first().and_then(|w| w.page);
+        for field in &fields {
+            let alone = fields
                 .iter()
-                .map(|(f, i)| &f.widgets[*i])
-                .filter(|w| w.page == widget.page)
-                .filter(|w| (w.rect.y0 - widget.rect.y0).abs() < 6.0)
-                .map(|w| w.rect.x0)
-                .filter(|x| *x > widget.rect.x1)
-                .reduce(f64::min);
-            if let Some(layout) = widget.page.and_then(|p| layouts.get(p)?.as_ref())
-                && layout.reliable
-            {
-                texts.extend(place::label_after(layout, &widget.rect, next));
-            }
-            texts.retain(|t| !t.trim().is_empty());
-            // Internal names such as "0" or "Choice1" would match the wrong answers.
-            if texts.is_empty() {
-                texts.extend(widget.state_text().filter(|s| {
-                    s.chars().any(char::is_alphabetic)
-                        && !(field.kind == Kind::Checkbox && matches!(s.as_str(), "On" | "Yes"))
-                        && !s.starts_with("Choice")
-                }));
-            }
-            if field.kind == Kind::Checkbox && texts.is_empty() {
-                texts.push(field.name.rsplit('.').next().unwrap_or_default().to_owned());
-            }
-            texts
-        })
-        .collect()
+                .filter(|f| page_of(f) == page_of(field))
+                .count()
+                == 1
+                && form.fields.iter().filter(|f| f.name == field.name).count() == 1;
+            let reason = if failed.contains_key(&field.id) {
+                continue;
+            } else if !alone {
+                "The page has more than one box for it."
+            } else if !pen::undrawable(&text).is_empty() {
+                "It needs characters this tool cannot draw."
+            } else if writer.fits(field, &text).is_err() {
+                "The text does not fit in it."
+            } else {
+                writer.write_text(field, &text, &text);
+                touched.insert(field.id);
+                if !headers_done.contains(&header) {
+                    headers_done.push(header);
+                    self.report.placed.push(label.to_owned());
+                }
+                continue;
+            };
+            failed.insert(field.id, reason.into());
+        }
+    }
 }
 
-/// Puts one answer into the fields that belong to its question.
+/// Puts one answer into the boxes that belong to its question.
 fn fill_answer(
     writer: &mut Writer<'_>,
     item: &Item,
-    fields: &[&Field],
-    layouts: &[Option<PageLayout>],
+    places: &QuestionBoxes<'_>,
     touched: &mut BTreeSet<ObjectId>,
 ) -> Filled {
-    if fields.is_empty() {
-        return Filled::No("The form has no box that clearly belongs to it.".into());
+    if let Some(reason) = &places.conflict {
+        return Filled::No(reason.clone());
     }
-    let of_kind =
-        |kind: Kind| -> Vec<&Field> { fields.iter().copied().filter(|f| f.kind == kind).collect() };
     let mut chosen = None;
-    let groups: Vec<&Field> = [of_kind(Kind::Radio), of_kind(Kind::Choice)].concat();
-    let boxes = of_kind(Kind::Checkbox);
-    if let [field] = groups.as_slice() {
-        chosen = choose(writer, field, item, layouts);
-        if chosen.is_some() {
-            touched.insert(field.id);
+    if !places.buttons.is_empty() {
+        chosen = press(writer, item, &places.buttons);
+        if chosen.is_none() {
+            return Filled::No(
+                "The answer does not clearly match one of the printed choices.".into(),
+            );
         }
-    } else if groups.is_empty() && !boxes.is_empty() {
-        chosen = check_boxes(writer, &boxes, item, layouts);
-        if chosen.is_some() {
-            touched.extend(boxes.iter().map(|b| b.id));
-        }
+        touched.extend(places.buttons.iter().map(|b| b.field.id));
     }
     if chosen == Some(false) {
         return Filled::Yes;
     }
-    let texts = of_kind(Kind::Text);
-    if texts.is_empty() {
+    if places.boxes.is_empty() {
         return match chosen {
             Some(_) => Filled::Partly,
-            None => Filled::No("The answer does not match one of the choices.".into()),
+            None => Filled::No("The form has no box that clearly belongs to it.".into()),
         };
     }
-    match fill_texts(writer, item, &texts) {
-        Ok(()) => {
-            touched.extend(texts.iter().map(|t| t.id));
-            Filled::Yes
+    match fill_boxes(writer, item, &places.boxes) {
+        Ok(more) => {
+            touched.extend(places.boxes.iter().map(|b| b.field.id));
+            if more { Filled::Partly } else { Filled::Yes }
         }
         Err(_) if chosen.is_some() => Filled::Partly,
         Err(reason) => Filled::No(reason),
     }
 }
 
-fn fill_texts(writer: &mut Writer<'_>, item: &Item, fields: &[&Field]) -> Result<(), String> {
+/// Writes an answer into text boxes or a drop-down. Returns whether the answer says more.
+fn fill_boxes(
+    writer: &mut Writer<'_>,
+    item: &Item,
+    boxes: &[Candidate<'_>],
+) -> Result<bool, String> {
+    if let [only] = boxes
+        && only.field.kind == Kind::Choice
+    {
+        return choose(writer, only.field, item)
+            .ok_or_else(|| "The answer does not match one of the choices.".into());
+    }
     if let Some(problem) = &item.undrawable {
         return Err(problem.clone());
     }
-    let parts = matching::split_parts(&item.drawn, fields.len()).ok_or_else(|| {
-        format!(
-            "The form has {} boxes for it and it was not clear how to split the answer.",
-            fields.len()
-        )
+    if boxes.iter().any(|b| b.field.kind != Kind::Text) {
+        return Err("It was not clear which of its boxes takes the answer.".into());
+    }
+    let mut keys: Vec<Option<Key>> = boxes.iter().map(|b| b.key.clone()).collect();
+    if keys.iter().all(Option::is_none) && keys.len() > 1 {
+        // Boxes named `q1.a` and `q1.b`, with no label printed at either.
+        keys = boxes
+            .iter()
+            .map(|b| {
+                let (_, part) = matching::number_in_name(&b.field.name)?;
+                part.map(|p| Key {
+                    text: p.to_string(),
+                    strict: true,
+                })
+            })
+            .collect();
+    }
+    let parts = place::parts_for(&item.drawn, &keys).ok_or_else(|| {
+        if boxes.len() == 1 {
+            "Its box has a label that the answer does not use.".to_owned()
+        } else {
+            format!(
+                "The form has {} boxes for it and it was not clear how to split the answer.",
+                boxes.len()
+            )
+        }
     })?;
-    let parts: Vec<String> = fields
-        .iter()
-        .zip(parts)
-        .map(|(field, part)| {
-            if field.multiline() {
-                part
-            } else {
-                part.replace('\n', "; ")
-            }
-        })
-        .collect();
-    for (field, part) in fields.iter().zip(&parts) {
-        writer.fits(field, part).map_err(|misfit| match misfit {
+    for (b, part) in boxes.iter().zip(&parts) {
+        if part.contains('\n') && !b.field.multiline() {
+            return Err("The answer has several lines and its box has one.".into());
+        }
+        writer.fits(b.field, part).map_err(|misfit| match misfit {
             Misfit::TooLong => "The answer is too long for its box.".to_owned(),
             Misfit::NoVisibleBox => "Its box is not visible.".to_owned(),
         })?;
     }
-    for (field, part) in fields.iter().zip(&parts) {
-        writer.write_text(field, part, part);
+    for (b, part) in boxes.iter().zip(&parts) {
+        writer.write_text(b.field, part, part);
     }
-    Ok(())
+    Ok(false)
 }
 
-/// Picks an option of a radio group or drop-down. Returns whether the answer says more.
-fn choose(
-    writer: &mut Writer<'_>,
-    field: &Field,
-    item: &Item,
-    layouts: &[Option<PageLayout>],
-) -> Option<bool> {
-    if field.kind == Kind::Radio {
-        let buttons: Vec<(&Field, usize)> = (0..field.widgets.len()).map(|i| (field, i)).collect();
-        let found = matching::match_option(&item.text, &button_texts(&buttons, layouts))?;
-        writer.write_button(field, Some(found.index));
-        return Some(found.has_more);
-    }
+/// Picks rows of a drop-down or list. Returns whether the answer says more.
+fn choose(writer: &mut Writer<'_>, field: &Field, item: &Item) -> Option<bool> {
     let options: Vec<Vec<String>> = field
         .options
         .iter()
-        .map(|(stored, shown)| vec![shown.clone(), stored.clone()])
+        .map(|(_, shown)| vec![shown.clone()])
         .collect();
     if field.multi_select()
         && let Some(rows) = matching::match_several(&item.text, &options)
@@ -963,41 +1134,97 @@ fn choose(
         writer.write_choices(field, &[found.index]).ok()?;
         return Some(found.has_more);
     }
-    if field.accepts_any_text() && item.undrawable.is_none() {
-        let text = item.drawn.replace('\n', "; ");
-        writer.fits(field, &text).ok()?;
-        writer.write_text(field, &text, &text);
+    if field.accepts_any_text() && item.undrawable.is_none() && !item.drawn.contains('\n') {
+        writer.fits(field, &item.drawn).ok()?;
+        writer.write_text(field, &item.drawn, &item.drawn);
         return Some(false);
     }
     None
 }
 
-/// Checks the boxes an answer names. Returns whether the answer says more.
-fn check_boxes(
-    writer: &mut Writer<'_>,
-    boxes: &[&Field],
-    item: &Item,
-    layouts: &[Option<PageLayout>],
-) -> Option<bool> {
-    if let [only] = boxes
-        && let Some(on) = matching::yes_or_no(&item.text)
-    {
-        writer.write_button(only, on.then_some(0));
-        return Some(false);
-    }
-    let buttons: Vec<(&Field, usize)> = boxes.iter().map(|b| (*b, 0)).collect();
-    let texts = button_texts(&buttons, layouts);
-    let (chosen, more) = if let Some(rows) = matching::match_several(&item.text, &texts) {
-        (rows, false)
-    } else if item.text.contains([',', ';', '\n']) {
-        // One part of a list matched and another did not.
+/// Presses the buttons an answer names, going by the labels printed at them. Returns whether
+/// the answer says more.
+fn press(writer: &mut Writer<'_>, item: &Item, buttons: &[Button<'_>]) -> Option<bool> {
+    let first = &buttons[0];
+    if buttons.iter().any(|b| b.before != first.before) {
         return None;
-    } else {
-        let found = matching::match_option(&item.text, &texts)?;
-        (vec![found.index], found.has_more)
+    }
+    let labels: Vec<String> = buttons
+        .iter()
+        .map(|b| {
+            b.label
+                .as_ref()
+                .map(|l| l.trim_end_matches(':').trim().to_owned())
+        })
+        .collect::<Option<_>>()?;
+    if let ([only], [label]) = (buttons, labels.as_slice())
+        && only.field.kind == Kind::Checkbox
+        && label.is_empty()
+    {
+        // An empty box cannot show "no", so only a yes is an answer here.
+        return matching::yes_or_no(&item.text).filter(|yes| *yes).map(|_| {
+            writer.write_button(only.field, Some(0));
+            false
+        });
+    }
+    if labels.iter().any(String::is_empty) || misnamed(buttons, &labels) {
+        return None;
+    }
+    let options: Vec<Vec<String>> = labels.into_iter().map(|l| vec![l]).collect();
+    let radio = first.field.kind == Kind::Radio;
+    if buttons
+        .iter()
+        .any(|b| (b.field.kind == Kind::Radio) != radio)
+        || (radio && buttons.iter().any(|b| b.field.id != first.field.id))
+    {
+        return None;
+    }
+    if radio {
+        let found = matching::match_option(&item.text, &options)?;
+        writer.write_button(first.field, Some(buttons[found.index].widget));
+        return Some(found.has_more);
+    }
+    let (chosen, more) = match matching::match_several(&item.text, &options) {
+        Some(rows) => (rows, false),
+        // One part of a list matched and another did not.
+        None if item.text.contains([';', '\n']) => return None,
+        None => {
+            let found = matching::match_option(&item.text, &options)?;
+            (vec![found.index], found.has_more)
+        }
     };
-    for (index, field) in boxes.iter().enumerate() {
-        writer.write_button(field, chosen.contains(&index).then_some(0));
+    for (index, button) in buttons.iter().enumerate() {
+        let on = chosen.contains(&index).then_some(button.widget);
+        writer.write_button(button.field, on);
     }
     Some(more)
+}
+
+/// Whether a button's own name is the printed label of a different button.
+fn misnamed(buttons: &[Button<'_>], labels: &[String]) -> bool {
+    let same = |a: &str, b: &str| matching::compact(a) == matching::compact(b);
+    buttons.iter().enumerate().any(|(index, button)| {
+        let widget = &button.field.widgets[button.widget];
+        let mut names: Vec<String> = Vec::new();
+        names.extend(
+            button
+                .field
+                .options
+                .get(button.widget)
+                .map(|(_, s)| s.clone()),
+        );
+        if button.field.kind == Kind::Checkbox {
+            names.push(button.field.tooltip.clone());
+            names.extend(button.field.name.rsplit('.').next().map(str::to_owned));
+        } else {
+            names.extend(widget.state_text());
+        }
+        names.iter().any(|name| {
+            !same(name, &labels[index])
+                && labels
+                    .iter()
+                    .enumerate()
+                    .any(|(other, label)| other != index && same(name, label))
+        })
+    })
 }

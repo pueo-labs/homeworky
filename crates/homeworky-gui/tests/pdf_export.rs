@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 
 use homeworky::deliver::{VoiceOptions, run_voice_and_deliver};
@@ -12,6 +13,8 @@ use homeworky::profile::{CivilDate, EducationLevel, Profile, ProfileBind, Profil
 use homeworky_docs::pdf::extract_pdf;
 use homeworky_gui::GuiState;
 use homeworky_gui::workspace::{build_intake_sources, export_job_docx};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 /// A one-page PDF with two questions and, if asked, a box under each.
 fn worksheet(with_boxes: bool) -> Vec<u8> {
@@ -68,6 +71,10 @@ fn worksheet(with_boxes: bool) -> Vec<u8> {
 
 /// Attaches `pdf`, delivers a draft and exports it. Returns the result and the job's folders.
 fn run(root: &Path, pdf: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
+    run_file(root, "math worksheet.pdf", pdf)
+}
+
+fn run_file(root: &Path, name: &str, file: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
     let data = DataDir::new(root.join("data"));
     let profile = Profile {
         id: "alex".into(),
@@ -76,8 +83,8 @@ fn run(root: &Path, pdf: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
         ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).expect("save");
-    let attached = root.join("math worksheet.pdf");
-    fs::write(&attached, pdf).expect("write");
+    let attached = root.join(name);
+    fs::write(&attached, file).expect("write");
     let mut state = GuiState::load(data.clone());
     state.handle_dropped_paths(&[attached]);
     let intake = run_intake(
@@ -102,7 +109,7 @@ fn run(root: &Path, pdf: &[u8]) -> (Result<PathBuf, String>, PathBuf, PathBuf) {
             .open_gaps
             .iter()
             .all(|g| !format!("{g:?}").contains("attachment")),
-        "a readable PDF must not be reported as unread"
+        "a readable file must not be reported as unread"
     );
     fs::write(
         intake.layout.draft_dir().join("full-draft.md"),
@@ -188,4 +195,75 @@ fn a_pdf_that_cannot_be_filled_gives_a_reason_and_a_word_copy() {
     assert!(output.join("math.docx").is_file());
     assert!(!output.join("math-filled.pdf").exists());
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A Word worksheet or an `OpenDocument` one whose only control is the student's name.
+fn name_only_worksheet(word: bool) -> Vec<u8> {
+    let questions = [
+        "Name:",
+        "1. Solve 2x + 3 = 11. ____",
+        "2. Solve y - 4 = 5. ____",
+    ];
+    let files = if word {
+        let text: String = questions
+            .iter()
+            .map(|q| format!("<w:p><w:r><w:t>{q}</w:t></w:r></w:p>"))
+            .collect();
+        vec![(
+            "word/document.xml",
+            format!(
+                "<?xml version=\"1.0\"?><w:document \
+                 xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>\
+                 {text}<w:sdt><w:sdtPr><w:tag w:val=\"student_name\"/></w:sdtPr><w:sdtContent>\
+                 <w:p><w:r><w:t>[name]</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>"
+            ),
+        )]
+    } else {
+        let text: String = questions
+            .iter()
+            .map(|q| format!("<text:p>{q}</text:p>"))
+            .collect();
+        vec![
+            (
+                "mimetype",
+                "application/vnd.oasis.opendocument.text".to_owned(),
+            ),
+            (
+                "content.xml",
+                format!(
+                    "<?xml version=\"1.0\"?><office:document-content \
+                     xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+                     xmlns:form=\"urn:oasis:names:tc:opendocument:xmlns:form:1.0\" \
+                     xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">\
+                     <office:body><office:text><office:forms><form:form>\
+                     <form:text form:name=\"student_name\" form:current-value=\"\"/>\
+                     </form:form></office:forms>{text}</office:text></office:body>\
+                     </office:document-content>"
+                ),
+            ),
+        ]
+    };
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in files {
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(name, stored).expect("start");
+        zip.write_all(text.as_bytes()).expect("write");
+    }
+    zip.finish().expect("finish").into_inner()
+}
+
+#[test]
+fn a_worksheet_without_boxes_for_the_answers_exports_the_whole_draft() {
+    for (word, name) in [(true, "sheet.docx"), (false, "sheet.odt")] {
+        let root = temp_root(name);
+        let (exported, output, _) = run_file(&root, name, &name_only_worksheet(word));
+        let exported = exported.expect("export");
+        assert_eq!(exported, output.join("math.docx"), "{name}");
+        let text = homeworky_docs::docx::extract_docx(&exported)
+            .expect("read")
+            .text;
+        assert!(text.contains("x = 4") && text.contains("y = 9"), "{text}");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

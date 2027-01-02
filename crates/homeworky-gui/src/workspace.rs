@@ -1109,6 +1109,7 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             .map(str::to_ascii_lowercase);
         match ext.as_deref() {
             Some("pdf") => pdfs.push(path),
+            Some("docx" | "odt") if !takes_every_answer(&path, &raw_answers) => {}
             Some("docx") => {
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
@@ -1149,6 +1150,38 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             export_markdown_to_docx(&job.deliverable, &job.title, &job.output_dir.join(&name))
                 .map_err(|e| format!("{problem} ({e})"))?;
             Err(format!("{problem} The draft was saved as {name} instead."))
+        })
+}
+
+/// Whether a Word or `OpenDocument` worksheet has a field for every answer. If it does not, a
+/// filled copy would leave answers out, so the whole draft is exported instead.
+fn takes_every_answer(path: &Path, raw_answers: &str) -> bool {
+    let fields = match extract_document(path, &ExtractOptions::default()) {
+        Ok(doc) => doc.form_fields,
+        Err(_) => return false,
+    };
+    let Ok(parsed) = PdfAnswers::from_answers_json(raw_answers) else {
+        return false;
+    };
+    !parsed.answers.is_empty()
+        && parsed.answers.iter().enumerate().all(|(index, answer)| {
+            let n = index + 1;
+            let keys = [
+                answer.id.clone(),
+                answer.prompt.clone(),
+                format!("q{n}"),
+                format!("question {n}"),
+                format!("answer_{n}"),
+            ];
+            fields.iter().any(|field| {
+                [Some(&field.name), field.label.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| {
+                        keys.iter()
+                            .any(|k| !k.is_empty() && k.eq_ignore_ascii_case(name))
+                    })
+            })
         })
 }
 

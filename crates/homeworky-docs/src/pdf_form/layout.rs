@@ -5,20 +5,63 @@
 //! because the page comes from an untrusted file.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Encoding, Object, ObjectId};
 
 use super::tables::{HELVETICA, HELVETICA_BOLD, TIMES, TIMES_BOLD, WIN_ANSI_HIGH};
 
-const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FONT_BYTES: usize = 4 * 1024 * 1024;
-const MAX_OPERATIONS: usize = 400_000;
-const MAX_GLYPHS: usize = 200_000;
-const MAX_SHAPES: usize = 20_000;
+/// Limits for one page. A page over them only gets answer pages.
+const MAX_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 1024 * 1024;
+const MAX_GLYPHS: usize = 60_000;
+const MAX_SHAPES: usize = 4_000;
+/// Limits for a whole document. Going over them ends the work.
+const MAX_ALL_CONTENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ALL_OPERATIONS: usize = 1_000_000;
+const MAX_ALL_GLYPHS: usize = 600_000;
+const MAX_ALL_SHAPES: usize = 40_000;
+const MAX_TIME: Duration = Duration::from_secs(30);
 const MAX_FORM_DEPTH: usize = 5;
 const MAX_STATE_DEPTH: usize = 256;
 const MAX_PARENTS: usize = 64;
+
+/// How much work is left for a whole document, so that many heavy pages cannot add up.
+pub(super) struct Budget {
+    bytes: usize,
+    operations: usize,
+    glyphs: usize,
+    shapes: usize,
+    until: Instant,
+    spent: bool,
+}
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Self {
+            bytes: MAX_ALL_CONTENT_BYTES,
+            operations: MAX_ALL_OPERATIONS,
+            glyphs: MAX_ALL_GLYPHS,
+            shapes: MAX_ALL_SHAPES,
+            until: Instant::now() + MAX_TIME,
+            spent: false,
+        }
+    }
+
+    /// Whether the document asked for more work than it may.
+    pub(super) fn is_spent(&self) -> bool {
+        self.spent || Instant::now() > self.until
+    }
+
+    fn take(&mut self, amount: usize, part: impl Fn(&mut Self) -> &mut usize) -> bool {
+        match part(self).checked_sub(amount) {
+            Some(left) => *part(self) = left,
+            None => self.spent = true,
+        }
+        !self.spent
+    }
+}
 
 /// An upright rectangle in page coordinates, with `x0 <= x1` and `y0 <= y1`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,10 +141,6 @@ impl Line {
 
     pub(super) fn x1(&self) -> f64 {
         self.cells.last().map_or(0.0, |c| c.x1)
-    }
-
-    pub(super) fn text(&self) -> String {
-        self.cells.iter().map(|c| c.text.as_str()).collect()
     }
 
     pub(super) fn rect(&self) -> Rect {
@@ -428,8 +467,9 @@ struct Glyph {
     size: f64,
 }
 
-struct Interpreter<'a> {
+struct Interpreter<'a, 'b> {
     doc: &'a Document,
+    budget: &'b mut Budget,
     visible: Rect,
     fonts: Vec<Font<'a>>,
     font_ids: HashMap<*const Dictionary, usize>,
@@ -437,14 +477,17 @@ struct Interpreter<'a> {
     rules: Vec<Rect>,
     boxes: Vec<Rect>,
     obstacles: Vec<Rect>,
-    operations: usize,
     reliable: bool,
     open_states: i32,
     underflow: i32,
 }
 
 /// Reads the layout of one page. Returns `None` when its content cannot be read at all.
-pub(super) fn read_page(doc: &Document, page_id: ObjectId) -> Option<PageLayout> {
+pub(super) fn read_page(
+    doc: &Document,
+    page_id: ObjectId,
+    budget: &mut Budget,
+) -> Option<PageLayout> {
     let visible = visible_rect(doc, page_id);
     let content = doc
         .get_page_content_with_limit(page_id, MAX_CONTENT_BYTES)
@@ -452,6 +495,7 @@ pub(super) fn read_page(doc: &Document, page_id: ObjectId) -> Option<PageLayout>
     let resources = inherited(doc, page_id, b"Resources").and_then(|o| o.as_dict().ok());
     let mut run = Interpreter {
         doc,
+        budget,
         visible,
         fonts: Vec::new(),
         font_ids: HashMap::new(),
@@ -459,17 +503,19 @@ pub(super) fn read_page(doc: &Document, page_id: ObjectId) -> Option<PageLayout>
         rules: Vec::new(),
         boxes: Vec::new(),
         obstacles: Vec::new(),
-        operations: 0,
         reliable: rotation(doc, page_id) == 0,
         open_states: 0,
         underflow: 0,
     };
     run.content(&content, resources, IDENTITY, 0);
     run.annotations(page_id);
-    Some(run.finish())
+    let (glyphs, shapes) = (run.glyphs.len(), run.obstacles.len() + run.rules.len());
+    let fits =
+        run.budget.take(glyphs, |b| &mut b.glyphs) && run.budget.take(shapes, |b| &mut b.shapes);
+    fits.then(|| run.finish())
 }
 
-impl<'a> Interpreter<'a> {
+impl<'a> Interpreter<'a, '_> {
     #[allow(clippy::too_many_lines)]
     fn content(
         &mut self,
@@ -478,6 +524,9 @@ impl<'a> Interpreter<'a> {
         ctm: Matrix,
         depth: usize,
     ) {
+        if self.budget.is_spent() || !self.budget.take(bytes.len(), |b| &mut b.bytes) {
+            return;
+        }
         let Ok(content) = Content::decode(bytes) else {
             self.reliable = false;
             return;
@@ -496,10 +545,17 @@ impl<'a> Interpreter<'a> {
         let mut stack: Vec<State> = Vec::new();
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         let mut path = Path::default();
-        for op in &content.operations {
-            self.operations += 1;
-            if self.operations > MAX_OPERATIONS
-                || self.glyphs.len() > MAX_GLYPHS
+        if !self
+            .budget
+            .take(content.operations.len(), |b| &mut b.operations)
+        {
+            return;
+        }
+        for (step, op) in content.operations.iter().enumerate() {
+            if step % 1024 == 0 && self.budget.is_spent() {
+                return;
+            }
+            if self.glyphs.len() > MAX_GLYPHS
                 || self.obstacles.len() + self.rules.len() > MAX_SHAPES
             {
                 self.reliable = false;
