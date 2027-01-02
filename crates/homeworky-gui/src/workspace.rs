@@ -1095,6 +1095,10 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     if answers.is_empty() {
         return Ok(None);
     }
+    // A form with silent gaps looks finished. The whole draft shows what is missing.
+    if has_missing_answer(&raw_answers) {
+        return Ok(None);
+    }
 
     let brief_dir = job.work_dir.join("brief");
     let Ok(entries) = fs::read_dir(&brief_dir) else {
@@ -1183,6 +1187,20 @@ fn takes_every_answer(path: &Path, raw_answers: &str) -> bool {
                     })
             })
         })
+}
+
+/// Whether the draft has no answer for some question.
+fn has_missing_answer(raw: &str) -> bool {
+    json::parse(raw).is_ok_and(|val| {
+        val.get("answers")
+            .and_then(json::JsonValue::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get_str("proposed_answer")
+                        .is_none_or(|answer| answer.trim().is_empty())
+                })
+            })
+    })
 }
 
 fn parse_answers_map(raw: &str) -> BTreeMap<String, String> {
