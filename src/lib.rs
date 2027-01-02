@@ -20,6 +20,7 @@ pub mod edits;
 pub mod embeddings;
 pub mod eval;
 pub mod figures;
+mod finish;
 pub mod fun;
 pub mod harness;
 pub mod helpers;
@@ -27,11 +28,13 @@ pub mod http;
 pub mod intake;
 pub mod inventory;
 pub mod json;
+mod language;
 pub mod passages;
 pub mod paths;
 pub mod planner;
 pub mod profile;
 pub mod qa;
+pub mod quality;
 pub mod quiz;
 pub mod read_aloud;
 pub mod retention;
@@ -47,6 +50,7 @@ pub mod study_guide;
 pub mod synthesis;
 pub mod tutor;
 pub mod vision;
+pub mod worksheet;
 
 /// One step of the pipeline, in execution order.
 ///

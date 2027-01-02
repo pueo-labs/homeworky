@@ -11,6 +11,10 @@
 //! - Reports wins, ties, losses, and position-swap disagreements honestly, including negative
 //!   results when the pipeline does not beat the single-route baseline.
 
+pub(crate) mod cli;
+pub mod compare;
+pub mod review_set;
+
 use std::fmt;
 use std::fs;
 use std::io;
@@ -758,13 +762,10 @@ pub fn run_eval_suite_with_mode(
     let data = DataDir::new(work_root);
     data.ensure_base_dirs()
         .map_err(|e| EvalError(e.to_string()))?;
-    let store = ProfileStore::new(&data);
 
     let mut pairs = Vec::with_capacity(fixtures.len());
     for fix in fixtures {
-        pairs.push(generate_eval_pair(
-            &data, &store, fix, writer, mode, max_turns,
-        )?);
+        pairs.push(generate_eval_pair(&data, fix, writer, mode, max_turns)?);
     }
 
     let mut results = Vec::with_capacity(pairs.len());
@@ -802,14 +803,12 @@ pub fn run_eval_suite_with_mode(
     })
 }
 
-fn generate_eval_pair<'a>(
+/// Saves the fixture's profile and takes its assignment in as job `job_id`.
+pub(crate) fn eval_intake(
     data: &DataDir,
-    store: &ProfileStore,
-    fix: &'a EvalFixture,
-    writer: (&dyn RouteAdapter, &str),
-    mode: crate::deliver::ExecutionMode,
-    max_turns: Option<usize>,
-) -> Result<PendingPair<'a>, EvalError> {
+    fix: &EvalFixture,
+    job_id: &str,
+) -> Result<crate::intake::IntakeResult, EvalError> {
     let profile = Profile {
         id: fix.id.to_owned(),
         name: "Eval Student".into(),
@@ -820,8 +819,37 @@ fn generate_eval_pair<'a>(
         course: None,
         ..Profile::default()
     };
-    store.save(&profile).map_err(|e| EvalError(e.to_string()))?;
+    ProfileStore::new(data)
+        .save(&profile)
+        .map_err(|e| EvalError(e.to_string()))?;
+    run_intake(
+        data,
+        &profile,
+        &IntakeRequest {
+            job_id: job_id.to_owned(),
+            sources: vec![IntakeSource::PastedText {
+                label: "prompt.txt".into(),
+                content: fix.prompt.to_owned(),
+            }],
+            explicit_date: Some("2026-12-07".into()),
+            level_override: None,
+            today: CivilDate {
+                year: 2026,
+                month: 12,
+                day: 7,
+            },
+        },
+    )
+    .map_err(|e| EvalError(format!("intake failed on {}: {e}", fix.id)))
+}
 
+fn generate_eval_pair<'a>(
+    data: &DataDir,
+    fix: &'a EvalFixture,
+    writer: (&dyn RouteAdapter, &str),
+    mode: crate::deliver::ExecutionMode,
+    max_turns: Option<usize>,
+) -> Result<PendingPair<'a>, EvalError> {
     let baseline_reply = writer
         .0
         .call(&ModelRequest {
@@ -839,25 +867,7 @@ fn generate_eval_pair<'a>(
         })
         .map_err(|e| EvalError(format!("baseline call failed on {}: {e}", fix.id)))?;
 
-    let intake = run_intake(
-        data,
-        &profile,
-        &IntakeRequest {
-            job_id: fix.id.to_owned(),
-            sources: vec![IntakeSource::PastedText {
-                label: "prompt.txt".into(),
-                content: fix.prompt.to_owned(),
-            }],
-            explicit_date: Some("2026-12-07".into()),
-            level_override: None,
-            today: CivilDate {
-                year: 2026,
-                month: 12,
-                day: 7,
-            },
-        },
-    )
-    .map_err(|e| EvalError(format!("intake failed on {}: {e}", fix.id)))?;
+    let intake = eval_intake(data, fix, fix.id)?;
 
     let policy_cfg = crate::deliver::PipelinePolicyConfig {
         mode,
