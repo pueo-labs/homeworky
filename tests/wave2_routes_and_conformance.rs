@@ -64,10 +64,20 @@ fn start_mock_openai_server(
     let handle = thread::spawn(move || {
         let mut received = Vec::new();
         for (status, body) in responses {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut buf = [0_u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            received.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            // Like a server that is not Ollama, it has no page about the model.
+            let (mut stream, request) = loop {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0_u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if !request.starts_with("POST /api/show") {
+                    break (stream, request);
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            };
+            received.push(request);
             let reason = match status {
                 200 => "OK",
                 429 => "Too Many Requests",

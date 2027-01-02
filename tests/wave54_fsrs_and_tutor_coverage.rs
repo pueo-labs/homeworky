@@ -78,9 +78,16 @@ fn spawn_local_tutor_server(reply_text: &str) -> (String, thread::JoinHandle<()>
     let addr = listener.local_addr().expect("addr");
     let owned = reply_text.to_owned();
     let handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+        while let Ok((mut stream, _)) = listener.accept() {
             let mut buf = [0u8; 4096];
-            let _ = stream.read(&mut buf);
+            let n = stream.read(&mut buf).unwrap_or(0);
+            // Like a server that is not Ollama, it has no page about the model.
+            if buf[..n].starts_with(b"POST /api/show") {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
+            }
             let body = format!("{{\"choices\":[{{\"message\":{{\"content\":\"{owned}\"}}}}]}}");
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -88,6 +95,7 @@ fn spawn_local_tutor_server(reply_text: &str) -> (String, thread::JoinHandle<()>
                 body
             );
             let _ = stream.write_all(resp.as_bytes());
+            break;
         }
     });
     (format!("http://{addr}"), handle)
