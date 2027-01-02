@@ -729,6 +729,17 @@ fn a_listed_calculation_can_be_left_out_elsewhere() {
     assert!(report.lists_calculation("$\u{a3}2+\u{a3}7=\u{a3}10$"));
     assert!(!report.lists_calculation("2 + 8 = 11"));
     assert!(!report.lists_calculation(""));
+
+    let mut report = report;
+    report.add_calculations([
+        "`2 + 7 = 10`: the left side works out to 9",
+        "`2(3) = 7`: the left side works out to 6",
+    ]);
+    report.add_problems(["math mismatch: 2(3) = 7 (expected 6)", "duplicate text"]);
+    let sums: Vec<String> = report.items();
+    assert_eq!(sums.len(), 3, "{sums:?}");
+    assert_eq!(sums[0], "duplicate text");
+    assert!(sums[2].contains("\"2(3) = 7\" Work this out again: the left side works out to 6."));
 }
 
 #[test]

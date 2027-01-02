@@ -345,6 +345,28 @@ fn a_section_prompt_asks_for_tags_or_forbids_citations_but_not_both() {
     }
 }
 
+#[test]
+fn a_question_without_an_answer_opens_the_handoff() {
+    let sheet = "Worksheet: fill in the answers.\n1. What is the capital of France?\n2. Name the longest river of Africa.\n";
+    let (_temp, data, mut intake) = start(sheet);
+    intake.requirements.output_mode = Some(homeworky::schema::OutputMode::Fill);
+    assert_eq!(intake.requirements.tasks.len(), 2);
+    let (handoff, _) = deliver(
+        &data,
+        &intake,
+        "## 1. What is the capital of France?\n\nParis.\n",
+    );
+    let (top, _) = handoff.split_once("## About this draft").unwrap();
+    assert!(top.contains("1. No answer: `"), "{top}");
+    assert!(top.contains("longest river"), "{top}");
+    let item = top.lines().find(|l| l.contains("No answer:")).unwrap();
+    assert!(!item.contains("France"), "{item}");
+
+    let both = "## 1. What is the capital of France?\n\nParis.\n\n## 2. Name the longest river of Africa.\n\nThe Nile.\n";
+    let (handoff, _) = deliver(&data, &intake, both);
+    assert!(!handoff.contains("No answer:"), "{handoff}");
+}
+
 /// The rubric comment for a row, from a run without supplied readings.
 fn rubric_comment(row: &str) -> String {
     let task = format!(

@@ -59,6 +59,8 @@ pub(crate) fn any_reading(sources: &[SourceRecord]) -> bool {
 pub enum ConcernKind {
     /// The draft stops early or answers were cut off.
     Unfinished,
+    /// A question of the assignment without an answer.
+    Unanswered,
     /// A problem that an earlier step found and could not solve.
     Problem,
     /// A source that is in none of the materials.
@@ -78,8 +80,9 @@ pub enum ConcernKind {
 }
 
 impl ConcernKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Unfinished,
+        Self::Unanswered,
         Self::Problem,
         Self::Source,
         Self::Quotation,
@@ -95,6 +98,7 @@ impl ConcernKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unfinished => "unfinished",
+            Self::Unanswered => "unanswered",
             Self::Problem => "problem",
             Self::Source => "source",
             Self::Quotation => "quotation",
@@ -109,6 +113,7 @@ impl ConcernKind {
     const fn label(self) -> &'static str {
         match self {
             Self::Unfinished => "Not finished",
+            Self::Unanswered => "No answer",
             Self::Problem => "Open problem",
             Self::Source => "Source",
             Self::Quotation => "Quotation",
@@ -551,8 +556,45 @@ impl TrustReport {
     pub fn add_problems<S: AsRef<str>>(&mut self, problems: impl IntoIterator<Item = S>) {
         for problem in problems {
             let item = Concern::new(ConcernKind::Problem, "", problem.as_ref());
-            if !item.advice.is_empty() && !self.concerns.contains(&item) {
+            // A sum that is listed with its own words needs no second warning.
+            let bare = bare_math(&item.advice);
+            let listed = self.calculations().any(|sum| bare.contains(&sum));
+            if !item.advice.is_empty() && !listed && !self.concerns.contains(&item) {
                 self.concerns.push(item);
+            }
+        }
+        self.concerns.sort_by_key(|c| c.kind);
+    }
+
+    /// Adds the questions of the assignment for which the draft has no answer, as one item.
+    pub fn add_unanswered<S: AsRef<str>>(&mut self, questions: impl IntoIterator<Item = S>) {
+        let questions: Vec<S> = questions.into_iter().collect();
+        let item = Concern::grouped(
+            ConcernKind::Unanswered,
+            questions.iter().map(AsRef::as_ref),
+            "The program found no answer to this in the draft. Add one, or check where it is.",
+        );
+        if !item.excerpts.is_empty() {
+            self.concerns.push(item);
+            self.concerns.sort_by_key(|c| c.kind);
+        }
+    }
+
+    /// Adds calculations that a formula check found wrong, each written as its equation in
+    /// backticks, a colon and what is wrong. One that is listed already is not added again.
+    pub fn add_calculations<S: AsRef<str>>(&mut self, mismatches: impl IntoIterator<Item = S>) {
+        for mismatch in mismatches {
+            let text = mismatch.as_ref();
+            let (equation, detail) = text
+                .strip_prefix('`')
+                .and_then(|t| t.split_once("`: "))
+                .unwrap_or((text, "the two sides are not equal"));
+            if !self.lists_calculation(equation) {
+                self.concerns.push(Concern::new(
+                    ConcernKind::Calculation,
+                    equation,
+                    &format!("Work this out again: {detail}."),
+                ));
             }
         }
         self.concerns.sort_by_key(|c| c.kind);
@@ -561,19 +603,16 @@ impl TrustReport {
     /// Whether the list already names this calculation, however it is spaced or typeset.
     #[must_use]
     pub fn lists_calculation(&self, equation: &str) -> bool {
-        let bare = |t: &str| -> String {
-            crate::quality::plain_math(t)
-                .chars()
-                .filter(|c| !c.is_whitespace() && !matches!(c, '$' | '*' | '`' | '\u{d7}'))
-                .collect()
-        };
-        let wanted = bare(equation);
-        !wanted.is_empty()
-            && self
-                .concerns
-                .iter()
-                .filter(|c| c.kind == ConcernKind::Calculation)
-                .any(|c| c.excerpts.iter().any(|e| bare(e) == wanted))
+        let wanted = bare_math(equation);
+        !wanted.is_empty() && self.calculations().any(|listed| listed == wanted)
+    }
+
+    fn calculations(&self) -> impl Iterator<Item = String> + '_ {
+        self.concerns
+            .iter()
+            .filter(|c| c.kind == ConcernKind::Calculation)
+            .flat_map(|c| c.excerpts.iter().map(|e| bare_math(e)))
+            .filter(|e| !e.is_empty())
     }
 
     fn rendered(&self, show: impl Fn(&Concern) -> String) -> Vec<String> {
@@ -792,6 +831,21 @@ impl TrustReport {
             quotations_compared: root.get_bool("quotations_compared").unwrap_or(false),
         })
     }
+}
+
+/// A calculation without spaces, markup and currency signs, for comparing.
+fn bare_math(text: &str) -> String {
+    crate::quality::plain_math(text)
+        .chars()
+        .filter_map(|c| match c {
+            '\u{d7}' | '\u{22c5}' | '\u{b7}' => Some('*'),
+            '\u{2212}' => Some('-'),
+            '\u{f7}' => Some('/'),
+            '$' | '`' | '\u{20ac}' | '\u{a3}' | '\u{a5}' | '\u{20a9}' => None,
+            c if c.is_whitespace() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// One line of text without control characters, formulas in plain letters.

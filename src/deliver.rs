@@ -1067,6 +1067,48 @@ fn write_deliverable_meta(
     Ok(path)
 }
 
+/// Whether the draft repeats a question and has text under it, although the answer could not be
+/// matched to the question, as when the question is also the title.
+fn is_answered_below(draft: &str, question: &str) -> bool {
+    let question = question.lines().next().unwrap_or_default().trim();
+    let mut lines = draft.lines().map(str::trim).filter(|l| !l.is_empty());
+    !question.is_empty()
+        && lines.any(|l| l.ends_with(question))
+        && lines.next().is_some_and(|l| {
+            // `2. Name the river` is the next question, `42` is an answer.
+            let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            let numbered =
+                rest.len() < l.len() && (rest.starts_with(". ") || rest.starts_with(") "));
+            !l.starts_with(['#', '_']) && !numbered
+        })
+}
+
+/// Questions whose answer is empty in the `answers.json` that was just written.
+fn unanswered(layout: &JobLayout, mode: OutputMode, draft: &str) -> Vec<String> {
+    if mode == OutputMode::Compose {
+        return Vec::new();
+    }
+    let path = layout.output_dir().join("answers.json");
+    let Some(root) = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| crate::json::parse(&text).ok())
+    else {
+        return Vec::new();
+    };
+    let empty = |a: &&JsonValue| {
+        a.get_str("proposed_answer")
+            .is_some_and(|t| t.trim().is_empty())
+    };
+    root.get_array("answers")
+        .unwrap_or_default()
+        .iter()
+        .filter(empty)
+        .filter_map(|a| a.get_str("prompt"))
+        .filter(|question| !is_answered_below(draft, question))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Problems the program found and could not fix, in words for the handoff.
 fn known_problems(
     layout: &JobLayout,
@@ -1124,6 +1166,7 @@ fn build_handoff_md(
     let unfinished = crate::finish::note(layout);
     let (mut trust, traced) =
         crate::trust::check_and_trace(&materials, draft_text, unfinished.as_deref());
+    trust.add_unanswered(unanswered(layout, mode, draft_text));
     trust.add_problems(known_problems);
     let claim_rows = claim_check_rows(layout, draft_text, sources);
     let open_claims = trust.settle_claims(&traced, sources, &claim_rows);
