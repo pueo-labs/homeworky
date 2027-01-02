@@ -369,6 +369,7 @@ export component MainWindow inherits Window {
     in-out property <string> qa-citation-line: "";
     in-out property <bool> qa-citation-ok: true;
     in-out property <[string]> qa-citation-issues: [];
+    in-out property <string> qa-check-first-line: "";
     in-out property <string> qa-claim-sheet-line: "";
     in-out property <[string]> qa-claim-sheet-items: [];
     in-out property <string> qa-harness-line: "";
@@ -1611,6 +1612,21 @@ export component MainWindow inherits Window {
                                     color: StudioTheme.fg-primary;
                                     font-size: 13.5px;
                                     font-weight: 700;
+                                }
+                                if qa-check-first-line != "" : VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Check these first";
+                                        color: StudioTheme.accent;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: qa-check-first-line;
+                                        color: StudioTheme.fg-primary;
+                                        font-size: 12.5px;
+                                        wrap: word-wrap;
+                                    }
                                 }
                                 Text {
                                     text: active-job-level-line;

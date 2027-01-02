@@ -192,6 +192,8 @@ pub struct JobSummary {
     pub citation_support_line: String,
     /// Claim Check Sheet counts line (`total / unsupported / uncited`).
     pub claim_check_line: String,
+    /// The "Check these first" list of the handoff, one line per item.
+    pub check_first: Vec<String>,
     /// Pi-style A+ harness session summary line (`harness-session.jsonl`).
     pub harness_session_line: String,
     /// Cross-section document coherence summary line (`notes/coherence-report.json`).
@@ -1149,6 +1151,7 @@ fn load_tui_job_summary(data_dir: &DataDir, id: String, tone: FunTone) -> Option
         route_context_summary,
         citation_support_line,
         claim_check_line,
+        check_first: homeworky::trust::TrustReport::read(&layout).map_or_default(|t| t.lines()),
         harness_session_line,
         coherence_line,
         conflict_resolution_line,
@@ -1364,13 +1367,29 @@ fn format_dashboard_job_detail(job: &JobSummary) -> String {
         extra.push('\n');
         extra.push_str(&job.adaptive_status_line);
     }
+    // The list opens the handoff. Show it above everything else instead of halfway down.
+    let mut first = String::new();
+    let mut handoff = job.handoff.clone();
+    if !job.check_first.is_empty() {
+        first.push_str("\n\nCheck these first:");
+        for line in &job.check_first {
+            first.push_str("\n- ");
+            first.push_str(line);
+        }
+        first.push('\n');
+        if let Some(from) = handoff.find("## Check these first")
+            && let Some(len) = handoff[from..].find("\n## About this draft")
+        {
+            handoff.replace_range(from..=from + len, "");
+        }
+    }
     format!(
-        "Title: {}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete{extra}\n\n--- Handoff Summary ---\n{}",
+        "Title: {}{first}\nProfile: {}\n{}\n{}\nPipeline progress: {}/9 stages complete{extra}\n\n--- Handoff Summary ---\n{}",
         job.title,
         job.profile_badge,
         job.effective_level_detail,
         job.route_context_summary,
         job.completed_stages,
-        job.handoff
+        handoff
     )
 }

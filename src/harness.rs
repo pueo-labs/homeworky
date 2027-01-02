@@ -1568,7 +1568,6 @@ fn evaluate_draft_checks(
     let indexed = IndexedDocument::parse(&draft);
     let only_brief_source =
         !sources.is_empty() && sources.iter().all(|s| s.route == "assignment-brief");
-    let pure_fill_no_readings = reqs.output_mode == Some(OutputMode::Fill) && only_brief_source;
     if !sources.is_empty() {
         let audit = verify_draft_citation_support(layout.work_dir(), &draft, sources);
         let sheet = build_claim_check_sheet(layout.work_dir(), &audit, sources);
@@ -1603,8 +1602,7 @@ fn evaluate_draft_checks(
             hard_failures.push(format!("unknown citation: {}", unk.detail));
         }
         // With only the assignment as a source, tags like [S1] add words and no evidence.
-        if !pure_fill_no_readings
-            && !only_brief_source
+        if !only_brief_source
             && audit.supported_claims == 0
             && audit.syntactically_cited_claims == 0
             && !sheet.is_empty()
@@ -2113,7 +2111,7 @@ fn build_harness_system_prompt(
     let cite_rule = if has_external_readings {
         "cite ONLY real bare [S1], [S2] IDs from local sources (never wrap as [Reference: [S1]] and never cite section numbers not present in the source excerpts)"
     } else {
-        "never invent sources, citations, or dates"
+        "never invent sources, citations, or dates, and where a source is needed write [add your source]"
     };
     let stem_calc_note = if matches!(
         archetype,

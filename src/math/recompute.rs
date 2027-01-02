@@ -88,24 +88,44 @@ impl RecomputeReport {
     /// Short Markdown summary, or `None` when there are no equations.
     #[must_use]
     pub fn to_markdown(&self) -> Option<String> {
+        self.summary(false)
+    }
+
+    /// The same summary for a page that lists the wrong calculations somewhere else.
+    #[must_use]
+    pub fn to_markdown_listed_above(&self) -> Option<String> {
+        self.summary(true)
+    }
+
+    fn summary(&self, listed_above: bool) -> Option<String> {
         if self.total() == 0 {
             return None;
         }
         let mut out = format!(
-            "Recomputed {} of {} equation(s) written in math notation{}. {} to check.\n",
+            "Recomputed {} of {} equation(s) written in math notation{}. {} to check{}.\n",
             self.checked,
             self.total(),
             match self.partly_checked.len() {
                 0 => String::new(),
                 n => format!(", and {n} more in part"),
             },
-            self.mismatches.len()
+            self.mismatches.len(),
+            if listed_above && !self.mismatches.is_empty() {
+                ", listed at the top"
+            } else {
+                ""
+            }
         );
-        for mismatch in self.mismatches.iter().take(20) {
+        let shown = if listed_above {
+            &[][..]
+        } else {
+            &self.mismatches[..]
+        };
+        for mismatch in shown.iter().take(20) {
             let _ = writeln!(out, "- Check: {mismatch}");
         }
-        if self.mismatches.len() > 20 {
-            let _ = writeln!(out, "- And {} more.", self.mismatches.len() - 20);
+        if shown.len() > 20 {
+            let _ = writeln!(out, "- And {} more.", shown.len() - 20);
         }
         for note in self.rounding.iter().take(20) {
             let _ = writeln!(out, "- Rounding: {note}");

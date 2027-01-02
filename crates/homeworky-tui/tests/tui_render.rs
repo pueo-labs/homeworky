@@ -22,6 +22,36 @@ fn temp_data_dir(tag: &str) -> DataDir {
     DataDir::new(root)
 }
 
+fn screen_text(terminal: &Terminal<TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    buffer
+        .content()
+        .chunks(usize::from(buffer.area.width))
+        .map(|row| {
+            row.iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+                + "\n"
+        })
+        .collect()
+}
+
+/// The job page opens with the same "Check these first" list as the handoff, shown once.
+fn assert_list_opens_the_job_page(
+    app: &TuiApp,
+    layout: &homeworky::paths::JobLayout,
+    terminal: &mut Terminal<TestBackend>,
+) {
+    assert_eq!(app.jobs.len(), 1);
+    let report = homeworky::trust::TrustReport::read(layout).expect("trust report");
+    assert_eq!(app.jobs[0].check_first, report.lines());
+    terminal.draw(|f| app.render(f)).expect("draw job");
+    let screen = screen_text(terminal);
+    assert_eq!(screen.matches("Check these first").count(), 1, "{screen}");
+    let list = screen.find("Check these first").expect("list");
+    assert!(list < screen.find("Profile").expect("profile"), "{screen}");
+}
+
 #[test]
 fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
     let data = temp_data_dir("render");
@@ -86,7 +116,7 @@ fn tui_renders_empty_state_and_populated_job_across_all_tabs_and_themes() {
     .expect("deliver");
 
     let mut app = TuiApp::load(&data);
-    assert_eq!(app.jobs.len(), 1);
+    assert_list_opens_the_job_page(&app, &intake.layout, &mut terminal);
 
     // Cycle every tab and every theme cleanly.
     for tab in ActiveTab::ALL {
