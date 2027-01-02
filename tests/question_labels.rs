@@ -135,8 +135,11 @@ fn a_sheet_that_starts_at_three_keeps_its_numbers() {
 
     // A draft that counts from 1 answers questions the sheet does not have.
     let done = deliver(sheet, "1. 83\n2. 63\n3. 201\n4. 136\n");
-    assert_eq!(done.to("126 + 75"), "");
-    assert_eq!(done.to("200 - 64"), "");
+    assert!(
+        done.answers.iter().all(|(_, a)| a.is_empty()),
+        "{:?}",
+        done.answers
+    );
     assert!(done.checks().contains("labeled 1, 2"), "{}", done.checks());
 }
 
@@ -150,6 +153,25 @@ fn odd_numbers_and_a_skipped_answer_leave_a_gap_that_is_reported() {
     assert_eq!(done.to("126 + 75"), "5. 201");
     assert!(done.checks().contains("3. 90 - 27"), "{}", done.checks());
     assert!(!done.checks().contains("5. 126 + 75"), "{}", done.checks());
+
+    // The draft counts 1, 2, 3, 4, so its 3 is the answer to question 5.
+    let done = deliver(sheet, "1. 83\n2. 63\n3. 201\n4. 136\n");
+    assert!(
+        done.answers.iter().all(|(_, a)| a.is_empty()),
+        "{:?}",
+        done.answers
+    );
+}
+
+#[test]
+fn a_question_that_intake_missed_takes_no_other_answer() {
+    // Question 3 is a picture, so the text goes from 2 to 4.
+    let sheet =
+        "Worksheet\n1. What is 2 + 5? ____\n2. What is 9 - 1? ____\n4. What is 3 x 3? ____\n";
+    let done = deliver(sheet, "1. 7\n2. 8\n3. A triangle\n4. 9\n");
+    assert_eq!(done.to("What is 9 - 1?"), "2. 8");
+    assert_eq!(done.to("What is 3 x 3?"), "4. 9");
+    assert!(done.checks().contains("labeled 3"), "{}", done.checks());
 }
 
 #[test]
@@ -414,6 +436,13 @@ fn sheets_without_numbers_still_have_questions() {
         "{:?}",
         done.answers
     );
+    // A list inside the first answer is not the answer to the second question.
+    let done = deliver(blanks, "1. Five:\n1. E\n2. G\n");
+    assert!(
+        done.answers.iter().all(|(_, a)| a.is_empty()),
+        "{:?}",
+        done.answers
+    );
 
     let ticket = "Exit ticket\n\nWhat gas do plants take in?\n\nWhy are leaves green?\n";
     assert_eq!(texts(ticket).len(), 2);
@@ -446,6 +475,17 @@ fn a_draft_that_speaks_against_its_label_is_not_used() {
         done.answers
             .iter()
             .all(|(_, a)| !a.contains("Look") && !a.contains("Find")),
+        "{:?}",
+        done.answers
+    );
+
+    // The list starts at 1 inside the first answer and counts on past the other questions.
+    let done = deliver(
+        sheet,
+        "1. In steps:\n1. Look at a map\n2. Find France\n3. Read the name\n",
+    );
+    assert!(
+        done.answers.iter().all(|(_, a)| a.is_empty()),
         "{:?}",
         done.answers
     );

@@ -102,6 +102,8 @@ pub(crate) struct Pairing {
     pub answers: Vec<Option<String>>,
     /// Labels in the draft that no question on the sheet has.
     pub unknown: Vec<String>,
+    /// Some numbers in the draft can belong to a list inside an answer.
+    pub unclear: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +202,21 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
         Some(&entry.number) == label.number.as_ref().or(Some(&String::new()))
             && entry.sub == label.sub
     };
+    // A draft that answers a question the sheet does not have, and stops before the last one,
+    // counts for itself: 1, 2, 3 for the questions 1, 3 and 5. Its 3 is then not question 3.
+    let counts_itself = |here: &Place| {
+        let inside = |l: &&TaskLabel| match here {
+            Place::Part(p) => place(l) == Some(*p),
+            Place::Open | Place::Other => true,
+        };
+        let printed = labels.iter().filter(inside);
+        let printed: Vec<(u32, u32)> = printed
+            .filter_map(|l| value(l.number.as_deref()?))
+            .collect();
+        let used = entries.iter().filter(|e| e.place == *here && !e.unclear);
+        let used: Vec<(u32, u32)> = used.filter_map(|e| value(&e.number)).collect();
+        used.iter().any(|n| !printed.contains(n)) && used.iter().max() < printed.iter().max()
+    };
     // The same labels in the same order leave no doubt, even without the headings of the parts.
     let in_step = entries.len() == labels.len()
         && entries.iter().zip(&labels).all(|(e, l)| {
@@ -235,7 +252,9 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
             });
             match (fitting.next(), fitting.next()) {
                 (Some((k, e)), None)
-                    if !e.unclear && (twins == 1 || matches!(e.place, Place::Part(_))) =>
+                    if !e.unclear
+                        && !counts_itself(&e.place)
+                        && (twins == 1 || matches!(e.place, Place::Part(_))) =>
                 {
                     Some(k)
                 }
@@ -256,7 +275,22 @@ pub(crate) fn pair(tasks: &[RequirementTask], draft: &str) -> Pairing {
         .filter(|e| !e.unclear && !sheet.numbers.contains_key(&e.number))
         .map(|e| format!("{}{}", e.number, e.sub.as_deref().unwrap_or_default()))
         .collect();
-    Pairing { answers, unknown }
+    Pairing {
+        answers,
+        unknown,
+        unclear: entries.iter().any(|e| e.unclear),
+    }
+}
+
+/// The number of a label for comparing. `X1` comes after all printed numbers.
+fn value(number: &str) -> Option<(u32, u32)> {
+    if let Some(extra) = number.strip_prefix('X') {
+        return Some((extra.parse::<u32>().ok()?.saturating_add(1_000), 0));
+    }
+    match number.split_once('.') {
+        Some((a, b)) => Some((a.parse().ok()?, b.parse().ok()?)),
+        None => Some((number.parse().ok()?, 0)),
+    }
 }
 
 /// Whether the text after a label repeats the words of a different question.
@@ -528,28 +562,33 @@ fn numbered(sheet: &Sheet, text: &str, loose: bool) -> Option<(String, Option<St
     })
 }
 
-/// Marks entries whose numbers go backwards. They can be a list inside an answer.
+/// Marks entries whose numbers go backwards, and those that count on from there. They can be a
+/// list inside an answer.
 fn mark_unclear(sheet: &Sheet, entries: &mut [Entry]) {
     let order = |e: &Entry| -> Option<(u32, u32, Option<String>)> {
-        let (major, minor) = match e.number.split_once('.') {
-            Some((a, b)) => (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?),
-            None => (e.number.trim_start_matches('X').parse::<u32>().ok()?, 0),
-        };
-        let extra = if e.number.starts_with('X') { 1000 } else { 0 };
-        Some((major + extra, minor, e.sub.clone()))
+        let (major, minor) = value(&e.number)?;
+        Some((major, minor, e.sub.clone()))
     };
     let mut highest: Option<(u32, u32, Option<String>)> = None;
+    // Last number of a list that started over.
+    let mut list: Option<u32> = None;
     for at in 0..entries.len() {
         let here = order(&entries[at]);
         let new_part = at == 0 || entries[at - 1].place != entries[at].place;
         if new_part {
-            highest = here;
+            (highest, list) = (here, None);
             continue;
         }
+        let number = here.as_ref().map(|h| h.0);
         if here.is_some() && here <= highest {
             entries[at].unclear = true;
             entries[at - 1].unclear = true;
+            list = number;
+        } else if list.is_some() && (number == list || number == list.map(|n| n + 1)) {
+            entries[at].unclear = true;
+            list = number;
         } else {
+            list = None;
             highest = here.or(highest);
         }
     }
