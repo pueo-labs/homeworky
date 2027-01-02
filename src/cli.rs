@@ -154,7 +154,7 @@ pub fn run<R: BufRead, W: Write, E: Write>(
     }
 }
 
-fn sanitize_terminal_text(text: &str) -> String {
+pub(crate) fn sanitize_terminal_text(text: &str) -> String {
     text.chars()
         .filter(|&c| c == '\n' || c == '\t' || (c >= ' ' && c != '\x7f'))
         .collect()
@@ -1849,13 +1849,10 @@ fn parse_pipeline_args(args: &[String]) -> Result<ParsedPipelineArgs, String> {
     }
 
     let job_id = job_id.ok_or_else(|| {
-        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
+        "usage: homeworky run <job-id> --model <model> [--route <id>] [--judge-route <id>] [--local-url <url>] [--judge-model <model>] [--mode auto|fast|agent|classic] [--review] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]".to_owned()
     })?;
     let model = model.ok_or_else(|| "--model <model> is required".to_owned())?;
     let effective_versions = versions.max(version_models.len().max(1));
-    if review && mode != ExecutionMode::Agent {
-        return Err("--review needs --mode agent; after any other run use `homeworky review <job-id> --model <model>`".into());
-    }
 
     Ok(ParsedPipelineArgs {
         job_id,
@@ -2106,7 +2103,7 @@ fn parse_retune_args(args: &[String]) -> Result<ParsedRetuneArgs, String> {
     }
     let (Some(job_id), Some(feedback)) = (job_id, feedback) else {
         return Err(
-            "usage: homeworky retune <job-id> --feedback <text> [--route <id>] [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <tone>]"
+            "usage: homeworky retune <job-id> --feedback <text> [--route <id>] [--model <model>] [--mode auto|fast|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <tone>]"
                 .into(),
         );
     };
@@ -2752,6 +2749,9 @@ fn run_eval_cmd<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> u8 {
+    if let Some(code) = crate::eval::cli::run_measure_cmd(data_dir, args, stdout, stderr) {
+        return code;
+    }
     let opts = match parse_eval_cli_args(args) {
         Ok(o) => o,
         Err(err) => {
@@ -2784,7 +2784,7 @@ fn run_eval_cmd<W: Write, E: Write>(
     let Some(writer_model) = opts.writer_model else {
         let _ = writeln!(
             stderr,
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|fast|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]"
         );
         return 2;
     };
@@ -2920,10 +2920,10 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky research --job <id> [--preview] [--reading <path>...] [--saved-web <path> [url]] [--event-date YYYY-MM-DD] [--published-date YYYY-MM-DD] [--updated-date YYYY-MM-DD] [--source-role <role>] [--transcript <path> [lesson-url]] [--nemalo-root <dir> --nemalo-query <q>] [--route <id>] [--local-url <url>] [--model <model>]",
         ),
         "run" | "resume" => Some(
-            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|agent|classic] [--review] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky run|resume <job-id> --model <model> [--local-url <url>] [--judge-model <model>] [--mode auto|fast|agent|classic] [--review] [--full-pipeline] [--versions <n>] [--version-models <m1,m2>] [--max-loops <n>] [--max-turns <n>] [--num-ctx <n>] [--think auto|on|off] [--retonr <path>] [--docx] [--tone <plain|chill|hype|unhinged>]",
         ),
         "retune" => Some(
-            "usage: homeworky retune <job-id> --feedback <text> [--source-changed <S<n>>...] [--model <model>] [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
+            "usage: homeworky retune <job-id> --feedback <text> [--source-changed <S<n>>...] [--model <model>] [--mode auto|fast|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--local-url <url>] [--tone <plain|chill|hype|unhinged>]",
         ),
         "quiz" => Some(
             "usage: homeworky quiz <job-id> [--sheet | --interactive] [--tone <plain|chill|hype|unhinged>] [--limit <n>] [--save]",
@@ -2937,9 +2937,11 @@ fn subcommand_help(cmd: &str) -> Option<&'static str> {
             "usage: homeworky read <job-id> [--2m | --15m | --full] [--script | --piper-model <voice.onnx> [--out <speech.wav>] [--piper-bin <path>]]",
         ),
         "listen" => Some(crate::listen::LISTEN_USAGE),
-        "eval" => Some(
-            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
-        ),
+        "eval" => Some(concat!(
+            "usage: homeworky eval --writer-model <model> --judge-model <other-family-model> [--mode auto|fast|agent|classic] [--max-turns <n>] [--num-ctx <tokens>] [--think auto|on|off] [--suite quick|k-to-phd|full-20|full-30] [--filter <text>] [--list] [--local-url <url>] [--json] [--out <report.md>]",
+            "\n",
+            crate::eval::cli::measure_usage!()
+        )),
         "answer" => Some("usage: homeworky answer <job-id> --id <Q1> --value <answer>"),
         "prune" => Some("usage: homeworky prune [--days <n>] [--apply]"),
         "pin" | "unpin" => Some("usage: homeworky pin|unpin <job-id>"),

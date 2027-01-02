@@ -294,7 +294,8 @@ pub struct ResumeParams {
     pub max_loops: Option<u64>,
     /// Optional fun tone dial (`plain`, `chill`, `hype`, `unhinged`).
     pub tone: Option<String>,
-    /// Optional execution mode (`auto`, `agent`, or `classic`; defaults to `auto`).
+    /// Optional execution mode (`auto`, `fast`, `agent`, or `classic`; defaults to `auto`). `auto`
+    /// answers a short school worksheet in one call; `fast` does so for any assignment.
     pub mode: Option<String>,
     /// Optional Pi-style A+ harness turn budget (`1..=24`, used when `mode == "agent"`).
     pub max_turns: Option<usize>,
