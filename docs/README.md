@@ -10,6 +10,7 @@
 - [Hybrid post-quantum TLS qualification](hybrid-pq-tls.md): `homeworky-routes` TLS crate/provider inventory, RFC 10024 `X25519MLKEM768` preferred and fail-closed strict policies, classical `WebPKI` boundary, and disposable loopback qualification results.
 - [Profiles](profiles.md): local name, dynamic date, free-text Unicode level, language, locale, culture, style guide, writing preferences, and local-only notes.
 - [Output and retention](output-and-retention.md): filled documents vs composed essays, `output/`, `courses/`, study guide, handoff note, and the 180-day working-file prune.
+- [Figures](figures.md): graphs, number lines, geometry and diagrams drawn from a small spec with `homeworky figure` or a `figure` block in a draft.
 - [Quick lessons design](design/quick-lessons.md): work-first framing, Quick lessons, optional Quiz me, fun mode, and Study Buddies.
 - [Learning Studio](learning-studio.md): optional local-first adaptive learning for personal interests and aspirational roles (Issue #51).
 - [Support matrix and qualification pilot](support-matrix.md): per-surface and per-OS support status and offline qualification pilot evidence.
