@@ -223,10 +223,19 @@ fn a_worksheet_that_takes_no_answer_exports_the_whole_draft() {
     }
 }
 
+/// A name, the printed lines, the draft, the file that comes out and what its notes say.
+type Case = (
+    &'static str,
+    &'static [(u32, &'static str)],
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
 /// From the PDF through intake, a draft and the export. Each case has what the notes must say.
 #[test]
 fn ordinary_sheets_go_all_the_way_from_pdf_to_filled_copy() {
-    let cases: [(&str, &[(u32, &str)], &str, &str, &[&str]); 5] = [
+    let cases: [Case; 5] = [
         (
             "blank-first",
             &[

@@ -695,16 +695,7 @@ fn build(
         marks: Vec::new(),
         report: &mut report,
     };
-    for index in filler.waiting(true) {
-        filler
-            .leftovers
-            .push((index, "You moved it to the answer page.".to_owned()));
-    }
-    for index in filler.waiting(false) {
-        if let Some(reason) = &items[index].doubt {
-            filler.leftovers.push((index, reason.clone()));
-        }
-    }
+    filler.hold_back();
     let mut headers_done = Vec::new();
     if filler.report.fillable_form {
         filler.fill_fields(&mut doc, &fonts, &form, on_paper, &mut headers_done);
@@ -986,6 +977,19 @@ const CHOICE_REASON: &str =
     "It says more than the printed choice, and there is no clear box for the rest.";
 
 impl Filler<'_> {
+    /// Sends answers that the student took off the sheet, or that are in doubt, to the answer page.
+    fn hold_back(&mut self) {
+        for index in self.waiting(true) {
+            let reason = "You moved it to the answer page.".to_owned();
+            self.leftovers.push((index, reason));
+        }
+        for index in self.waiting(false) {
+            if let Some(reason) = &self.items[index].doubt {
+                self.leftovers.push((index, reason.clone()));
+            }
+        }
+    }
+
     fn header_text(&self, header: Header) -> Option<&str> {
         if self.kept_off.contains(&header_item(header).0) {
             return None;
