@@ -792,7 +792,7 @@ fn format_qa_length_budget(reqs: &Requirements, current_words: u64) -> String {
     }
 }
 
-fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
+pub(crate) fn load_retune_feedback(layout: &JobLayout) -> Option<String> {
     let raw = fs::read_to_string(layout.notes_dir().join("retune-feedback.md")).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1549,7 +1549,7 @@ fn build_deterministic_qa_report(
         &CitationFacts {
             cited: valid_cited_count,
             unresolved: &unresolved_citations,
-            has_readings: sources.iter().any(|s| s.route != "assignment-brief"),
+            has_readings: crate::trust::any_reading(sources),
         },
         &missing_headings,
         &stock_phrasing_hits,

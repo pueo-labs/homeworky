@@ -5,7 +5,10 @@
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use homeworky::deliver::{PipelineRunOptions, VoiceOptions, run_full_pipeline};
+use homeworky::deliver::{
+    ExecutionMode, PipelinePolicyConfig, PipelineRunOptions, VoiceOptions, run_full_pipeline,
+    run_pipeline_with_policy_and_progress,
+};
 use homeworky::helpers;
 use homeworky::intake::{IntakeRequest, IntakeSource, run_intake};
 use homeworky::json;
@@ -282,7 +285,7 @@ fn crash_resume_continues_cleanly_after_interrupted_stage() {
         fail_on_call: 6,
         calls: AtomicU64::new(0),
     };
-    let failed = run_full_pipeline(
+    let failed = run_pipeline_with_policy_and_progress(
         &data,
         &intake.layout,
         &PipelineRunOptions {
@@ -293,6 +296,11 @@ fn crash_resume_continues_cleanly_after_interrupted_stage() {
             voice: VoiceOptions::default(),
             resume: false,
         },
+        &PipelinePolicyConfig {
+            mode: ExecutionMode::Classic,
+            ..PipelinePolicyConfig::default()
+        },
+        |_| {},
     );
     assert!(failed.is_err(), "first attempt should fail mid-build");
     assert!(intake.layout.sources_path().is_file());

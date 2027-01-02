@@ -75,6 +75,10 @@ impl RouteAdapter for Writer {
 }
 
 fn start(assignment: &str) -> (Temp, DataDir, IntakeResult) {
+    start_with(assignment, None)
+}
+
+fn start_with(assignment: &str, reading: Option<&str>) -> (Temp, DataDir, IntakeResult) {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("homeworky-wave117-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -87,15 +91,21 @@ fn start(assignment: &str) -> (Temp, DataDir, IntakeResult) {
         ..Profile::default()
     };
     ProfileStore::new(&data).save(&profile).unwrap();
+    let mut sources = vec![IntakeSource::PastedText {
+        label: "task.md".into(),
+        content: assignment.into(),
+    }];
+    if let Some(text) = reading {
+        let file = root.join("reading.md");
+        fs::write(&file, text).unwrap();
+        sources.push(IntakeSource::ReadingFile(file));
+    }
     let intake = run_intake(
         &data,
         &profile,
         &IntakeRequest {
             job_id: "tp".into(),
-            sources: vec![IntakeSource::PastedText {
-                label: "task.md".into(),
-                content: assignment.into(),
-            }],
+            sources,
             explicit_date: Some("2026-12-15".into()),
             level_override: None,
             today: CivilDate {
@@ -111,6 +121,15 @@ fn start(assignment: &str) -> (Temp, DataDir, IntakeResult) {
 
 /// Runs the fast mode and returns the handoff and every prompt.
 fn deliver(data: &DataDir, intake: &IntakeResult, draft: &str) -> (String, Vec<String>) {
+    deliver_in(ExecutionMode::Fast, data, intake, draft)
+}
+
+fn deliver_in(
+    mode: ExecutionMode,
+    data: &DataDir,
+    intake: &IntakeResult,
+    draft: &str,
+) -> (String, Vec<String>) {
     let writer = Writer {
         draft: draft.into(),
         prompts: Mutex::new(Vec::new()),
@@ -127,7 +146,7 @@ fn deliver(data: &DataDir, intake: &IntakeResult, draft: &str) -> (String, Vec<S
             resume: false,
         },
         &PipelinePolicyConfig {
-            mode: ExecutionMode::Fast,
+            mode,
             ..PipelinePolicyConfig::default()
         },
         |_| {},
@@ -207,7 +226,19 @@ fn an_invented_textbook_opens_the_handoff_and_correct_numbers_are_one_count() {
     }
     let json = homeworky::json::parse(&status(&["--json"])).unwrap();
     let listed = json.get_array("check_first").expect("check_first");
-    assert_eq!(listed.len(), report.lines().len());
+    assert_eq!(listed.len(), report.items().len());
+    assert_eq!(
+        json.get_str("check_first_note"),
+        Some(report.note().as_str())
+    );
+    assert!(
+        text.contains("cannot tell whether an argument is good"),
+        "{text}"
+    );
+    assert!(
+        top.contains("there was no number or quotation to compare"),
+        "{top}"
+    );
 }
 
 #[test]
@@ -257,8 +288,61 @@ fn a_named_style_without_sources_does_not_ask_for_a_reference_list() {
         .filter(|p| p.extension().is_some_and(|e| e == "md"))
         .map(|p| fs::read_to_string(p).unwrap_or_default())
         .collect::<String>();
-    assert!(framing.contains("[add your source]"), "{framing}");
+    // Readings can be added later. Then the list is wanted, and it holds only them.
+    assert!(
+        framing.contains("If readings were supplied, add a Works Cited / References section"),
+        "{framing}"
+    );
+    assert!(
+        framing.contains("If none were, leave it out and write [add your source]"),
+        "{framing}"
+    );
     assert!(!framing.contains("Include a Works Cited"), "{framing}");
+}
+
+#[test]
+fn the_prompt_forbids_citations_only_without_readings() {
+    let (_temp, data, intake) = start("Write 100 words on why iron rusts.\n");
+    let (_, prompts) = deliver(&data, &intake, "Iron rusts in wet air.");
+    assert!(prompts[0].contains("no citations unless the assignment asks"));
+
+    let (_temp, data, intake) = start_with(
+        "Write 100 words on why iron rusts.\n",
+        Some("Rust\n\nIron turns into iron oxide in wet air.\n"),
+    );
+    let (_, prompts) = deliver(&data, &intake, "Iron rusts in wet air [S2].");
+    assert!(
+        prompts[0].contains("Never invent a source"),
+        "{}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[0].contains("no citations unless"),
+        "{}",
+        prompts[0]
+    );
+}
+
+#[test]
+fn a_section_prompt_asks_for_tags_or_forbids_citations_but_not_both() {
+    for (reading, asks) in [
+        (None, false),
+        (Some("Rust\n\nIron rusts in wet air.\n"), true),
+    ] {
+        let (_temp, data, intake) = start_with("Write 300 words on why iron rusts.\n", reading);
+        let draft = "## Rust\n\nIron rusts in wet air.\n";
+        let (_, prompts) = deliver_in(ExecutionMode::Classic, &data, &intake, draft);
+        let section = prompts
+            .iter()
+            .find(|p| p.contains("Write one deliverable section"))
+            .expect("section prompt");
+        assert_eq!(section.contains("Cite real sources using bare [S1]"), asks);
+        assert_eq!(
+            section.contains("no citations unless the assignment asks"),
+            !asks
+        );
+        assert!(section.contains("Never invent a source"));
+    }
 }
 
 /// The rubric comment for a row, from a run without supplied readings.

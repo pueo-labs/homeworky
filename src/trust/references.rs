@@ -311,6 +311,10 @@ const ORGANIZATIONS: &[&str] = &[
     "university",
     "institute",
     "institution",
+    "league",
+    "society",
+    "committee",
+    "council",
     "organization",
     "organisation",
     "association",
@@ -939,9 +943,15 @@ pub(super) fn split_references(draft: &str) -> Parts {
         let marked =
             t.starts_with('#') || t.starts_with("**") && t.trim_end_matches(':').ends_with("**");
         let title = bare_heading(t);
-        if is_list_title(title) {
+        // `The sources used are:` may open a list too.
+        let label = t.ends_with([':', '\u{ff1a}'])
+            && (2..=6).contains(&words(title).len())
+            && words(title)
+                .iter()
+                .any(|w| LIST_WORDS.contains(&w.as_str()));
+        if is_list_title(title) || label {
             in_list = true;
-            unsure = is_ambiguous_title(title);
+            unsure = !is_list_title(title) || is_ambiguous_title(title);
             joins = false;
             continue;
         }
@@ -964,6 +974,10 @@ pub(super) fn split_references(draft: &str) -> Parts {
                 );
                 continue;
             }
+            if let Some(entry) = bare_entry(t) {
+                parts.entries.push(entry.to_owned());
+                continue;
+            }
             parts.text.push_str(line);
             parts.text.push('\n');
             continue;
@@ -982,6 +996,13 @@ pub(super) fn split_references(draft: &str) -> Parts {
         let wrapped = joins
             && !listed
             && (line.starts_with("  ") || line.starts_with('\t') || t.starts_with("http"));
+        if unsure && !wrapped && !names_a_work(entry, true) {
+            // Under such a heading it may as well be the text itself.
+            parts.text.push_str(line);
+            parts.text.push('\n');
+            joins = false;
+            continue;
+        }
         match parts.entries.last_mut() {
             Some(last) if wrapped => {
                 last.push(' ');
@@ -996,6 +1017,47 @@ pub(super) fn split_references(draft: &str) -> Parts {
         joins = true;
     }
     parts
+}
+
+/// A list item that is an entry without a heading above it: a surname, a first name and a marked
+/// title, or several fields with a title or publisher among them and a year at the end.
+fn bare_entry(line: &str) -> Option<&str> {
+    let bullet = ["- ", "* ", "+ ", "\u{2022}"]
+        .iter()
+        .find_map(|m| line.strip_prefix(m));
+    let entry = bullet.map(str::trim).or_else(|| {
+        let inner = line.trim_start_matches(['[', '(', '<', '\u{3010}', '\u{ff08}']);
+        let rest = inner.trim_start_matches(|c: char| c.is_ascii_digit());
+        let entry = rest.trim_start_matches(['.', ')', ']', '>', '\u{3011}', '\u{ff09}']);
+        let digits = inner.len() - rest.len();
+        ((1..=2).contains(&digits) && entry.len() < rest.len()).then(|| entry.trim())
+    })?;
+    if entry.chars().count() > 300 {
+        return None;
+    }
+    let titled = marked_spans(entry).next().is_some();
+    let by = entry
+        .split(['*', '"', '\u{201c}', '('])
+        .next()
+        .unwrap_or_default();
+    let by_person = by.split_once(", ").is_some_and(|(surname, first)| {
+        !surname.contains(' ')
+            && first.split_whitespace().count() <= 4
+            && first.trim_end().ends_with('.')
+            && is_author(surname)
+            && is_author(first)
+    });
+    let fields: Vec<&str> = entry
+        .split([',', '.', '\u{3001}', '\u{ff0c}'])
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .collect();
+    let dated = years(fields.last()?).any(|(y, _)| y >= 1400);
+    let work = titled
+        || words(entry)
+            .iter()
+            .any(|w| PUBLISHING.contains(&w.as_str()));
+    (titled && by_person || bullet.is_none() && fields.len() >= 3 && dated && work).then_some(entry)
 }
 
 /// Whether a line of a reference list names a work at all.
@@ -1021,7 +1083,14 @@ fn names_a_work(entry: &str, unsure: bool) -> bool {
             .next()
             .unwrap_or_default();
         let dated = years(entry).any(|(y, _)| y >= 1400);
+        // `Elara Voss, Die stille Krise, Verlag Nord, 1985`.
+        let (person, rest) = lead.split_once(',').unwrap_or((lead, ""));
+        let fields = rest.split(',').count() >= 2
+            && person.trim().contains(' ')
+            && is_author(person)
+            && !lead.contains(':');
         return addresses(entry).next().is_some()
+            || fields && dated
             || is_author(lead)
                 && (dated || marked_spans(&entry.replace("**", " ")).next().is_some());
     }
@@ -1133,16 +1202,18 @@ fn author_year(part: &str) -> Option<Citation<'_>> {
     let Some((year, at)) = years(part).find(|(y, _)| (FIRST_CITED_YEAR..=LAST_YEAR).contains(y))
     else {
         let (name, page) = part.rsplit_once(' ')?;
+        let name = name.trim_end_matches(',');
         let pages: Vec<&str> = page.split(['-', '\u{2013}']).collect();
         let fits = pages.len() <= 2
             && pages
                 .iter()
                 .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+        let several = fold(name).contains("et al");
         let one = !name.contains(' ') && !crate::helpers::is_numbered_thing(name);
-        return (fits && one && is_author(name)).then_some(Citation {
+        return (fits && (one || several) && is_author(name)).then_some(Citation {
             name,
             year: None,
-            clear: false,
+            clear: several,
         });
     };
     let tail = part[at + 4..].trim_start_matches(|c: char| c.is_ascii_lowercase());
@@ -1161,10 +1232,22 @@ fn author_year(part: &str) -> Option<Citation<'_>> {
         .iter()
         .any(|c| name.contains(c));
     let clear = several || !page.is_empty() || comma && !name.contains(' ');
-    (tail_fits && is_author(name)).then_some(Citation {
+    let named = is_author(name);
+    // `(Archiv der politischen Bildung, 2015)`: a body whose name has ordinary words in it.
+    let count = name.split_whitespace().count();
+    let body = comma
+        && year >= 1950
+        && (3..=8).contains(&count)
+        && name.starts_with(char::is_uppercase)
+        && !name.contains([',', '(', '"'])
+        && !name.chars().any(|c| c.is_ascii_digit())
+        && !words(name)
+            .iter()
+            .any(|w| NOT_AUTHORS.contains(&w.as_str()));
+    (tail_fits && (named || body)).then_some(Citation {
         name,
         year: Some(year),
-        clear,
+        clear: clear && named,
     })
 }
 
@@ -1275,6 +1358,14 @@ fn shorten(sentence: &str, at: usize) -> String {
     )
 }
 
+/// Whether a sentence passes on what somebody found or said.
+fn reports(list: &[Word]) -> bool {
+    list.iter().enumerate().any(|(i, w)| {
+        !w.capital && REPORTING.contains(&w.low.as_str())
+            || ACCORDING.iter().any(|p| starts_with(&list[i..], p))
+    })
+}
+
 struct Finder<'a> {
     known: &'a Known,
     entries: &'a [String],
@@ -1324,7 +1415,7 @@ impl Finder<'_> {
                 .next_back()
                 .unwrap_or_default();
             !bracket
-                && (PLACES.contains(&fold(before).as_str())
+                && (PLACES.contains(&fold(before).as_str()) && name.split(' ').count() <= 2
                     || after
                         .strip_prefix(' ')
                         .is_some_and(|a| a.starts_with(|c: char| c.is_ascii_digit())))
@@ -1358,15 +1449,19 @@ impl Finder<'_> {
             let slanted = ["*", "_"]
                 .iter()
                 .any(|m| plain.contains(&format!("{m}{title}{m}")));
-            let titled = all.len() >= if slanted { 2 } else { 3 }
+            let rest = plain.replace(title, " | ");
+            let around = read_words(&rest);
+            // `in his paper "Fragile Lungs"`.
+            let study = around
+                .iter()
+                .any(|w| !w.capital && STUDIES.contains(&w.low.as_str()));
+            let titled = all.len() >= if slanted || study { 2 } else { 3 }
                 && all.iter().all(|w| w.capital || w.low.chars().count() <= 4)
                 && all.iter().filter(|w| w.capital).count() >= 2
                 && !title.ends_with(['.', '!', '?', ',']);
             if !titled || self.known.holds(title) {
                 continue;
             }
-            let rest = plain.replace(title, " | ");
-            let around = read_words(&rest);
             let person = around.windows(2).any(|w| {
                 !w[0].stops
                     && w.iter().all(|x| x.capital && x.low.chars().count() >= 2)
@@ -1376,7 +1471,7 @@ impl Finder<'_> {
                 .entries
                 .iter()
                 .any(|e| squash(e).contains(&squash(title)));
-            if person && !listed {
+            if (person || study || slanted && reports(&around)) && !listed {
                 self.push(title.to_owned(), true);
             }
         }
@@ -1589,7 +1684,71 @@ impl Finder<'_> {
             }
         }
         self.named_research(sentence, &list);
+        self.organizations(sentence, &list);
         self.attributions_cjk(sentence);
+    }
+
+    /// An institution or journal in a sentence that reports something, as in `data compiled by the
+    /// Harbor Institute shows`. It may also be what the text is about.
+    fn organizations(&mut self, sentence: &str, list: &[Word]) {
+        if !reports(list)
+            || self
+                .found
+                .iter()
+                .any(|f| sentence.contains(f.excerpt.trim_matches('.')))
+        {
+            return;
+        }
+        let joins = |w: &Word| {
+            matches!(
+                w.low.as_str(),
+                "of" | "for"
+                    | "and"
+                    | "de"
+                    | "del"
+                    | "la"
+                    | "des"
+                    | "du"
+                    | "d"
+                    | "fur"
+                    | "der"
+                    | "y"
+                    | "et"
+            )
+        };
+        let mut at = 0;
+        while at < list.len() {
+            if !list[at].capital {
+                at += 1;
+                continue;
+            }
+            let mut end = at + 1;
+            while end < list.len()
+                && !list[end - 1].stops
+                && (list[end].capital || joins(&list[end]))
+            {
+                end += 1;
+            }
+            while !list[end - 1].capital {
+                end -= 1;
+            }
+            let name = &list[at..end];
+            let first = name.iter().position(|w| {
+                !matches!(w.low.as_str(), "the" | "el" | "la" | "le" | "die" | "das")
+            });
+            let named =
+                name.len() >= 2 && name.iter().any(|w| ORGANIZATIONS.contains(&w.low.as_str()));
+            let text = sentence[name[first.unwrap_or(0)].start..name[name.len() - 1].end]
+                .trim_end_matches([',', '.', ';', ':']);
+            let listed = self
+                .entries
+                .iter()
+                .any(|e| squash(e).contains(&squash(text)));
+            if named && !listed && !self.known.holds(text) {
+                self.push(text.to_owned(), true);
+            }
+            at = end;
+        }
     }
 
     fn attributions_cjk(&mut self, sentence: &str) {

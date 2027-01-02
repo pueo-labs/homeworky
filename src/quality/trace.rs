@@ -86,6 +86,8 @@ pub(crate) fn trace_draft(assignment: &str, sources: &[String], body: &str) -> T
         if repeated
             || !measured(&text, n)
             || well_known(&text, n)
+            || is_decade(&draft.norm.low, n)
+            || !n.percent && is_a_total(&task_nums, n)
             || is_a_change(&draft.norm.low, n.start, n.end)
                 && is_gap_between(&task_text, &task_nums, &text, n)
         {
@@ -380,6 +382,50 @@ fn measured(text: &Text, n: &Number) -> bool {
     n.percent || unit_of(text, n).is_some()
 }
 
+/// `1920s` is a date, not a number of seconds.
+fn is_decade(low: &[char], n: &Number) -> bool {
+    n.end - n.start == 4
+        && low.get(n.end) == Some(&'s')
+        && n.values()
+            .all(|(v, _)| (1000.0..2100.0).contains(&v) && v % 10.0 == 0.0)
+}
+
+/// Whether an amount follows from the few numbers of a word problem: a product of up to three of
+/// them, with one more added or taken away. With many numbers almost any amount would.
+fn is_a_total(given: &[Number], n: &Number) -> bool {
+    const MAX_GIVEN: usize = 6;
+    let mut values: Vec<f64> = Vec::new();
+    for v in given
+        .iter()
+        .filter(|g| !g.label)
+        .flat_map(|g| g.values().map(|(v, _)| v))
+    {
+        if v > 1.0 && !values.iter().any(|o| close(*o, v)) {
+            values.push(v);
+        }
+    }
+    if values.len() > MAX_GIVEN {
+        return false;
+    }
+    // What is left of each, as in `sells them at $210 and buys them at $150`.
+    let gaps: Vec<f64> = values
+        .iter()
+        .flat_map(|a| values.iter().map(move |b| a - b))
+        .filter(|gap| *gap > 0.0)
+        .collect();
+    let mut products = gaps.clone();
+    products.extend(gaps.iter().flat_map(|g| values.iter().map(move |v| g * v)));
+    for (i, a) in values.iter().enumerate() {
+        for (j, b) in values.iter().enumerate().skip(i + 1) {
+            products.push(a * b);
+            products.extend(values.iter().skip(j + 1).map(|c| a * b * c));
+        }
+    }
+    products
+        .iter()
+        .any(|p| n.rounds(*p) || values.iter().any(|v| n.rounds(p - v) || n.rounds(p + v)))
+}
+
 /// Conversions, angles and constants that nobody cites.
 fn well_known(text: &Text, n: &Number) -> bool {
     const ANY: &[f64] = &[
@@ -428,6 +474,11 @@ fn label(text: &Text, n: &Number) -> String {
         } else {
             word.chars().count()
         };
+        // `diez por ciento`, `ten per cent`.
+        if matches!(word.as_str(), "por" | "per" | "pour") {
+            let more = word_after(low, end);
+            end += low[end..].iter().take_while(|c| **c == ' ').count() + more.chars().count();
+        }
     }
     let mut start = n.start;
     while start > 0 && (n.negative && low[start - 1] == '-') {
@@ -757,6 +808,84 @@ mod tests {
         ] {
             assert_eq!(labels(BRIEF, right), Vec::<String>::new(), "{right}");
         }
+    }
+
+    #[test]
+    fn every_currency_is_treated_like_the_dollar() {
+        let given = "Ana has \u{a3}40 and 40 \u{20ac}. A ticket costs \u{a3}12 or \u{a5}500.";
+        for right in [
+            "\u{a3}40 - \u{a3}10 = \u{a3}30 after a \u{a3}10 ticket of 10.",
+            "\u{a3}12 \u{d7} 3 = \u{a3}36",
+            "\u{a5}500 + \u{a5}500 = \u{a5}1000",
+        ] {
+            let t = trace_draft(given, &[], right);
+            assert_eq!(t.equations_wrong, Vec::<String>::new(), "{right}");
+            assert!(
+                !t.figures.iter().any(|f| right.ends_with(&f.label)),
+                "{right}: {:?}",
+                t.figures
+            );
+        }
+        for (wrong, shown) in [
+            (
+                "\u{a3}2 + \u{a3}7 = \u{a3}10",
+                "\u{a3}2 + \u{a3}7 = \u{a3}10",
+            ),
+            ("$2 + $7 = $10", "$2 + $7 = $10"),
+            (
+                "\u{20ac}23 + \u{20ac}71 = \u{20ac}99",
+                "\u{20ac}23 + \u{20ac}71 = \u{20ac}99",
+            ),
+            (
+                "40 \u{20ac} - 10 \u{20ac} = 20 \u{20ac}",
+                "40 \u{20ac} - 10 \u{20ac} = 20 \u{20ac}",
+            ),
+        ] {
+            let t = trace_draft(given, &[], wrong);
+            assert_eq!(t.equations_wrong.len(), 1, "{wrong}");
+            let squeezed = t.equations_wrong[0]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(squeezed, shown);
+        }
+    }
+
+    #[test]
+    fn a_decade_is_a_date_and_a_total_of_a_word_problem_is_worked_out() {
+        let task = "A class of 30 sells cakes at \u{a3}2 each and spends \u{a3}15 on flour. Each pupil sells 3 cakes.";
+        let labels = |body: &str| -> Vec<String> {
+            let t = trace_draft(task, &[], body);
+            t.figures.into_iter().map(|f| f.label).collect()
+        };
+        let none = Vec::<String>::new();
+        assert_eq!(labels("In the 1920s jazz moved north."), none);
+        assert_eq!(labels("It took 1920 s to cool."), ["1920 s"]);
+        assert_eq!(
+            labels("The gross income was \u{a3}180. The profit is \u{a3}165."),
+            none
+        );
+        assert_eq!(labels("The profit is 165 pounds (\u{a3}165)."), none);
+        assert_eq!(
+            labels("Hay el diez por ciento de todas."),
+            ["diez por ciento"]
+        );
+        let garden = trace_draft(
+            "Each of 8 beds gives 15 kg at $4 per kg.",
+            &[],
+            "That is 120 kg, not 130 kg.",
+        );
+        let garden: Vec<String> = garden.figures.into_iter().map(|f| f.label).collect();
+        assert_eq!(garden, ["130 kg"]);
+        let shop = "A shop buys 12 bikes at $150 each and sells them at $210 each.";
+        let t = trace_draft(
+            shop,
+            &[],
+            "Each bike earns $60. The profit is $720, not $735.",
+        );
+        let t: Vec<String> = t.figures.into_iter().map(|f| f.label).collect();
+        assert_eq!(t, ["$735"]);
+        assert_eq!(labels("The profit is \u{a3}172."), ["\u{a3}172"]);
     }
 
     #[test]

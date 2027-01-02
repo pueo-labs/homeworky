@@ -44,10 +44,14 @@ pub(crate) const fn source_rule(has_readings: bool) -> &'static str {
 
 /// Whether the student supplied anything besides the assignment itself.
 pub(crate) fn has_readings(layout: &JobLayout) -> bool {
-    crate::sources::read_source_records(&layout.sources_path()).is_ok_and(|all| {
-        all.iter()
-            .any(|s| s.kind != SourceKind::ModelResearch && s.route != "assignment-brief")
-    })
+    crate::sources::read_source_records(&layout.sources_path()).is_ok_and(|all| any_reading(&all))
+}
+
+/// Notes that a model wrote are no reading.
+pub(crate) fn any_reading(sources: &[SourceRecord]) -> bool {
+    sources
+        .iter()
+        .any(|s| s.kind != SourceKind::ModelResearch && s.route != "assignment-brief")
 }
 
 /// What kind of problem an item is, most serious first.
