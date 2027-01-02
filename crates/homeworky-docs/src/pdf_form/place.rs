@@ -21,10 +21,8 @@ pub(super) enum Outcome {
     Placed,
     /// Only the last step of the answer is in its place.
     Final(String),
-    /// The choice is marked, without the reason that the answer gives.
-    Marked,
-    /// The same with a letter in a blank.
-    Letter(String),
+    /// Only this choice or letter is on the sheet, without the reason that the answer gives.
+    Marked(String),
     NoRoom,
     NoBlank,
     Unclear,
@@ -122,7 +120,7 @@ impl<'a> Board<'a> {
                 && let Some(letter) = matching::leading_letter(text)
                 && self.write_all(page, &mine, std::slice::from_ref(&letter)) == Outcome::Placed
             {
-                return Outcome::Letter(letter);
+                return Outcome::Marked(letter);
             }
             return whole;
         }
@@ -153,7 +151,7 @@ impl<'a> Board<'a> {
                     circle(&mut self.ink[page], &choices[found.index].1);
                     self.marks.push((page, choices[found.index].1));
                     if found.has_more {
-                        Outcome::Marked
+                        Outcome::Marked(choices[found.index].0.clone())
                     } else {
                         Outcome::Placed
                     }

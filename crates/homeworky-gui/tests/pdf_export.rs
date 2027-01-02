@@ -21,6 +21,20 @@ fn worksheet(with_boxes: bool) -> Vec<u8> {
     let content = "BT /F1 14 Tf 72 720 Td (Math Worksheet) Tj ET\n\
         BT /F1 12 Tf 72 680 Td (1. Solve 2x + 3 = 11.) Tj ET\n\
         BT /F1 12 Tf 72 600 Td (2. Solve y - 4 = 5.) Tj ET\n";
+    pdf_page(content, with_boxes)
+}
+
+/// A one-page PDF without form fields that prints each text at its height.
+fn printed(lines: &[(u32, &str)]) -> Vec<u8> {
+    let mut content = String::new();
+    for (y, text) in lines {
+        let text = text.replace('(', "\\(").replace(')', "\\)");
+        let _ = writeln!(content, "BT /F1 12 Tf 72 {y} Td ({text}) Tj ET");
+    }
+    pdf_page(&content, false)
+}
+
+fn pdf_page(content: &str, with_boxes: bool) -> Vec<u8> {
     let page = "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
         /Resources << /Font << /F1 5 0 R >> >>";
     let box_at = |name: &str, y: u32| {
@@ -205,6 +219,86 @@ fn a_worksheet_that_takes_no_answer_exports_the_whole_draft() {
         let root = temp_root(tag);
         let (exported, output, _) = run_draft(&root, "math.pdf", pdf.as_bytes(), draft);
         assert_eq!(exported.expect("export"), output.join("math.docx"), "{tag}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// From the PDF through intake, a draft and the export. Each case has what the notes must say.
+#[test]
+fn ordinary_sheets_go_all_the_way_from_pdf_to_filled_copy() {
+    let cases: [(&str, &[(u32, &str)], &str, &str, &[&str]); 5] = [
+        (
+            "blank-first",
+            &[
+                (740, "Science Worksheet. Fill in the blank."),
+                (700, "1. Water boils at ________ degrees."),
+                (670, "2. ________ slows a sliding box."),
+            ],
+            "1. 100\n2. Friction\n",
+            "math-filled.pdf",
+            &["page 1, '100'", "page 1, 'Friction'"],
+        ),
+        (
+            "choices",
+            &[
+                (740, "Space Worksheet"),
+                (700, "1. Which planet is closest to the Sun?"),
+                (684, "A) Venus"),
+                (668, "B) Mercury"),
+                (630, "2. Which planet has large rings?"),
+                (614, "A) Saturn"),
+                (598, "B) Mars"),
+            ],
+            "1. B) Mercury. It is closest to the Sun.\n2. B) Saturn. It has rings of ice.\n",
+            "math-with-answer-pages.pdf",
+            // The letter and the words of the second answer disagree.
+            &["page 1, 'B) Mercury'", "- Question 2"],
+        ),
+        (
+            "steps",
+            &[
+                (740, "Algebra Worksheet. Solve for x."),
+                (700, "1. 3x + 4 = 19   x = ________"),
+                (650, "2. 2x - 7 = 9   x = ________"),
+            ],
+            "1. 3x = 15\n   x = 5\n2. 2x = 16\n   x = 8\n",
+            "math-with-answer-pages.pdf",
+            &["page 1, '5'", "page 1, '8'"],
+        ),
+        (
+            "birth",
+            &[
+                (740, "Name: ____________ Date of Birth: ____________"),
+                (700, "1. What is 3 + 4? ________"),
+                (670, "2. What is 5 + 1? ________"),
+            ],
+            "1. 7\n2. 6\n",
+            "math-filled.pdf",
+            &["page 1, '7'", "page 1, '6'"],
+        ),
+        (
+            "underline",
+            &[
+                (740, "Grammar Worksheet. Underline the verb."),
+                (700, "1. The dog ran home."),
+                (600, "2. Birds sing at dawn."),
+            ],
+            "1. ran\n2. sing\n",
+            "math.docx",
+            &[],
+        ),
+    ];
+    for (tag, lines, draft, file, notes) in cases {
+        let root = temp_root(tag);
+        let (exported, output, _) = run_draft(&root, "sheet.pdf", &printed(lines), draft);
+        assert_eq!(exported.expect("export"), output.join(file), "{tag}");
+        let text = fs::read_to_string(output.join("math-filled-notes.txt")).unwrap_or_default();
+        for note in notes {
+            assert!(text.contains(note), "{tag} needs {note}: {text}");
+        }
+        let on_sheet = text.split("On the answer pages").next().unwrap_or_default();
+        assert!(!on_sheet.contains("Saturn"), "{tag}: {text}");
+        assert!(!on_sheet.contains("Name: page"), "{tag}: {text}");
         let _ = fs::remove_dir_all(&root);
     }
 }

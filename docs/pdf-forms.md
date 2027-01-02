@@ -9,17 +9,19 @@ Desktop app: attach the PDF, run the assignment, then choose **Export File** on 
 | File | Meaning |
 | --- | --- |
 | `<job-id>-filled.pdf` | Every answer is at its place on the worksheet |
-| `<job-id>-with-answer-pages.pdf` | Some answers are on labeled pages added at the end |
+| `<job-id>-with-answer-pages.pdf` | Some answers or steps are on labeled pages added at the end |
 | `<job-id>-partly-filled.pdf` | Some answers are not in the PDF at all |
 | `<job-id>-filled-notes.txt` | What was written, what was not, and why |
 
-Before the PDF is saved, the app lists every answer that is on the worksheet, such as `Question 3: page 1, 'Lima'`:
+Before the PDF is saved, the app lists every answer that is on the worksheet, such as `Question 3: page 1, 'Lima'`, with its question above it. It also says when the name, the date or an answer is not on the sheet:
 
 - **Open the Pages** opens a copy in your PDF viewer with an orange frame around each answer. The app does not show the pages itself. The copy is `work/<job-id>/worksheet-preview.pdf`, and the next look replaces it.
 - **Move to Answer Page** takes one answer off the worksheet and puts it on an answer page.
 - **Save Worksheet** writes the files above. **Cancel** saves nothing.
 
 The notes have the same list. Check the sheet before handing it in.
+
+If no answer has a clear place on the PDF, or the draft has no answers for it, the export is the whole draft as a Word file and not a PDF with only your name on it.
 
 You can export again at any time. A filled file or its notes that you changed is never overwritten: the new export gets a number, such as `<job-id>-filled-2.pdf`. An earlier export that nobody changed is replaced. If the new one has a different name, the earlier one is renamed to `<job-id>-older-copy.pdf`.
 
@@ -45,18 +47,24 @@ An answer in the wrong box is worse than one on an extra page. So an answer is w
 - A question with several boxes is filled only when the answer names them, such as `a) 4; b) 5` or `x = 3, y = 5`. An answer such as `6, 10` for two blanks goes on an answer page.
 - On a PDF without form fields, the whole page has to add up. If one blank or box is left over or could mean something else, the other answers of that kind on the page go on an answer page too. The same happens when some questions have a line or a box below them and others do not, or when the lines have different lengths.
 - Empty space below the questions is used only on pages without any blanks, boxes, tables or figures.
-- A choice is ticked or circled only when the answer is one of the printed choices and it is clear which side the labels are on. If the answer is `A` and the choices are `A) O` and `B) A`, neither is marked. An answer that also gives a reason goes on an answer page as a whole, unless there is a box for it.
+- A choice is ticked or circled only when the answer is one of the printed choices and it is clear which side the labels are on. If the answer is `A` and the choices are `A) O` and `B) A`, neither is marked.
+- A short reason after a choice, as in `B) Mercury. It is closest to the Sun.`, does not stop the choice from being marked when the letter and the words name the same choice. The notes then say that the reason is only in the draft. If the question or the sheet asks for a reason, it goes on an answer page. If letter and words disagree, nothing is marked.
+- When an answer shows its steps and its blank is short, only the final answer goes in the blank and the steps go on an answer page. This needs one clear last result. After `x = 2` and `x = -2` the blank stays empty.
+- An answer with a question number that is not the one printed there, such as `1. Lima` at question 3, goes on an answer page. So does one answer for two printed questions.
+- A line marked `Answer:` far below its question is filled only when every question on the page has one such line after it.
+- Words to underline, circle or connect are not written below the sentences.
 - Words are never written into a figure or a space for a drawing, for example when a question says "draw" or "shade", or asks about a rectangle and there is an empty outline below it.
-- The name and the date go only on a line in the header of the page. In `Formula: ____ Name: ____` or `Source: ____ Date: ____` they are left out.
+- The name and the date go only on a line in the header of the page. In `Formula: ____ Name: ____`, `Source: ____ Date: ____` or `Name: ____ Date of Birth: ____` they are left out.
 
 What an answer says is never changed. Only the number of the question, bold marks and a repeated question are left out. An answer that the draft's answer list had to shorten is not written at all.
 
-If the draft has no answer for a question, or the worksheet prints a question that the draft does not have, its box stays empty, the file is called `partly-filled` and the notes name the question. The same happens when no questions were found and only the name and date were written.
+If the draft has no answer for a question, or the worksheet prints a question that the draft does not have, its box stays empty, the file is called `partly-filled` and the notes name the question.
 
 ## What does not work
 
 - **Scanned or rotated pages** have no text positions to rely on, so answers go on answer pages.
-- **Tables** work when they are form fields with one answer box per question. Tables drawn on a page without form fields are not filled in cell by cell.
+- **Tables** work when they are form fields with one answer box per question. A table drawn on a page without form fields is filled only when each row has a numbered question first and one empty cell last, as under `Question` and `Your answer`.
+- **Lists with only numbers**, as for a spelling test, are filled when they are in one column or the draft's questions keep their numbers.
 - **Boxes above their question** are left empty, because they look the same as boxes below the question before.
 - **Lines to measure, number lines, timelines and single small boxes** are treated as figures, so those answers go on an answer page.
 - **Questions without a printed number** are filled only when the form itself describes the box with the same words.

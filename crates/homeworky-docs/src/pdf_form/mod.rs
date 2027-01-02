@@ -1099,11 +1099,7 @@ impl Filler<'_> {
                     self.record(PdfItem::Answer(index), &last, board.take_marks());
                     STEPS
                 }
-                outcome @ (Outcome::Marked | Outcome::Letter(_)) => {
-                    let text = match outcome {
-                        Outcome::Letter(letter) => letter,
-                        _ => item.drawn.clone(),
-                    };
+                Outcome::Marked(text) => {
                     self.record(PdfItem::Answer(index), &text, board.take_marks());
                     let sheet_asks = map.matched[index].is_some_and(|a| map.wants_reasons(a));
                     if self.keep_reason(index, sheet_asks) {
@@ -1326,8 +1322,8 @@ impl Filler<'_> {
                     self.record(PdfItem::Answer(index), &last, marks);
                     self.leftovers.push((index, STEPS.to_owned()));
                 }
-                Ok((marks, Part::Choice)) => {
-                    self.record(PdfItem::Answer(index), &item.drawn, marks);
+                Ok((marks, Part::Choice(text))) => {
+                    self.record(PdfItem::Answer(index), &text, marks);
                     let map = self.sheet.map;
                     let sheet_asks = map.matched[index].is_some_and(|a| map.wants_reasons(a));
                     if !self.keep_reason(index, sheet_asks) {
@@ -1422,7 +1418,7 @@ enum Part {
     /// Only this last step.
     Final(String),
     /// The choice without its reason.
-    Choice,
+    Choice(String),
 }
 
 /// Puts one answer into the boxes that belong to its question. Returns where it is and how much
@@ -1445,8 +1441,11 @@ fn fill_answer(
     };
     let mut part = Part::Whole(item.drawn.clone());
     let more = pressed.as_ref().is_none_or(|p| p.more);
-    if places.boxes.is_empty() && pressed.as_ref().is_some_and(|p| p.more && p.agrees) {
-        part = Part::Choice;
+    let agreed = pressed.as_ref().filter(|p| p.more);
+    if places.boxes.is_empty()
+        && let Some(choice) = agreed.and_then(|p| p.agreed.clone())
+    {
+        part = Part::Choice(choice);
     } else if more {
         if places.boxes.is_empty() {
             return Err(match pressed {
@@ -1555,7 +1554,7 @@ fn choose(writer: &mut Writer<'_>, field: &Field, item: &Item) -> Result<Part, S
             return Err(CHOICE_REASON.into());
         }
         if found.has_more {
-            part = Part::Choice;
+            part = Part::Choice(options[found.index].concat());
         }
         vec![found.index]
     } else if field.accepts_any_text()
@@ -1577,8 +1576,8 @@ struct Pressed<'a> {
     buttons: Vec<(&'a Field, Option<usize>)>,
     /// Whether the answer says more than the choices.
     more: bool,
-    /// Whether that is only a short reason for a choice named by letter and text.
-    agrees: bool,
+    /// The choice, if letter and text both name it and the rest is only a short reason.
+    agreed: Option<String>,
 }
 
 /// Finds the buttons an answer names, going by the labels printed at them.
@@ -1604,7 +1603,7 @@ fn press<'a>(item: &Item, buttons: &[Button<'a>]) -> Option<Pressed<'a>> {
         return yes.then(|| Pressed {
             buttons: vec![(only.field, Some(0))],
             more: false,
-            agrees: false,
+            agreed: None,
         });
     }
     if labels.iter().any(String::is_empty) || misnamed(buttons, &labels) {
@@ -1624,16 +1623,17 @@ fn press<'a>(item: &Item, buttons: &[Button<'a>]) -> Option<Pressed<'a>> {
         return Some(Pressed {
             buttons: vec![(first.field, Some(buttons[found.index].widget))],
             more: found.has_more,
-            agrees: found.agrees,
+            agreed: found.agrees.then(|| options[found.index].concat()),
         });
     }
-    let (chosen, more, agrees) = match matching::match_several(&item.text, &options) {
-        Some(rows) => (rows, false, false),
+    let (chosen, more, agreed) = match matching::match_several(&item.text, &options) {
+        Some(rows) => (rows, false, None),
         // One part of a list matched and another did not.
         None if item.text.contains([';', '\n']) => return None,
         None => {
             let found = matching::match_option(&item.text, &options)?;
-            (vec![found.index], found.has_more, found.agrees)
+            let agreed = found.agrees.then(|| options[found.index].concat());
+            (vec![found.index], found.has_more, agreed)
         }
     };
     let on = |(index, button): (usize, &Button<'a>)| {
@@ -1643,7 +1643,7 @@ fn press<'a>(item: &Item, buttons: &[Button<'a>]) -> Option<Pressed<'a>> {
     Some(Pressed {
         buttons: buttons.iter().enumerate().map(on).collect(),
         more,
-        agrees,
+        agreed,
     })
 }
 
