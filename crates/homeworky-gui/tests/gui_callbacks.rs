@@ -418,6 +418,17 @@ fn fill_mode_docx_export_fills_original_worksheet_template() {
     assert!(readback.text.contains("Alex Rivera"));
     assert!(readback.text.contains("x = 4"));
 
+    // A question without an answer: the export is the whole draft, not a form with a silent gap.
+    let answers = job.output_dir.join("answers.json");
+    let complete = fs::read_to_string(&answers).expect("answers");
+    assert!(complete.contains("x = 4"));
+    fs::write(&answers, complete.replace("1. x = 4", "")).expect("write answers");
+    let exported = homeworky_gui::workspace::export_job_docx(job).expect("draft export");
+    assert_eq!(
+        exported.file_name().and_then(|n| n.to_str()),
+        Some("math-ws.docx")
+    );
+
     let _ = fs::remove_dir_all(&root);
 }
 
