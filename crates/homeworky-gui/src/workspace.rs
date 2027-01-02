@@ -12,7 +12,7 @@ use homeworky::coherence::read_coherence_summary;
 use homeworky::courses::{CourseContext, CourseStore, read_course_bind_summary};
 use homeworky::fun::FunTone;
 use homeworky::harness::read_harness_session;
-use homeworky::intake::{IntakeSource, UnreadSourceKind};
+use homeworky::intake::{IntakeSource, NameHint, UnreadSourceKind, hint_from_name};
 use homeworky::json;
 use homeworky::passages::{
     ClaimSupportStatus, read_citation_support_summary, read_claim_check_sheet,
@@ -1234,25 +1234,10 @@ pub fn classify_dropped_path(path: &Path) -> Result<StagedFile, String> {
         Some("png" | "jpg" | "jpeg" | "webp" | "heic" | "bmp" | "gif") => ("Image", false),
         _ => ("File", false),
     };
-    let lower = name.to_ascii_lowercase();
-    let is_assignment_hint =
-        lower.contains("rubric") || lower.contains("assignment") || lower.contains("prompt");
-    let role = if is_text
-        && !is_assignment_hint
-        && (lower.contains("prior") || lower.contains("example") || lower.contains("sample"))
-    {
-        StagedFileRole::PriorExample
-    } else if is_text
-        && !is_assignment_hint
-        && (lower.contains("chapter")
-            || lower.contains("reading")
-            || lower.contains("textbook")
-            || lower.contains("article")
-            || lower.contains("excerpt"))
-    {
-        StagedFileRole::Reading
-    } else {
-        StagedFileRole::Assignment
+    let role = match hint_from_name(&name) {
+        NameHint::Example if is_text => StagedFileRole::PriorExample,
+        NameHint::Reading if is_text => StagedFileRole::Reading,
+        _ => StagedFileRole::Assignment,
     };
 
     Ok(StagedFile {
@@ -1584,6 +1569,29 @@ mod tests {
         assert!(matches!(sources[3], IntakeSource::PastedText { .. }));
         assert_eq!(suggest_job_id(&[f1], ""), "urban-green-roofs");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dropped_worksheet_about_reading_is_the_assignment() {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("homeworky-gui-role-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        for (name, role) in [
+            (
+                "Reading Comprehension Worksheet.docx",
+                StagedFileRole::Assignment,
+            ),
+            ("Chapter 5 Questions.pdf", StagedFileRole::Assignment),
+            ("Chapter 5.pdf", StagedFileRole::Reading),
+            ("Sample essay.txt", StagedFileRole::PriorExample),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, "x").expect("write");
+            let staged = classify_dropped_path(&path).expect("staged");
+            assert_eq!(staged.role, role, "{name}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -497,23 +497,89 @@ struct IngestedSources {
     link_notes: Vec<String>,
 }
 
+/// Splits a file name into lowercase words, also where a small letter meets a capital.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut after_small = false;
+    for c in name.chars() {
+        if !c.is_alphabetic() || (after_small && c.is_uppercase()) {
+            words.push(String::new());
+        }
+        if c.is_alphabetic() {
+            words
+                .last_mut()
+                .expect("never empty")
+                .extend(c.to_lowercase());
+        }
+        after_small = c.is_lowercase();
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+/// What a file name alone says about a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameHint {
+    /// The homework itself, or its rubric.
+    Assignment,
+    /// Earlier work or a sample, never the homework.
+    Example,
+    /// Background reading such as a chapter or an article.
+    Reading,
+    /// Nothing either way.
+    None,
+}
+
+/// Reads a role from a file name by whole words, so "Spreading" is not a reading and
+/// "Reading Comprehension Worksheet" is homework.
+#[must_use]
+pub fn hint_from_name(name: &str) -> NameHint {
+    let lower = name.to_lowercase();
+    let words = name_words(name);
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(&word.as_str()));
+    let contains = |list: &[&str]| list.iter().any(|part| lower.contains(part));
+    if contains(&["rubric", "assignment", "worksheet", "syllabus"])
+        || has(&["prompt", "prompts", "current"])
+    {
+        return NameHint::Assignment;
+    }
+    let earlier = has(&["prior", "previous"]) || contains(&["old-draft", "old_draft", "old draft"]);
+    if !earlier
+        && (contains(&[
+            "homework",
+            "comprehension",
+            "problem set",
+            "problem-set",
+            "problem_set",
+        ]) || has(&[
+            "question",
+            "questions",
+            "quiz",
+            "exercise",
+            "exercises",
+            "practice",
+        ]))
+    {
+        return NameHint::Assignment;
+    }
+    if earlier
+        || has(&["example", "examples", "sample", "samples"])
+        || contains(&["model-essay", "model_essay", "model essay"])
+    {
+        return NameHint::Example;
+    }
+    if contains(&["chapter", "textbook"])
+        || has(&[
+            "reading", "readings", "article", "articles", "excerpt", "excerpts",
+        ])
+    {
+        return NameHint::Reading;
+    }
+    NameHint::None
+}
+
 fn classify_text_source_role(label: &str, content: &str) -> SourceRole {
-    let label_lower = label.to_ascii_lowercase();
-    let label_claims_current = label_lower.contains("rubric")
-        || label_lower.contains("assignment")
-        || label_lower.contains("prompt")
-        || label_lower.contains("current")
-        || label_lower.contains("worksheet")
-        || label_lower.contains("syllabus");
-    let label_looks_example = label_lower.contains("prior")
-        || label_lower.contains("example")
-        || label_lower.contains("sample")
-        || label_lower.contains("old-draft")
-        || label_lower.contains("old_draft")
-        || label_lower.contains("previous")
-        || label_lower.contains("model-essay")
-        || label_lower.contains("model_essay");
-    if label_looks_example && !label_claims_current {
+    if hint_from_name(label) == NameHint::Example {
         return SourceRole::PriorExample;
     }
 
