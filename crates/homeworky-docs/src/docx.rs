@@ -13,6 +13,7 @@ use quick_xml::{Reader, Writer, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::numbering::{WordItem, WordNumbers, labelled};
 use crate::omml::{MATH_NAMESPACE, display_equation, inline_equation};
 use crate::security::{
     MAX_ARCHIVE_BYTES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES,
@@ -43,12 +44,18 @@ pub fn extract_docx(path: &Path) -> Result<DocxExtract, DocError> {
 
     let mut sections = Vec::new();
     let mut form_fields = Vec::new();
+    let mut part = |name| {
+        read_bounded_zip_entry(&mut archive, name, MAX_ENTRY_UNCOMPRESSED_BYTES).unwrap_or_default()
+    };
+    let numbering = part("word/numbering.xml");
+    let styles = part("word/styles.xml");
+    let numbers = || WordNumbers::read(&numbering, &styles);
 
     if let Ok(header_bytes) = read_bounded_zip_entry(
         &mut archive,
         "word/header1.xml",
         MAX_ENTRY_UNCOMPRESSED_BYTES,
-    ) && let Ok((hdr_text, _)) = parse_word_xml(&header_bytes)
+    ) && let Ok((hdr_text, _)) = parse_word_xml(&header_bytes, numbers())
         && !hdr_text.trim().is_empty()
     {
         sections.push(hdr_text);
@@ -59,7 +66,7 @@ pub fn extract_docx(path: &Path) -> Result<DocxExtract, DocError> {
         "word/document.xml",
         MAX_ENTRY_UNCOMPRESSED_BYTES,
     )?;
-    let (body_text, fields) = parse_word_xml(&doc_bytes)?;
+    let (body_text, fields) = parse_word_xml(&doc_bytes, numbers())?;
     if !body_text.trim().is_empty() {
         sections.push(body_text);
     }
@@ -92,21 +99,26 @@ struct WordParseState {
     in_para: bool,
     in_text: bool,
     sdt: SdtCapture,
+    numbers: WordNumbers,
+    item: WordItem,
 }
 
 impl WordParseState {
     fn flush_paragraph(&mut self) {
-        let trimmed = self.current_para.trim();
-        if !trimmed.is_empty() {
+        let item = std::mem::take(&mut self.item);
+        let (label, level) = self.numbers.next(&item).unwrap_or_default();
+        let level = if self.in_cell { 0 } else { level };
+        let text = labelled(&label, level, self.current_para.trim());
+        if !text.is_empty() {
             if self.in_cell {
                 if let Some(cell) = self.current_row_cells.last_mut() {
                     if !cell.is_empty() {
                         cell.push(' ');
                     }
-                    cell.push_str(trimmed);
+                    cell.push_str(&text);
                 }
             } else {
-                self.output_lines.push(trimmed.to_owned());
+                self.output_lines.push(text);
             }
         }
         self.current_para.clear();
@@ -133,6 +145,19 @@ impl WordParseState {
         self.table_row_index += 1;
     }
 
+    /// Notes the style and the list of the paragraph that is being read.
+    fn note_list(&mut self, e: &BytesStart<'_>) {
+        if !self.in_para || self.item.in_old_properties {
+            return;
+        }
+        match local_name(e.name().as_ref()) {
+            "pStyle" => self.item.style = attr_val(e, "val"),
+            "numId" => self.item.list = attr_val(e, "val"),
+            "ilvl" => self.item.level = attr_val(e, "val").and_then(|v| v.parse().ok()),
+            _ => {}
+        }
+    }
+
     fn finish_sdt(&mut self) {
         if self.sdt.tag.is_some() || self.sdt.alias.is_some() {
             let name = self
@@ -151,11 +176,17 @@ impl WordParseState {
     }
 }
 
-fn parse_word_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), DocError> {
+fn parse_word_xml(
+    xml_bytes: &[u8],
+    numbers: WordNumbers,
+) -> Result<(String, Vec<FormField>), DocError> {
     let mut reader = Reader::from_reader(xml_bytes);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
-    let mut st = WordParseState::default();
+    let mut st = WordParseState {
+        numbers,
+        ..WordParseState::default()
+    };
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -230,6 +261,7 @@ fn attr_val(e: &BytesStart<'_>, target_local: &str) -> Option<String> {
 }
 
 fn handle_word_start(e: &BytesStart<'_>, st: &mut WordParseState) {
+    st.note_list(e);
     match local_name(e.name().as_ref()) {
         "tbl" => {
             st.table_depth += 1;
@@ -247,7 +279,9 @@ fn handle_word_start(e: &BytesStart<'_>, st: &mut WordParseState) {
         "p" => {
             st.in_para = true;
             st.current_para.clear();
+            st.item = WordItem::default();
         }
+        "pPrChange" => st.item.in_old_properties = true,
         "t" => st.in_text = true,
         "sdt" => {
             st.sdt = SdtCapture {
@@ -282,6 +316,7 @@ fn handle_word_start(e: &BytesStart<'_>, st: &mut WordParseState) {
 }
 
 fn handle_word_empty(e: &BytesStart<'_>, st: &mut WordParseState) {
+    st.note_list(e);
     match local_name(e.name().as_ref()) {
         "tab" if st.in_para => st.current_para.push('\t'),
         "br" | "cr" if st.in_para => st.current_para.push(' '),
@@ -311,6 +346,7 @@ fn handle_word_empty(e: &BytesStart<'_>, st: &mut WordParseState) {
 fn handle_word_end(e: &BytesEnd<'_>, st: &mut WordParseState) {
     match local_name(e.name().as_ref()) {
         "t" => st.in_text = false,
+        "pPrChange" => st.item.in_old_properties = false,
         "p" => {
             st.flush_paragraph();
             st.in_para = false;

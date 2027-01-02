@@ -1709,15 +1709,11 @@ fn fill_mode_guard_instruction(mode: Option<crate::schema::OutputMode>) -> &'sta
 }
 
 fn format_qa_task_list(reqs: &Requirements) -> String {
-    use std::fmt::Write as _;
-
     if reqs.tasks.is_empty() {
         return String::new();
     }
     let mut out = String::from("Exact assignment tasks to answer:\n");
-    for t in &reqs.tasks {
-        let _ = writeln!(out, "- [{}] {}", t.id, t.description);
-    }
+    out.push_str(&crate::pairing::prompt_lines(reqs));
     out.push('\n');
     out
 }

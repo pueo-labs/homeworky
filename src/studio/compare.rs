@@ -443,6 +443,7 @@ fn evaluate_quick_lessons_baseline(plan: &StudioPlan) -> PathComparisonMetrics {
         tasks: vec![RequirementTask {
             id: "T1".into(),
             number: 1,
+            label: None,
             description: format!("Explain key tradeoffs in {}", plan.focus_label),
             required: true,
             status: SlotStatus::Quoted,
@@ -451,6 +452,7 @@ fn evaluate_quick_lessons_baseline(plan: &StudioPlan) -> PathComparisonMetrics {
         rubric_source: None,
         format_rules: FormatRules::default(),
         open_gaps: Vec::new(),
+        has_more_questions: false,
     };
     let draft = format!(
         "# {}\n\n## Core Tradeoffs\n\nThis note compares design choices for {}.\n",

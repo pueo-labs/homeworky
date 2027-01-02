@@ -22,7 +22,7 @@ const MAX_PART_WORDS: u64 = 120;
 #[must_use]
 pub fn is_short_worksheet(reqs: &Requirements, assignment: &str, level: &EducationLevel) -> bool {
     let rules = &reqs.format_rules;
-    (1..=MAX_PARTS).contains(&reqs.tasks.len())
+    (1..=MAX_PARTS).contains(&crate::pairing::question_count(&reqs.tasks))
         && rules.word_count_min.is_none()
         && rules.word_count_max.is_none()
         && rules.page_count_min.is_none()
@@ -1106,9 +1106,25 @@ fn is_answer(answer: &str, task: &RequirementTask) -> bool {
     words != heading
 }
 
-/// Parts of a worksheet that the draft gives no numbered answer to.
+/// Positions of the questions on a worksheet that the draft gives no labeled answer to.
 #[must_use]
 pub fn unanswered_parts(reqs: &Requirements, draft: &str) -> Vec<u64> {
+    // Labels other than 1, 2, 3 are looked up as they are printed.
+    let counted = |t: &RequirementTask| {
+        t.label.as_ref().is_none_or(|l| {
+            l.sub.is_none() && l.number.as_deref() == Some(t.number.to_string().as_str())
+        })
+    };
+    if !reqs.tasks.iter().all(counted) {
+        let answered = crate::pairing::has_answers(&reqs.tasks, draft);
+        return reqs
+            .tasks
+            .iter()
+            .zip(answered)
+            .filter(|(_, answered)| !answered)
+            .map(|(task, _)| task.number)
+            .collect();
+    }
     let mut marks = markers(draft);
     // A bare number that comes back belongs to a list inside an answer. Which one is the answer
     // cannot be told, so only the clearly marked parts count.

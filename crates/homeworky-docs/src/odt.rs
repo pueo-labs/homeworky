@@ -11,12 +11,16 @@ use quick_xml::{Reader, Writer, XmlVersion};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::numbering::{OdfNumbers, attribute, labelled};
 use crate::security::{
     MAX_ARCHIVE_BYTES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES,
     ensure_parent_dir, open_bounded_file, read_bounded_stream, read_bounded_zip_entry,
     validate_zip_archive,
 };
 use crate::{DocError, FillReport, FormField};
+
+/// Most spaces that one `text:s` adds.
+const MAX_SPACES: usize = 40;
 
 /// Result of extracting readable text and form controls from an `.odt` package.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,11 +44,17 @@ pub fn extract_odt(path: &Path) -> Result<OdtExtract, DocError> {
 
     let content_bytes =
         read_bounded_zip_entry(&mut archive, "content.xml", MAX_ENTRY_UNCOMPRESSED_BYTES)?;
-    let (text, form_fields) = parse_odt_content_xml(&content_bytes)?;
+    let styles = read_bounded_zip_entry(&mut archive, "styles.xml", MAX_ENTRY_UNCOMPRESSED_BYTES)
+        .unwrap_or_default();
+    let (text, form_fields) =
+        parse_odt_content_xml(&content_bytes, OdfNumbers::read(&styles, &content_bytes))?;
     Ok(OdtExtract { text, form_fields })
 }
 
-fn parse_odt_content_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), DocError> {
+fn parse_odt_content_xml(
+    xml_bytes: &[u8],
+    mut numbers: OdfNumbers,
+) -> Result<(String, Vec<FormField>), DocError> {
     let mut reader = Reader::from_reader(xml_bytes);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -52,6 +62,7 @@ fn parse_odt_content_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), D
     let mut fields = Vec::new();
     let mut in_text_block = false;
     let mut current = String::new();
+    let mut label = None;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -61,6 +72,11 @@ fn parse_odt_content_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), D
                 if loc == "p" || loc == "h" {
                     in_text_block = true;
                     current.clear();
+                    label = numbers.next(e);
+                } else if loc == "list" {
+                    numbers.open_list(e);
+                } else if loc == "list-item" || loc == "list-header" {
+                    numbers.open_item(e, loc == "list-item");
                 } else if loc == "text" || loc == "textarea" {
                     maybe_record_odt_field(e, &mut fields);
                 }
@@ -70,8 +86,13 @@ fn parse_odt_content_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), D
                 let loc = local_name(qn.as_ref());
                 if loc == "text" || loc == "textarea" {
                     maybe_record_odt_field(e, &mut fields);
+                } else if loc == "p" || loc == "h" {
+                    if let Some((label, level)) = numbers.next(e) {
+                        lines.push(labelled(&label, level, ""));
+                    }
                 } else if loc == "s" && in_text_block {
-                    current.push(' ');
+                    let count = attribute(e, "c").and_then(|c| c.parse().ok()).unwrap_or(1);
+                    current.extend(std::iter::repeat_n(' ', count.clamp(1, MAX_SPACES)));
                 } else if loc == "tab" && in_text_block {
                     current.push('\t');
                 }
@@ -88,12 +109,15 @@ fn parse_odt_content_xml(xml_bytes: &[u8]) -> Result<(String, Vec<FormField>), D
                 let qn = e.name();
                 let loc = local_name(qn.as_ref());
                 if loc == "p" || loc == "h" {
-                    let trimmed = current.trim();
-                    if !trimmed.is_empty() {
-                        lines.push(trimmed.to_owned());
+                    let (label, level) = label.take().unwrap_or_default();
+                    let text = labelled(&label, level, current.trim());
+                    if !text.is_empty() {
+                        lines.push(text);
                     }
                     current.clear();
                     in_text_block = false;
+                } else if loc == "list" {
+                    numbers.close_list();
                 }
             }
             Ok(Event::Eof) => break,

@@ -1,7 +1,7 @@
 //! Local workspace data loading, drag-and-drop file staging, clipboard/folder actions,
 //! and profile/question updates for `homeworky-gui`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,9 +32,9 @@ use homeworky::schema::{OpenGap, OutputMode, QuestionsFile, Requirements};
 use homeworky::sources::{SourceKind, SourceRecord, append_source_record, read_source_records};
 use homeworky::synthesis::read_conflict_resolution_summary;
 use homeworky::vision::{LocalOpenAiVisionAdapter, transcribe_image_file};
-use homeworky_docs::docx::{export_markdown_to_docx, fill_docx_form};
-use homeworky_docs::odt::fill_odt_form;
-use homeworky_docs::{ExtractOptions, extract_document, intake_sources_from_document};
+use homeworky_docs::docx::{export_markdown_to_docx, extract_docx, fill_docx_form};
+use homeworky_docs::odt::{extract_odt, fill_odt_form};
+use homeworky_docs::{ExtractOptions, FormField, extract_document, intake_sources_from_document};
 
 /// Loaded snapshot of one local assignment job.
 #[derive(Clone, Debug)]
@@ -1087,6 +1087,10 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     if !matches!(reqs.output_mode, Some(OutputMode::Fill | OutputMode::Both)) {
         return Ok(None);
     }
+    // The form would leave out the questions that were not found.
+    if reqs.has_more_questions {
+        return Ok(None);
+    }
     let answers_path = job.output_dir.join("answers.json");
     let Ok(raw_answers) = fs::read_to_string(&answers_path) else {
         return Ok(None);
@@ -1112,6 +1116,10 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
             .map(str::to_ascii_lowercase);
         match ext.as_deref() {
             Some("docx") => {
+                let fields = extract_docx(&path).map_err(|e| e.to_string())?.form_fields;
+                if has_field_without_answer(&fields, &answers) {
+                    return Ok(None);
+                }
                 let dst = job.output_dir.join(format!("{}-filled.docx", job.job_id));
                 let report = fill_docx_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
@@ -1119,6 +1127,10 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
                 }
             }
             Some("odt") => {
+                let fields = extract_odt(&path).map_err(|e| e.to_string())?.form_fields;
+                if has_field_without_answer(&fields, &answers) {
+                    return Ok(None);
+                }
                 let dst = job.output_dir.join(format!("{}-filled.odt", job.job_id));
                 let report = fill_odt_form(&path, &dst, &answers).map_err(|e| e.to_string())?;
                 if report.fields_filled > 0 {
@@ -1131,16 +1143,50 @@ fn try_fill_original_worksheet(job: &GuiJob) -> Result<Option<PathBuf>, String> 
     Ok(None)
 }
 
-/// Whether the draft has no answer for some question.
+/// Whether the form has a field such as `T3` or `Question 3` for which there is no answer. Filling
+/// the others would leave a gap that looks finished.
+fn has_field_without_answer(fields: &[FormField], answers: &BTreeMap<String, String>) -> bool {
+    let counted = |name: &str| {
+        let name = name.trim().to_ascii_lowercase();
+        ["question", "answer", "q", "t"].iter().any(|word| {
+            name.strip_prefix(word).is_some_and(|rest| {
+                rest.trim_start_matches([' ', '_'])
+                    .starts_with(|c: char| c.is_ascii_digit())
+            })
+        })
+    };
+    let answered = |name: &str| answers.keys().any(|key| key.eq_ignore_ascii_case(name));
+    fields.iter().any(|field| {
+        let mut names = std::iter::once(field.name.as_str()).chain(field.label.as_deref());
+        names.clone().any(counted) && !names.any(answered)
+    })
+}
+
+/// Number and letter printed on the sheet, such as `2a`.
+fn printed_label(item: &json::JsonValue) -> Option<String> {
+    let label = item.get("label")?;
+    Some(format!(
+        "{}{}",
+        label.get_str("number").unwrap_or_default(),
+        label.get_str("sub").unwrap_or_default()
+    ))
+}
+
+/// Whether the draft has no answer for some question, or the same number stands in two parts of
+/// the sheet, so that a field such as `Question 2` could mean either.
 fn has_missing_answer(raw: &str) -> bool {
     json::parse(raw).is_ok_and(|val| {
         val.get("answers")
             .and_then(json::JsonValue::as_array)
             .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get_str("proposed_answer")
-                        .is_none_or(|answer| answer.trim().is_empty())
-                })
+                let mut seen = BTreeSet::new();
+                items
+                    .iter()
+                    .any(|item| printed_label(item).is_some_and(|label| !seen.insert(label)))
+                    || items.iter().any(|item| {
+                        item.get_str("proposed_answer")
+                            .is_none_or(|answer| answer.trim().is_empty())
+                    })
             })
     })
 }
@@ -1160,17 +1206,37 @@ fn parse_answers_map(raw: &str) -> BTreeMap<String, String> {
         map.insert("Date".into(), date.to_owned());
     }
     if let Some(arr) = val.get("answers").and_then(json::JsonValue::as_array) {
+        // Fields such as `Question 3` mean the number printed on the sheet.
+        let labels: Vec<Option<String>> = arr.iter().map(printed_label).collect();
+        let labelled = labels.iter().any(Option::is_some);
+        // `T3` counts from the top of the sheet. Where the sheet counts differently, `T1` would be
+        // the only field that fits, so none of them is used.
+        let in_order = labels
+            .iter()
+            .enumerate()
+            .all(|(at, label)| label.as_ref().is_none_or(|l| *l == (at + 1).to_string()));
         for (idx, item) in arr.iter().enumerate() {
             let Some(ans) = item.get_str("proposed_answer") else {
                 continue;
             };
-            let n = idx + 1;
-            if let Some(tid) = item.get_str("task_id") {
+            let n = match &labels[idx] {
+                Some(label) => Some(label.clone()),
+                None if labelled => None,
+                None => Some((idx + 1).to_string()),
+            };
+            if let Some(tid) = item.get_str("task_id")
+                && in_order
+                && n.as_deref().is_some_and(|n| tid == format!("T{n}"))
+            {
                 map.insert(tid.to_owned(), ans.to_owned());
             }
             if let Some(prompt) = item.get_str("prompt") {
-                map.insert(prompt.to_owned(), ans.to_owned());
+                let twins = arr.iter().filter(|a| a.get_str("prompt") == Some(prompt));
+                if twins.count() == 1 {
+                    map.insert(prompt.to_owned(), ans.to_owned());
+                }
             }
+            let Some(n) = n else { continue };
             map.insert(format!("q{n}"), ans.to_owned());
             map.insert(format!("Q{n}"), ans.to_owned());
             map.insert(format!("Question {n}"), ans.to_owned());
@@ -1540,6 +1606,44 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn form_fields_are_filled_by_the_printed_number() {
+        // Two odd problems: the field `Question 3` is the second one.
+        let raw = r#"{"answers": [
+            {"task_id": "T1", "label": {"part": null, "number": "1", "sub": null}, "prompt": "2 + 2 =", "proposed_answer": "4"},
+            {"task_id": "T2", "label": {"part": null, "number": "3", "sub": "b"}, "prompt": "3 + 3 =", "proposed_answer": "6"}
+        ]}"#;
+        let map = parse_answers_map(raw);
+        assert_eq!(map.get("Question 1").map(String::as_str), Some("4"));
+        assert_eq!(map.get("Question 3b").map(String::as_str), Some("6"));
+        assert!(!map.contains_key("Question 2") && !map.contains_key("T2"));
+        assert!(!has_missing_answer(raw));
+        // Filling `T1` alone would leave a gap in a form with the fields `T1` and `T2`.
+        assert!(!map.contains_key("T1"));
+        let field = |name: &str| FormField {
+            name: name.into(),
+            label: None,
+            current_value: String::new(),
+        };
+        assert!(has_field_without_answer(&[field("T1"), field("T2")], &map));
+        assert!(has_field_without_answer(
+            &[field("Question 1"), field("Question 5")],
+            &map
+        ));
+        let known = [field("question 1"), field("Q3b"), field("Teacher notes")];
+        assert!(!has_field_without_answer(&known, &map));
+
+        // The same number in two parts: a field named after it could be either.
+        let twice = raw.replace(r#""3", "sub": "b""#, r#""1", "sub": null"#);
+        assert!(has_missing_answer(&twice));
+
+        // Answers that were written before labels existed are counted.
+        let old = r#"{"answers": [{"task_id": "T1", "prompt": "a", "proposed_answer": "x"}, {"task_id": "T2", "prompt": "b", "proposed_answer": "y"}]}"#;
+        let map = parse_answers_map(old);
+        assert_eq!(map.get("q2").map(String::as_str), Some("y"));
+        assert_eq!(map.get("T2").map(String::as_str), Some("y"));
+    }
 
     #[test]
     fn classifies_dropped_files_and_builds_sources() {

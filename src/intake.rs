@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::helpers::{
     detect_citation_styles, detect_header_slots, detect_output_mode, extract_course_and_unit,
     extract_due_date, extract_expected_level, extract_headings, extract_length_bounds,
-    extract_numbered_tasks, parse_rubric_table,
+    parse_rubric_table,
 };
 use crate::json::JsonValue;
 use crate::paths::{DataDir, JobLayout, PathError, write_atomic};
@@ -1282,7 +1282,7 @@ fn build_brief_and_requirements(
     let text = authoritative_text.as_str();
     let headings = extract_headings(text);
     let title = infer_title(&headings, text, &request.job_id);
-    let tasks = extract_numbered_tasks(text);
+    let crate::questions::Sheet { tasks, has_more } = crate::questions::find(text);
     let header_slots = detect_header_slots(text);
     let (course_from_text, unit_from_text) = extract_course_and_unit(text);
     let output_mode = detect_output_mode(text);
@@ -1376,6 +1376,7 @@ fn build_brief_and_requirements(
         rubric_source,
         format_rules,
         open_gaps,
+        has_more_questions: has_more,
     };
     (brief, requirements, profile_bind)
 }
@@ -1880,7 +1881,13 @@ fn extract_explicit_ask(text: &str, tasks: &[RequirementTask]) -> Option<String>
         let list = tasks
             .iter()
             .take(3)
-            .map(|t| format!("{}. {}", t.number, t.description))
+            .map(|t| {
+                let label = t
+                    .label
+                    .as_ref()
+                    .map_or_else(|| t.number.to_string(), ToString::to_string);
+                format!("{label}. {}", t.description)
+            })
             .collect::<Vec<_>>()
             .join(" ");
         return Some(list);

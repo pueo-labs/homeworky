@@ -2226,8 +2226,9 @@ fn build_brief_tool_output(
     }
     if !reqs.tasks.is_empty() {
         let _ = writeln!(out, "\nExtracted tasks:");
-        for t in &reqs.tasks {
-            let _ = writeln!(out, "- [{}] {}", t.id, t.description);
+        out.push_str(&crate::pairing::prompt_lines(reqs));
+        if crate::pairing::is_answered_by_label(reqs) {
+            out.push_str(&crate::pairing::label_rule(reqs));
         }
     }
     if !reqs.rubric.is_empty() {

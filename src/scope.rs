@@ -4,7 +4,7 @@
 //! time, while a long one taken for a moderate one costs the student most of the work.
 
 use crate::helpers::fold_latin_diacritics;
-use crate::schema::Requirements;
+use crate::schema::{OutputMode, Requirements};
 
 /// Longest work, in words, that one direct draft handles by default.
 const MAX_WORDS: u64 = 1_000;
@@ -12,6 +12,10 @@ const MAX_WORDS: u64 = 1_000;
 const MAX_PAGES: u64 = 3;
 /// Most separate tasks that one direct draft handles by default.
 const MAX_TASKS: usize = 15;
+/// Most questions of a sheet to fill in, when all of them are short.
+const MAX_SHORT_QUESTIONS: usize = 40;
+/// Longest text of a short question, in characters.
+const SHORT_QUESTION: usize = 240;
 /// Longest work in Chinese or Japanese characters, or Korean letters.
 const MAX_CHARACTERS: u64 = 2_000;
 
@@ -231,7 +235,17 @@ impl Lengths {
 /// it section by section. Supplied readings are the caller's decision.
 #[must_use]
 pub fn one_draft_is_enough(reqs: &Requirements, assignment: &str) -> bool {
-    if reqs.tasks.len() > MAX_TASKS {
+    let short = reqs.output_mode == Some(OutputMode::Fill)
+        && reqs
+            .tasks
+            .iter()
+            .all(|t| t.description.chars().count() <= SHORT_QUESTION);
+    let most = if short {
+        MAX_SHORT_QUESTIONS
+    } else {
+        MAX_TASKS
+    };
+    if crate::pairing::question_count(&reqs.tasks) > most {
         return false;
     }
     let tokens = tokenize(assignment);

@@ -108,13 +108,82 @@ impl fmt::Display for SlotStatus {
     }
 }
 
+/// Longest text kept for one piece of a printed label.
+const MAX_LABEL_CHARS: usize = 80;
+
+/// The label a question has on the sheet, such as `Part B`, `2` and `a`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskLabel {
+    /// Part or section, as printed. Set when the sheet has lettered or numbered parts, or when
+    /// its numbering starts again under another heading.
+    pub part: Option<String>,
+    /// Printed number. It is text because numbers such as `5.1` are common.
+    pub number: Option<String>,
+    /// Letter of a part of the question, in lower case.
+    pub sub: Option<String>,
+}
+
+impl TaskLabel {
+    /// Number and letter without the part, such as `2a`.
+    #[must_use]
+    pub fn short(&self) -> String {
+        format!(
+            "{}{}",
+            self.number.as_deref().unwrap_or_default(),
+            self.sub.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// Serializes this label to a [`JsonValue`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        JsonValue::Object(vec![
+            ("part".into(), opt_str_to_json(self.part.as_deref())),
+            ("number".into(), opt_str_to_json(self.number.as_deref())),
+            ("sub".into(), opt_str_to_json(self.sub.as_deref())),
+        ])
+    }
+
+    /// Reads a label. Jobs saved before labels existed have none.
+    fn from_json(value: &JsonValue) -> Result<Option<Self>, SchemaError> {
+        if value.as_object().is_none() {
+            return Err(SchemaError::InvalidValue {
+                field: "label",
+                message: "task label must be an object".into(),
+            });
+        }
+        let piece = |field: &'static str| -> Result<Option<String>, SchemaError> {
+            Ok(optional_str(value, field)?
+                .map(|t| t.trim().chars().take(MAX_LABEL_CHARS).collect::<String>())
+                .filter(|t| !t.is_empty()))
+        };
+        let label = Self {
+            part: piece("part")?,
+            number: piece("number")?,
+            sub: piece("sub")?,
+        };
+        Ok((label.number.is_some() || label.sub.is_some()).then_some(label))
+    }
+}
+
+impl fmt::Display for TaskLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(part) = &self.part {
+            write!(f, "{part}, ")?;
+        }
+        f.write_str(&self.short())
+    }
+}
+
 /// One numbered task or explicit requirement extracted from an assignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequirementTask {
     /// Stable requirement identifier (for example `"T1"`).
     pub id: String,
-    /// 1-based sequence number.
+    /// Position in the list, from 1. It is not the number printed on the sheet: see `label`.
     pub number: u64,
+    /// Label printed on the sheet, or `None` when the question has none.
+    pub label: Option<TaskLabel>,
     /// Text of the task or requirement.
     pub description: String,
     /// Whether the requirement is mandatory.
@@ -127,13 +196,17 @@ impl RequirementTask {
     /// Serializes this task to a [`JsonValue`].
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::Object(vec![
+        let mut fields = vec![
             ("id".into(), JsonValue::string(&self.id)),
             ("number".into(), JsonValue::u64(self.number)),
             ("description".into(), JsonValue::string(&self.description)),
             ("required".into(), JsonValue::Bool(self.required)),
             ("status".into(), JsonValue::string(self.status.as_str())),
-        ])
+        ];
+        if let Some(label) = &self.label {
+            fields.push(("label".into(), label.to_json()));
+        }
+        JsonValue::Object(fields)
     }
 
     /// Deserializes and validates a [`RequirementTask`] from a [`JsonValue`].
@@ -154,9 +227,14 @@ impl RequirementTask {
         let required = require_bool(value, "required")?;
         let status_raw = require_non_empty_str(value, "status")?;
         let status = SlotStatus::parse(&status_raw)?;
+        let label = match value.get("label") {
+            None | Some(JsonValue::Null) => None,
+            Some(label) => TaskLabel::from_json(label)?,
+        };
         Ok(Self {
             id,
             number,
+            label,
             description,
             required,
             status,
@@ -420,6 +498,8 @@ pub struct Requirements {
     pub format_rules: FormatRules,
     /// Open gaps requiring user input.
     pub open_gaps: Vec<OpenGap>,
+    /// The worksheet shows more numbered questions or blanks than `tasks` holds.
+    pub has_more_questions: bool,
 }
 
 impl Requirements {
@@ -430,7 +510,7 @@ impl Requirements {
             Some(mode) => JsonValue::string(mode.as_str()),
             None => JsonValue::Null,
         };
-        JsonValue::Object(vec![
+        let mut fields = vec![
             ("schema_version".into(), JsonValue::u64(self.schema_version)),
             ("job_id".into(), JsonValue::string(&self.job_id)),
             ("title".into(), JsonValue::string(&self.title)),
@@ -456,7 +536,11 @@ impl Requirements {
                 "open_gaps".into(),
                 JsonValue::Array(self.open_gaps.iter().map(OpenGap::to_json).collect()),
             ),
-        ])
+        ];
+        if self.has_more_questions {
+            fields.push(("has_more_questions".into(), JsonValue::Bool(true)));
+        }
+        JsonValue::Object(fields)
     }
 
     /// Serializes this document to pretty JSON text.
@@ -572,6 +656,10 @@ impl Requirements {
             rubric_source,
             format_rules,
             open_gaps,
+            has_more_questions: matches!(
+                value.get("has_more_questions"),
+                Some(JsonValue::Bool(true))
+            ),
         })
     }
 
@@ -858,6 +946,7 @@ mod tests {
             tasks: vec![RequirementTask {
                 id: "T1".into(),
                 number: 1,
+                label: None,
                 description: "Explain the thesis".into(),
                 required: true,
                 status: SlotStatus::Quoted,
@@ -883,6 +972,7 @@ mod tests {
                 required_headings: vec!["Introduction".into(), "Conclusion".into()],
             },
             open_gaps: vec![],
+            has_more_questions: false,
         }
     }
 

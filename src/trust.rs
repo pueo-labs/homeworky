@@ -27,7 +27,7 @@ const MAX_EXCERPT: usize = 240;
 /// More figures than this become one item, so that a long calculation cannot bury a source.
 const MAX_SINGLE_FIGURES: usize = 3;
 const MAX_STATEMENTS: usize = 400;
-/// Most places quoted in one item. The saved report holds all of them.
+/// Most places quoted in one item, except for unanswered questions. The saved report holds all.
 const MAX_QUOTED: usize = 5;
 /// Items of one kind shown before the other kinds had their turn.
 const MAX_OF_A_KIND: usize = 2;
@@ -176,11 +176,17 @@ impl Concern {
             ConcernKind::Problem => String::new(),
             kind => format!("{}: ", kind.label()),
         };
-        for (n, words) in self.excerpts.iter().take(MAX_QUOTED).enumerate() {
+        // A question that goes unnamed here would be handed in empty.
+        let most = if self.kind == ConcernKind::Unanswered {
+            usize::MAX
+        } else {
+            MAX_QUOTED
+        };
+        for (n, words) in self.excerpts.iter().take(most).enumerate() {
             let _ = write!(out, "{}{}", if n > 0 { ", " } else { "" }, quote(words));
         }
-        if self.excerpts.len() > MAX_QUOTED {
-            let _ = write!(out, " and {} more", self.excerpts.len() - MAX_QUOTED);
+        if self.excerpts.len() > most {
+            let _ = write!(out, " and {} more", self.excerpts.len() - most);
         }
         if !self.excerpts.is_empty() {
             out.push_str(if self.excerpts.len() > 1 { ". " } else { " " });
